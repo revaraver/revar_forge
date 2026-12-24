@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "extensions": [
+    "settings-zh.ts",
+    "strata-native-video.ts"
+  ],
+  "optInExtensions": [
+    "krill-gemini-prompt.ts"
+  ],
+  "protectedExtensions": [
+    "forge-compaction.ts"
+  ],
+  "files": [
+    "settings-zh-dict.json"
+  ],
+  "skills": [],
+  "notes": "Skill names and bodies are private. Local migrations use the optional skills.local JSON array. Only an explicit sourceAgent supplies skill files."
+}

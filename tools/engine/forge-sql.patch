@@ -1,0 +1,22 @@
+diff --git a/packages/utils/src/dirs.ts b/packages/utils/src/dirs.ts
+index 4df22bfec5..5cb43cbe8d 100644
+--- a/packages/utils/src/dirs.ts
++++ b/packages/utils/src/dirs.ts
+@@ -528,6 +528,17 @@ class DirResolver {
+ 	/** Agent subdirectory, with optional XDG override. */
+ 	agentSubdir(userAgentDir: string | undefined, subdir: string, xdg?: XdgCategory): string {
+ 		if (!userAgentDir || userAgentDir === this.agentDir) {
++			// Forge materializes only checked-out conversations here. Keep the
++			// normal profile for settings, extensions, credentials and model caches.
++			// --continue and GC must not follow absolute pointers into the frozen profile.
++			if (
++				process.env.FORGE_SQL_PRIMARY === "1" &&
++				(subdir === "sessions" || subdir === "blobs" || subdir === "terminal-sessions" || subdir === "custom-session-files")
++			) {
++				const data = process.env.FORGE_DATA;
++				if (!data || !path.isAbsolute(data)) throw new Error("Forge conversation store is not configured");
++				return path.join(data, "runtime", subdir);
++			}
+ 			const cache = this.#agentCache[xdg ?? "config"];
+ 			const cached = cache.get(subdir);
+ 			if (cached) return cached;

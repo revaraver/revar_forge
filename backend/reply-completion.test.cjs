@@ -1,0 +1,82 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const {createReplyTracker} = require('./reply-completion.mjs')
+const {visibleActivity, workerUpdate, taskResult, emptyActivity} = require('../src/activityState.js')
+const assistant = (stopReason='stop') => ({role:'assistant',stopReason})
+const rpc = (type, fields) => ({type:'rpc',id:'A',frame:{type,...fields}})
+const worker = busy => ({type:'worker',id:'A',busy})
+const end = reason => rpc('message_end',{message:assistant(reason)})
+const terminal = rpc('agent_end',{isTerminal:true,yielded:true})
+const result = rpc('prompt_result',{status:'completed',sessionSettled:true,agentInvoked:true})
+const settled = rpc('session_settled')
+
+test('二级只在全组结算后响一次，停止及连带失败静音，下一轮提醒恢复',()=>{
+  const tracker=require('./notification-sounds.mjs').createSoundTracker()
+  const feed=(events,quiet=false)=>events.map(e=>tracker.observe({...e,fuseQuiet:quiet,fuseManaged:true,fuseRootSid:'root'})).filter(Boolean)
+  const turn=[worker(true),rpc('agent_start'),end(),terminal,settled,worker(false)]
+  assert.deepEqual(feed(turn),[])
+  assert.deepEqual(feed([rpc('forge_fuse_stop'),{type:'jobs',id:'A',changed:[{status:'failed'}]},end('error'),settled,worker(false)],true),[])
+  assert.deepEqual(feed([...turn,rpc('forge_fuse_result'),worker(false)]),['report'])
+  assert.deepEqual(feed([worker(true),rpc('agent_start'),{...worker(true),pending:['user']}]),['approval'])
+})
+function run(...events) {
+  const tracker = createReplyTracker()
+  return events.map(e=>tracker.observe(e)).flatMap((v,i)=>v?[[i,v]]:[])
+}
+
+test('OMP 先确认结算或先到空闲均只提醒一次，后台任务与中间回复不算完成',()=>{
+  const start = [worker(true),rpc('agent_start'),end('toolUse'),{type:'jobs',id:'A',changed:[{status:'completed'}]},
+    rpc('subagent_lifecycle',{status:'failed'}),rpc('agent_end',{isTerminal:false,awaitingAsyncWork:true}),
+    rpc('prompt_result',{sessionSettled:false}),rpc('message_start',{message:assistant()}),end(),terminal]
+  for(const pair of [[settled,worker(false)],[worker(false),settled],[result,worker(false)]]) {
+    assert.deepEqual(run(...start,...pair,settled,result,worker(false)),[[start.length+1,{completed:true}]])
+  }
+})
+
+test('窗口重载时清除旧未读，接入正在回复的 worker 后仍等到空闲',()=>{
+  const old = {...emptyActivity,completed:true,unread:true}
+  const tracker = createReplyTracker()
+  tracker.snapshot([worker(true)])
+  for(const e of [end(),terminal,settled]) assert.equal(tracker.observe(e),undefined)
+  const attached = {...old,...workerUpdate(old,worker(true))}
+  assert.equal(attached.unread,false)
+  assert.equal(attached.completed,false)
+  assert.equal(visibleActivity(old,worker(true)).unread,false)
+  assert.equal(visibleActivity(old,worker(false),true).unread,false)
+  assert.equal(visibleActivity(old,{pending:['confirm']}).unread,false)
+  for(const status of [undefined,'失败']) assert.equal(taskResult(attached,status).unread,undefined)
+  assert.deepEqual(tracker.observe(worker(false)),{completed:true})
+})
+
+test('断流恢复和继续输出不提前报错，取消、工具和关闭不会报完成',()=>{
+  const retry = [worker(true),end('error'),terminal,rpc('prompt_result',{status:'failed',sessionSettled:true}),worker(false),
+    rpc('forge_recovery',{state:{busy:true}}),worker(true),settled,rpc('agent_start'),end(),terminal,rpc('forge_recovery',{state:null}),settled]
+  assert.deepEqual(run(...retry,worker(false)),[[retry.length,{completed:true}]])
+  for (const reason of ['toolUse','aborted']) assert.deepEqual(run(worker(true),end(reason),terminal,result,settled,worker(false)),[])
+  assert.deepEqual(run(worker(true),end(),terminal,settled,{...worker(false),closed:true},worker(false)),[])
+  assert.deepEqual(run(worker(true),end(),terminal,settled,rpc('auto_retry_start'),worker(false)),[])
+  assert.deepEqual(run(worker(true),end('error'),terminal,settled,worker(false)),[[4,{error:'执行失败'}]])
+})
+
+test('多会话独立结算，旧协议也需等待进程空闲',()=>{
+  const legacy = rpc('agent_end',{messages:[assistant()]})
+  assert.deepEqual(run(worker(true),legacy,{...worker(false),id:'B'},worker(false)),[[3,{completed:true}]])
+  assert.deepEqual(run(worker(true),legacy,{type:'disconnect'},worker(false)),[])
+})
+
+test('历史打开失败与执行失败分别保存，只有显式打开成功才清理历史故障',()=>{
+  const {inboxRecord,inboxState,acknowledged}=require('../src/activityState.js')
+  const [,legacy]=inboxState(['abc',123,true,true,false])
+  assert.match(legacy.error,/旧记录未保存原因/)
+  assert.equal(acknowledged(legacy,false),undefined)
+  for(const failureKind of ['open','execution']){
+    const item={...legacy,failureKind,error:'具体的错误原因'}
+    const [id,restored]=inboxState(inboxRecord(['abc',item]))
+    assert.equal(id,'abc');assert.deepEqual(restored,item)
+    assert.equal(acknowledged(restored,false),undefined)
+    assert.equal(acknowledged({...restored,busy:true},true),undefined)
+    assert.equal({...item,...acknowledged(restored,true)}.error,failureKind==='open'?'':item.error)
+  }
+  assert.equal(acknowledged(legacy,true).error,'')
+})

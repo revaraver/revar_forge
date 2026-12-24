@@ -1,0 +1,158 @@
+.forge-memo {
+  color-scheme: dark;
+  --fm-pin: #efb75e;
+  --fm-gutter: 11px;
+  background: var(--side);
+  color: var(--text);
+  font-size: var(--compact-size);
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.forge-memo .fm-row, .forge-memo .fm-file, .forge-memo .fm-tags, .forge-memo .fm-tools {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+.forge-memo .fm-wrap, .forge-memo .fm-tags { flex-wrap: wrap; }
+.forge-memo .fm-header {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding: 10px var(--fm-gutter) 9px;
+  border-bottom: 1px solid var(--line);
+  max-height: 58%;
+  overflow: auto;
+}
+.forge-memo .fm-top { justify-content: space-between; flex-wrap: wrap; }
+.forge-memo .fm-tabs, .forge-memo .fm-filters { display: flex; flex-wrap: wrap; gap: 5px; }
+.forge-memo .fm-tabs { gap: 2px; border-radius: 8px; padding: 2px; background: var(--bg); }
+.forge-memo [role=tab] { padding: 4px 8px; gap: 5px; color: var(--muted); font-weight: 550; }
+.forge-memo [role=tab][aria-selected=true] { color: var(--text); background: var(--hover); box-shadow: 0 1px 3px #0004; }
+.forge-memo .fm-count {
+  border-radius: 10px;
+  padding: 0 5px;
+  color: var(--accent);
+  background: var(--selected);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--small-size);
+}
+.forge-memo .fm-actions { gap: 5px; margin-left: auto; }
+.forge-memo .fm-actions button { min-height: 28px; }
+.forge-memo .fm-context { color: var(--muted); font-size: var(--small-size); min-height: 22px; }
+.forge-memo .fm-context .icon { height: 22px; width: 22px; }
+.forge-memo .fm-search { position: relative; }
+.forge-memo .fm-search > svg { position: absolute; left: 9px; color: var(--muted); pointer-events: none; }
+.forge-memo .fm-search input { flex: 1; padding: 6px 8px 6px 30px; background: var(--surface); }
+.forge-memo .fm-select {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  min-width: 32px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  color: var(--subtext);
+}
+.forge-memo .fm-select:hover { background: var(--hover); }
+.forge-memo .fm-select:focus-within { border-color: var(--accent); }
+.forge-memo .fm-select select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.forge-memo .fm-filters button {
+  border: 1px solid var(--edge);
+  border-radius: 20px;
+  padding: 2px 9px;
+  color: var(--subtext);
+  font-size: var(--small-size);
+}
+.forge-memo .fm-filters [aria-pressed=true] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--line));
+  background: var(--selected);
+}
+.forge-memo .fm-body { padding: 9px var(--fm-gutter) 18px; }
+.forge-memo .fm-body > * + * { margin-top: 8px; }
+.forge-memo .fm-body .fm-more { width: 100%; padding: 7px; }
+.forge-memo .fm-entry, .forge-memo .fm-editor {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+.forge-memo .fm-entry.is-pinned { border-color: color-mix(in srgb, var(--fm-pin) 58%, var(--line)); }
+.forge-memo .is-pinned .fm-tools .icon[aria-pressed=true], .forge-memo .is-pinned .fm-meta > .fm-badge:has(svg) {
+  color: var(--fm-pin);
+  background: color-mix(in srgb, var(--fm-pin) 10%, transparent);
+}
+.forge-memo .fm-origin { color: var(--muted); font-size: var(--small-size); margin-bottom: 6px; }
+.forge-memo .fm-origin > span { white-space: nowrap; }
+.forge-memo .fm-source { min-width: 0; gap: 5px; color: var(--accent); margin-right: auto; }
+.forge-memo .fm-source:hover { text-decoration: underline; }
+.forge-memo .fm-summary { width: 100%; text-align: left; padding-block: 2px; }
+.forge-memo .fm-summary[aria-expanded=true] > svg:first-child { transform: rotate(90deg); }
+.forge-memo.is-compact .fm-entry { padding-block: 5px; }
+.forge-memo.is-compact .fm-meta { margin-bottom: 0; }
+.forge-memo .fm-meta, .forge-memo .fm-archive, .forge-memo h4 {
+  color: var(--muted);
+  font-size: var(--small-size);
+}
+.forge-memo .fm-meta { min-height: 24px; gap: 5px; margin: -3px -5px 3px 0; flex-wrap: wrap; }
+.forge-memo .fm-type[data-type=file] { color: var(--accent); }
+.forge-memo .fm-type[data-type=todo] { color: var(--good); }
+.forge-memo .fm-type[data-type=link] { color: var(--fm-pin); }
+.forge-memo .fm-tools { gap: 0; }
+.forge-memo .fm-tools .icon:last-child:hover { color: var(--bad); }
+.forge-memo .fm-title, .forge-memo .fm-text, .forge-memo pre, .forge-memo .fm-archive {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.forge-memo .fm-title { display: block; margin: 2px 0; font-size: var(--ui-size); }
+.forge-memo .fm-attachments { margin-top: 6px; border-radius: 6px; padding: 1px 6px; background: var(--surface); }
+.forge-memo .fm-attachments .fm-file + .fm-file { border-top: 1px solid var(--line); }
+.forge-memo .fm-text { line-height: var(--chat-line); color: var(--subtext); }
+.forge-memo .fm-done, .forge-memo .is-done .fm-meta > svg { color: var(--good); }
+.forge-memo .is-done :is(.fm-title,.fm-summary strong,.fm-text) { color: var(--muted); text-decoration: line-through; }
+.forge-memo .fm-file { gap: 2px; min-height: 30px; }
+.forge-memo .fm-file:hover .op-name, .forge-memo .fm-url { color: var(--accent); }
+.forge-memo .fm-url button:first-child { color: inherit; padding: 0; text-align: left; }
+.forge-memo .fm-url button:first-child:hover { text-decoration: underline; }
+.forge-memo .fm-tags { gap: 5px; }
+.forge-memo .fm-entry .fm-tags { margin-top: 7px; }
+.forge-memo .fm-tags button, .forge-memo .fm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  background: var(--selected);
+  border-radius: 5px;
+  font-size: var(--small-size);
+  padding: 1px 6px;
+  max-width: 100%;
+}
+.forge-memo .fm-badge { white-space: nowrap; }
+.forge-memo .fm-tags button:hover { text-decoration: underline; }
+.forge-memo .fm-archive { border-bottom: 1px solid var(--rule); padding-bottom: 8px; }
+.forge-memo pre { margin: 5px 0; max-height: 44vh; overflow: auto; font: var(--code-size)/var(--code-line) var(--mono); }
+.forge-memo h4 { margin: 0 0 5px; font-weight: 600; }
+.forge-memo .fm-editor { border-color: var(--accent); }
+.forge-memo fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+.forge-memo .fm-types { gap: 4px; }
+.forge-memo .fm-types button { flex: 1; padding-inline: 3px; }
+.forge-memo label { display: inline-flex; align-items: center; gap: 5px; color: var(--subtext); font-size: var(--compact-size); cursor: pointer; }
+.forge-memo input[type=checkbox] { width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--accent); }
+.forge-memo [role=alert] { max-height: 20%; overflow: auto; user-select: text; }
+@container (max-width: 380px) {
+  .forge-memo { --fm-gutter: 8px; }
+  .forge-memo .fm-actions button, .forge-memo [role=tab] { padding-inline: 6px; font-size: var(--small-size); gap: 3px; }
+  .forge-memo .fm-filters button { padding-inline: 7px; }
+}
+@container (max-width: 300px) {
+  .forge-memo { --fm-gutter: 6px; }
+  .forge-memo .fm-file { flex-wrap: wrap; }
+  .forge-memo .fm-file .op-name { flex-basis: 100%; min-height: 26px; }
+}

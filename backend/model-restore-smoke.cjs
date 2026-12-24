@@ -1,0 +1,76 @@
+'use strict'
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http')
+const {once}=require('node:events'),{randomUUID}=require('node:crypto'),assert=require('node:assert/strict')
+const launch=require('./smoke-launch.cjs'),{profile}=require('./fuse-smoke.cjs')
+async function test(){
+  const original=process.cwd(),base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-missing-model-'))
+  const dataDir=path.join(base,'data'),cwd=path.join(base,'project'),sid=randomUUID()
+  let app,page,safe=false,requests=0
+  const errors=[],server=http.createServer((req,res)=>{if(req.method==='POST')requests++;res.writeHead(404);res.end('{}')})
+  const call=(method,params)=>page.evaluate(([m,p])=>window.forge.call(m,p),[method,params])
+  try{
+    server.listen(0,'127.0.0.1');await once(server,'listening')
+    profile(base,cwd,dataDir,server.address().port)
+    fs.writeFileSync(path.join(dataDir,'desktop-options.json'),JSON.stringify({acceleration:false,tray:false,bell:'off'}))
+    const bucket=path.join(base,'.omp','agent','sessions','-project'),timestamp=new Date().toISOString()
+    fs.mkdirSync(bucket,{recursive:true})
+    const file=path.join(bucket,timestamp.replace(/[.:]/g,'-')+'_'+sid+'.jsonl')
+    const entries=[{type:'session',id:sid,version:3,cwd,timestamp,title:'离线模型恢复'}]
+    const add=(entry,parentId=entries.length===1?null:entries.at(-1).id)=>entries.push({timestamp,id:entries.length.toString(16).padStart(8,'0'),parentId,...entry})
+    add({type:'message',message:{role:'user',content:'OLD_QUESTION',timestamp:Date.now()-500}})
+    add({type:'message',message:{role:'user',content:'SIBLING_ONLY',timestamp:Date.now()-400}})
+    add({type:'model_change',role:'default',model:'demo-retired/demo_4096',resolvedModelIsFallback:false},'00000001')
+    add({type:'message',message:{role:'user',content:'RECENT_QUESTION',timestamp:Date.now()-200}})
+    const originalData=entries.map(e=>JSON.stringify(e)).join('\n')+'\n'
+    fs.writeFileSync(file,originalData)
+    app=await launch();page=await app.firstWindow();page.setDefaultTimeout(13000)
+    page.on('pageerror',err=>errors.push(err.message))
+    assert.equal((await call('info')).dataDir,dataDir);safe=true
+    // A valid global default must not silently replace a missing saved route.
+    await call('scopeUpdate',{scope:'global',patch:{model:{provider:'demo-local',id:'demo-root'}}})
+    await page.evaluate(id=>{localStorage.setItem('forge.activity.v1',JSON.stringify([[id,Date.now(),true,true,false]]));localStorage.setItem('forge.last',JSON.stringify(id));localStorage.setItem('forge.chat.draft.'+id,JSON.stringify({text:'DRAFT_KEEP',files:[]}))},sid)
+    await page.reload()
+    const btn=name=>page.getByRole('button',{name,exact:true})
+    const checkHistory=async()=>{
+      await page.locator('.oc-user').filter({hasText:'RECENT_QUESTION'}).waitFor()
+      assert.equal(await page.locator('.oc-user').filter({hasText:'OLD_QUESTION'}).count(),1)
+      assert.equal(await page.locator('.oc-user').filter({hasText:'SIBLING_ONLY'}).count(),0)
+    }
+    const editor=page.locator('.oc-compose textarea:not([readonly])')
+    const row=page.locator('.on-session.active .on-open')
+    await checkHistory();await editor.waitFor()
+    assert.equal(await editor.inputValue(),'DRAFT_KEEP')
+    assert.equal(await btn('选择模型继续').count(),0)
+    assert.equal(await page.locator('.oc-model').innerText(),'demo_4096')
+    assert.deepEqual(await call('workers'),[])
+    await row.locator('.os-failed').waitFor()
+    assert.match(await row.getAttribute('title'),/旧记录未保存原因/)
+    await row.click();await row.locator('.os-failed').waitFor({state:'detached'})
+    assert.deepEqual(await call('workers'),[])
+    await editor.press('Enter')
+    await row.locator('.os-failed').waitFor()
+    await page.waitForFunction(()=>document.querySelector('.oc-compose textarea')?.value==='DRAFT_KEEP')
+    assert.match(await row.getAttribute('title'),/demo_4096/)
+    const saved=(await call('history')).find(row=>row.id===sid)
+    await checkHistory();assert.equal(fs.readFileSync(saved.file,'utf8'),originalData)
+    await btn('选择模型').click()
+    const choose=page.locator('.model-picker button[title="demo-local/demo-worker"]')
+    await choose.waitFor();await page.locator('.mp-refresh:enabled').click();await page.locator('.mp-refresh:enabled').waitFor()
+    assert.equal(await page.locator('.model-picker [role=alert]').count(),0)
+    await choose.click()
+    await page.locator('.model-picker').waitFor({state:'detached'});await editor.waitFor();assert.equal(await editor.inputValue(),'DRAFT_KEEP');await checkHistory()
+    const state=()=>call('rpc',{id:sid,cmd:{type:'get_state'}})
+    const live=await state();assert.equal(live.sessionId,sid);assert.equal(live.model.id,'demo-worker')
+    await call('release',{id:sid});await page.reload();await editor.waitFor()
+    assert.deepEqual(await call('workers'),[]);assert.equal(await page.locator('.oc-model').innerText(),'demo-worker');await checkHistory()
+    assert.equal((await call('history')).length,1);assert.equal(requests,0);assert.deepEqual(errors,[])
+    console.log('Missing model OK: offline history without worker, explicit read acknowledgement, failed send retained draft, native switch, saved model after reload, zero model calls')
+  }catch(e){if(safe)console.error(errors,(await page.locator('body').innerText().catch(()=>'' )).slice(-470));throw e}
+  finally{
+    if(safe)await call('shutdown').catch(()=>{})
+    if(app)await app.close().catch(()=>{})
+    process.chdir(original);server.close();server.closeAllConnections()
+    await fs.promises.rm(base,{recursive:true,force:true,maxRetries:10,retryDelay:180})
+  }
+}
+test().catch(e=>{console.error(e);process.exitCode=1})

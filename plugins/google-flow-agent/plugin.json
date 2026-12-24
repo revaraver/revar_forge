@@ -1,0 +1,11 @@
+{
+  "name": "google-flow-agent",
+  "displayName": "Google Flow Studio",
+  "version": "1.0.0",
+  "description": "使用同级安装的 flow-mcp 和本地 Studio，可通过 FORGE_FLOW_ENTRY 指定入口。生成需要联网、登录及相应额度。",
+  "webService": {
+    "port": 8787,
+    "entry": "studio.mjs",
+    "health": "/api/health"
+  }
+}

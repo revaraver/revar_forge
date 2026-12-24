@@ -1,0 +1,4 @@
+{
+  "1": {"class_type":"Qwen3TTSVoiceDesign","inputs":{"instruct":"","text":"","language":"Chinese","seed":6505,"temperature":0.85,"top_p":0.9,"unload_comfy_vram_first":true,"filename_prefix":"voice_design/qwen3_vd"}},
+  "2": {"class_type":"SaveAudio","inputs":{"audio":["1",0],"filename_prefix":"audio/voice_design"}}
+}

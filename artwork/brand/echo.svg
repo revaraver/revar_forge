@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs><linearGradient id="cloud" x1="0" y1="0" x2="0.24" y2="0.96"><stop offset="0.000" stop-color="#8F97BC"/><stop offset="0.500" stop-color="#708BB2"/><stop offset="1.000" stop-color="#4E71A0"/></linearGradient><linearGradient id="ink" x1="0" y1="0" x2="0" y2="1"><stop offset="0.000" stop-color="#7188AF"/><stop offset="1.000" stop-color="#466491"/></linearGradient></defs>
+<path fill="url(#cloud)" d="M13 180C49 162 51 39 131 39C208 39 207 161 243 180C254 186 249 201 237 201C187 201 186 105 131 105C77 105 74 201 19 201C6 201 2 186 13 180Z"/>
+<path fill="url(#ink)" d="M76 204C99 178 102 128 131 128C158 128 164 179 183 204C188 211 181 220 172 216C150 206 145 188 130 188C114 188 105 209 86 216C77 220 70 211 76 204Z"/>
+</svg>

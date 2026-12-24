@@ -1,0 +1,70 @@
+.oc-suggest {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  font-size: var(--ui-size); line-height: var(--ui-line);
+  box-shadow: var(--shadow);
+}
+.oc-suggest[data-side=top] { bottom: calc(100% + 6px); }
+.oc-suggest[data-side=bottom] { top: calc(100% + 6px); }
+.oc-suggest header, .oc-suggest footer, .oc-suggest-error, .oc-edit-banner, .oc-aside header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--muted);
+  padding: 5px 10px;
+}
+.oc-suggest header { border-bottom: 1px solid var(--line); }
+.oc-suggest header strong, .oc-aside header strong { font-weight: 550; color: var(--text); }
+.oc-suggest header button:not(.icon) { padding: 4px 7px; white-space: nowrap; }
+.oc-suggest header button[aria-pressed=true] { background: var(--selected); color: var(--accent); }
+.oc-suggest header input { flex: 1; min-width: 0; height: 28px; border: none; outline: none; background: transparent; font-size: inherit; }
+.oc-suggest .oc-suggest-close { margin-inline-start: auto; }
+.oc-suggest footer { justify-content: space-between; font-size: var(--small-size); background: var(--oc-tint); }
+.oc-suggest footer span:last-child { flex: none; }
+.oc-suggest-list { overflow-y: auto; overscroll-behavior: contain; padding: 4px; }
+.oc-suggest-list [role=option] { display: flex; align-items: center; gap: 4px; border-radius: 9px; padding-inline-end: 4px; }
+.oc-suggest-list [role=option]:hover { background: var(--hover); }
+.oc-suggest-list [aria-selected=true] { background: var(--selected); color: var(--accent); }
+.oc-chat .oc-suggest-list .oc-suggest-item { flex: 1; gap: 10px; min-width: 0; min-height: 35px; padding: 7px 9px; text-align: left; justify-content: start; }
+.oc-suggest :is(span,small,strong), .oc-edit-banner span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.oc-suggest-item span { max-width: 58%; font-weight: 520; }
+.oc-suggest-item .oc-command-desc { flex: 1; min-width: 3em; }
+.oc-suggest-item .oc-alias { max-width: 22%; opacity: .85; }
+.oc-suggest-item small:last-child { margin-inline-start: auto; max-width: 40%; }
+.oc-suggest-item .oc-terminal-label { color: var(--accent); }
+.oc-suggest-item svg, .oc-command-pin svg { color: var(--muted); width: 14px; height: 14px; }
+.oc-suggest .oc-command-pin { opacity: .25; }
+.oc-suggest [aria-selected=true] .oc-command-pin, .oc-suggest [role=option]:hover .oc-command-pin, .oc-suggest .oc-command-pin[aria-pressed=true] { opacity: 1; }
+.oc-suggest .oc-command-pin[aria-pressed=true] svg { color: var(--accent); }
+.oc-suggest .oc-suggest-error { color: var(--bad); font-size: var(--compact-size); }
+.oc-suggest-error button { flex: none; padding: 4px 7px; }
+.oc-suggest-empty { color: var(--muted); padding: 8px 10px; font-size: var(--compact-size); }
+.oc-compose-wrap .oc-edit-banner { padding: 0 4px 7px; font-size: var(--compact-size); }
+.oc-edit-banner button { margin-left: auto; padding: 3px 8px; color: var(--accent); white-space: nowrap; }
+.oc-queue small { flex: none; }
+.oc-queue .icon svg { width: 14px; }
+.oc-aside { background: var(--panel); border-radius: 12px; border: 1px solid var(--line); margin: 0 0 8px; font-size: var(--ui-size); line-height: var(--ui-line); }
+.oc-aside header button { margin-left: auto; }
+.oc-aside-content { max-height: min(27cqh, 242px); overflow: auto; overscroll-behavior: contain; padding: 0 13px 8px; user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; }
+.oc-aside-content details { border-top: 1px solid var(--line); padding-block: 5px; }
+.oc-aside-content summary { cursor: pointer; font-weight: 550; }
+.oc-aside-content p { margin: 5px 0; }
+.oc-aside-content button { color: var(--accent); padding: 3px 8px; }
+@container conversation (max-width: 510px) {
+  .oc-suggest header, .oc-chat .oc-suggest-list .oc-suggest-item { gap: 6px; }
+  .oc-suggest-item .oc-alias, .oc-suggest-item small:last-child:not(.oc-terminal-label) { display: none; }
+  .oc-suggest-item span { max-width: 52%; }
+}
+@container conversation (max-height: 420px) {
+  .oc-suggest footer { display: none; }
+}

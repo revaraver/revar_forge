@@ -1,0 +1,6 @@
+.pf-recovery .pf-recovery-model{max-width:none;flex-wrap:wrap}
+.pf-recovery-model input:first-child{flex:1 1 150px}
+.pf-recovery-model input:last-child{flex:2 1 210px}
+.pf-recovery-save{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+.pf-recovery-save button{flex-shrink:0}
+.pf-recovery [role=alert]{color:var(--bad)}

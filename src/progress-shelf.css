@@ -1,0 +1,56 @@
+.ps-plan,.ps-shelf { color:var(--subtext); font:var(--ui-size)/var(--ui-line) var(--font); font-variant-numeric:tabular-nums; min-width:0; }
+.ps-plan-slot:empty { display:none; }
+.ps-plan-slot { margin:4px 0 10px; }
+.ps-plan svg,.ps-shelf svg { width:15px; height:15px; flex:none; }
+.ps-chip,.ps-summary { min-height:28px; gap:7px; padding:3px 7px; color:var(--muted); }
+.ps-chip[aria-expanded=true],.ps-summary[aria-expanded=true] { color:var(--subtext); }
+.ps-chip circle { fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; transition:stroke-dasharray .18s ease-out; }
+.ps-fold { transition:transform .2s ease-out; }
+:is(.ps-chip,.ps-summary)[aria-expanded=true] .ps-fold { transform:rotate(180deg); }
+.ps-list { position:relative; min-width:0; max-height:min(260px,32cqh); overflow:auto; padding:10px 14px; border:1px solid var(--line); border-radius:12px; background:color-mix(in srgb, var(--surface) 60%, var(--bg)); margin:4px 0 8px; }
+.ps-history { margin:0 0 6px; }
+.ps-history:has(.ps-list) { flex-basis:100%; }
+.ps-phase { display:flex; align-items:center; justify-content:space-between; padding:4px 0 2px; color:var(--muted); font-size:var(--compact-size); }
+.ps-phase strong { font-weight:500; }
+.ps-item { display:flex; align-items:center; min-height:27px; gap:10px; color:var(--subtext); font-size:var(--ui-size); }
+.ps-item span,.ps-main span.ps-task,.ps-job strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; }
+.ps-item svg { color:var(--muted); width:14px; height:14px; }
+.ps-item[aria-current=step] { color:var(--text); font-weight:500; }
+.ps-item[aria-current=step] svg { color:var(--subtext); }
+.ps-dots circle { fill:currentColor; animation:ps-dot 1.4s ease-in-out infinite; }
+.ps-dots circle:nth-child(2) { animation-delay:.2s; }
+.ps-dots circle:nth-child(3) { animation-delay:.4s; }
+.ps-dots circle:nth-child(4) { animation-delay:.6s; }
+@keyframes ps-dot { 0%,100%{opacity:.22} 30%{opacity:1} }
+.ps-item[data-status=completed] span { color:var(--muted); }
+.ps-item[data-status=abandoned] span { color:var(--muted); text-decoration:line-through; }
+.ps-item[data-status=failed] svg,.ps-card:is([data-status=failed],[data-status=error]) .ps-state,.ps-retry { color:var(--bad); }
+.ps-shelf { margin:0 4px 3px; padding:1px 6px; border-radius:12px; background:var(--side); }
+.ps-summary { width:100%; justify-content:flex-start; gap:16px; font-size:var(--compact-size); }
+.ps-summary span,.ps-card,.ps-foot,.ps-card form { display:flex; align-items:center; gap:6px; }
+.ps-summary .ps-fold { margin-left:auto; }
+.ps-agents { max-height:min(210px,24cqh); overflow:auto; padding:0 5px 5px; }
+.ps-card { flex-wrap:wrap; gap:1px; }
+.ps-shelf :is(.ps-main,.ps-job) { display:flex; gap:8px; align-items:center; flex:1; justify-content:flex-start; min-width:0; padding:3px 6px; min-height:28px; white-space:nowrap; font-size:var(--compact-size); }
+.ps-job { width:100%; }
+.ps-job strong,.ps-task { flex:1; text-align:left; }
+.ps-main strong,.ps-job strong { font-weight:500; }
+.ps-main span,.ps-job span { color:var(--muted); }
+.ps-foot { gap:1px; opacity:0; transition:opacity .12s; }
+.ps-card:is(:hover,:focus-within) .ps-foot { opacity:1; }
+.ps-card .icon { width:24px; height:24px; }
+.ps-card form { flex-basis:100%; border-bottom:1px solid var(--accent); margin:3px; }
+.ps-card input { flex:1; min-width:0; }
+@container conversation (max-width:480px){.ps-state { display:none; }.ps-summary { gap:6px; flex-wrap:wrap; }}
+.ps-main strong { max-width:26%; overflow:hidden; text-overflow:ellipsis; }
+.ps-main .agent-runtime { width:clamp(110px,24%,210px); justify-content:flex-end; gap:8px; }
+.ps-main .agent-runtime + span:not(.ps-state) { min-width:5em; text-align:right; }
+.ps-main .ps-state { min-width:3em; text-align:right; }
+@container conversation (max-width:540px) {
+  .ps-main .agent-runtime { width:auto; }
+  .ps-main .agent-model { display:none; }
+}
+@container conversation (max-width:380px) {
+  .ps-main .agent-runtime { display:none; }
+  .agent-controls .agent-stop { font-size:0; gap:0; }
+}

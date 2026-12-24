@@ -1,0 +1,180 @@
+'use strict'
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
+const {randomUUID,randomBytes}=require('node:crypto')
+const {DatabaseSync}=require('node:sqlite')
+const {SessionLab}=require('./store.cjs')
+const {hash}=require('./bundle.cjs')
+const encode=rows=>Buffer.from(rows.map(row=>JSON.stringify(row)).join('\r\n')+'\r\n')
+const header=(id,extra)=>({type:'session',version:3,id,cwd:'D:\\shared',title:'测试',...extra})
+const msg=(id,parentId,content,role='user')=>({type:'message',id,parentId,message:{role,content}})
+function setup(t) {
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-session-lab-'))
+  const handles=new Set()
+  const open=()=>{const db=new SessionLab(base);handles.add(db);return db}
+  const close=db=>{db.close();handles.delete(db)}
+  t.after(()=>{for(const db of handles)db.close();fs.rmSync(base,{recursive:true,force:true,maxRetries:5})})
+  return {base,open,close,db:open()}
+}
+function seed(db,{id=randomUUID(),project=randomUUID(),rows=[msg('a',null,'数据库测试')],side}={}) {
+  const lease=db.checkout(id,{create:true,project})
+  const bytes=encode([header(id),...rows]),name=`stamp_${id}.jsonl`
+  fs.writeFileSync(path.join(lease.dir,name),bytes)
+  if (side) {
+    const folder=path.join(lease.dir,name.slice(0,-6))
+    fs.mkdirSync(folder);side(folder,lease)
+  }
+  return {...db.checkin(lease.ticket),name,bytes}
+}
+
+test('按 UUID 分项目分页，移动不复制内容，当前分支、历史分支、跨块事件和短中文检索',t=>{
+  const {db}=setup(t),a=randomUUID(),b=randomUUID()
+  const huge=msg('huge','root','数据'.repeat(100000)+'星河奇遇')
+  const first=seed(db,{project:a,rows:[msg('root',null,'问题'),msg('old','root','旧的分支'),huge,
+    msg('answer','huge',[{type:'thinking',thinking:'不可检索'},{type:'text',text:'精确 "ABC" 答复'}],'assistant'),
+    msg('tool','answer','不可检索','toolResult')]})
+  const second=seed(db,{project:b})
+  const {id}=first
+  assert.equal(db.list({project:a})[0].id,id)
+  assert.equal(db.list({limit:1,cursor:db.list({limit:1})[0]}).length,1)
+  assert.equal(db.search('旧的分支').length,0)
+  assert.equal(db.search('旧的分支',{allBranches:true}).length,1)
+  assert.equal(db.search('不可检索',{allBranches:true}).length,0)
+  assert.equal(db.search('星河',{project:b}).length,0)
+  assert.equal(db.search('星河奇遇',{project:a})[0].eid,'huge')
+  assert.equal(db.search('"abc"')[0].id,id)
+  assert.equal(db.search('问题',{id}).length,1)
+  assert.ok(db.rawEvent(id,'huge').equals(Buffer.from(JSON.stringify(huge))))
+  assert.equal(db.page(id,{limit:1})[0].eid,'answer')
+  assert.equal(db.page(id,{before:db.page(id,{limit:1})[0].row,limit:1})[0].eid,'huge')
+  const before=db.stats(),plan=db.previewDelete([first.id,second.id])
+  db.move(id,b,first.revision)
+  assert.equal(db.list({project:b}).length,2)
+  assert.equal(db.stats().compressedBytes,before.compressedBytes)
+  assert.throws(()=>db.remove(plan),/失效/)
+  assert.equal(db.verify().chats,2)
+})
+
+test('子代理、变更日志、同名附件和跨会话共用 blob 精确往返，清理后一份仍能恢复',t=>{
+  const {db}=setup(t),task=randomUUID(),image=randomBytes(750000),digest=hash(image)
+  const rows=[msg('a',null,[{type:'image',data:`blob:sha256:${digest}`}])]
+  function blob(lease){fs.writeFileSync(path.join(lease.blobDir,digest),image)}
+  const child=encode([header(task,{forkTrigger:'task'}),msg('a',null,'子任务答案')])
+  const first=seed(db,{rows,side:(dir,lease)=>{
+    blob(lease);fs.writeFileSync(path.join(dir,'Task.jsonl'),child)
+    fs.writeFileSync(path.join(dir,'changes.jsonl'),'change')
+    fs.mkdirSync(path.join(dir,'local'));fs.writeFileSync(path.join(dir,'local','x.jsonl'),'attachment')
+  }})
+  const second=seed(db,{rows,side:(_,lease)=>blob(lease)})
+  assert.equal(db.search('子任务答案').length,0)
+  assert.equal(db.search('子任务答案',{includeTasks:true})[0].sid,task)
+  assert.equal(db.page(first.id,{sid:task})[0].text,'子任务答案')
+  assert.ok(db.journals(first.id).some(j=>j.sid===task))
+  assert.ok(db.stats().compressedBytes<image.length*1.1)
+  const reopened=db.checkout(first.id),dir=path.join(reopened.dir,first.name.slice(0,-6))
+  assert.ok(child.equals(fs.readFileSync(path.join(dir,'Task.jsonl'))))
+  assert.equal(fs.readFileSync(path.join(dir,'local/x.jsonl'),'utf8'),'attachment')
+  assert.equal(fs.readFileSync(path.join(dir,'changes.jsonl'),'utf8'),'change')
+  db.checkin(reopened.ticket)
+  const plan=db.previewDelete([first.id])
+  assert.equal(plan.rows[0].tasks,1)
+  assert.ok(plan.uniqueBlockBytes<image.length)
+  assert.equal(db.remove(plan),1)
+  assert.equal(db.search('子任务答案',{includeTasks:true}).length,0)
+  const kept=db.checkout(second.id)
+  assert.ok(image.equals(fs.readFileSync(path.join(kept.blobDir,digest))))
+  db.checkin(kept.ticket)
+  assert.equal(db.verify().files,2)
+  db.remove(db.previewDelete([second.id]))
+  assert.equal(db.verify().blocks,0)
+})
+
+test('双连接冲突、应用退出重开、半截写入、失效票据和回滚',t=>{
+  const {db,open,close}=setup(t),first=seed(db),second=seed(db)
+  const other=open(),lease=db.checkout(first.id)
+  assert.throws(()=>other.checkout(first.id),/使用中/)
+  assert.throws(()=>other.previewDelete([first.id]),/使用中/)
+  assert.throws(()=>other.backup(),/未归档/)
+  assert.deepEqual(other.cleanupCandidates({olderThan:Date.now()+1}).map(r=>r.id),[second.id])
+  close(db)
+  assert.equal(other.pending()[0].ticket,lease.ticket)
+  const file=path.join(lease.dir,first.name)
+  fs.appendFileSync(file,'{"type":')
+  assert.throws(()=>other.checkin(lease.ticket),/JSON/)
+  assert.equal(other.get(first.id).revision,first.revision)
+  assert.ok(fs.existsSync(file))
+  fs.writeFileSync(file,encode([header(first.id)]))
+  assert.throws(()=>other.checkin(lease.ticket),/事件缺失/)
+  assert.equal(other.get(first.id).revision,first.revision)
+  fs.writeFileSync(file,first.bytes)
+  const side=path.join(lease.dir,first.name.slice(0,-6));fs.mkdirSync(side)
+  fs.writeFileSync(path.join(side,'collision.jsonl'),encode([header(second.id,{forkTrigger:'task'})]))
+  assert.throws(()=>other.checkin(lease.ticket),/UNIQUE/)
+  assert.equal(other.get(first.id).revision,first.revision)
+  assert.equal(other.search('数据库测试').length,2)
+  fs.unlinkSync(path.join(side,'collision.jsonl'))
+  fs.appendFileSync(file,encode([msg('new','a','恢复成功')]))
+  other.checkin(lease.ticket)
+  assert.throws(()=>other.checkin(lease.ticket),/失效/)
+  assert.equal(other.search('恢复成功').length,1)
+  assert.equal(other.pending().length,0)
+  assert.equal(other.verify().chats,2)
+})
+
+test('批量清理与回收，数据库物理缩小，快照独立可读',t=>{
+  const {base,db}=setup(t)
+  const first=seed(db,{side:dir=>fs.writeFileSync(path.join(dir,'audio.bin'),randomBytes(3*1024*1024))})
+  const second=seed(db)
+  const snapshot=db.backup(),before=db.stats()
+  assert.equal(db.remove(db.previewDelete([first.id,second.id])),2)
+  assert.equal(db.search('数据库测试').length,0)
+  assert.ok(db.stats().reusableBytes>2*1024*1024)
+  const after=db.compact()
+  assert.equal(after.events,0);assert.equal(after.files,0);assert.equal(after.blocks,0)
+  assert.ok(after.databaseBytes<before.databaseBytes/2)
+  assert.equal(fs.statSync(path.join(base,'conversations.sqlite')).size,after.databaseBytes)
+  console.log('VACUUM',before.databaseBytes,'→',after.databaseBytes,'bytes')
+  const restored=new SessionLab(base,snapshot)
+  try {assert.equal(restored.verify().chats,2);assert.equal(restored.search('数据库测试').length,2)} finally {restored.close()}
+})
+
+test('拒绝实验区外路径和被篡改的数据块，不将损坏记录当作成功恢复',t=>{
+  assert.throws(()=>new SessionLab(process.cwd()),/实验目录/)
+  const {base,db}=setup(t),chat=seed(db)
+  const corrupt=new DatabaseSync(path.join(base,'conversations.sqlite'))
+  corrupt.exec("UPDATE blocks SET data=X'00'");corrupt.close()
+  assert.throws(()=>db.verify());assert.throws(()=>db.checkout(chat.id))
+  assert.equal(db.pending().length,0)
+})
+
+test('批量模拟迁移：任一文件损坏整批回滚，共用工作目录仍按项目 UUID 区分且原件不变',t=>{
+  const {base,db}=setup(t)
+  const manifest=Array.from({length:12},(_,i)=>({id:randomUUID(),project:randomUUID(),updated:1000+i}))
+  const originals=manifest.map(({id},i)=>{
+    const dir=path.join(base,'inbox',id,'files')
+    fs.mkdirSync(dir,{recursive:true})
+    const file=path.join(dir,`${id}.jsonl`)
+    const data=encode([header(id),msg('entry',null,`跨项目样本 ${i}`)])
+    fs.writeFileSync(file,data)
+    return {file,data}
+  })
+  const last=originals.at(-1)
+  fs.appendFileSync(last.file,'{')
+  assert.throws(()=>db.importBatch(manifest),/JSON/)
+  assert.equal(db.verify().chats,0)
+  assert.equal(db.search('跨项目样本').length,0)
+  fs.writeFileSync(last.file,last.data)
+  assert.equal(db.importBatch(manifest).length,12)
+  assert.throws(()=>db.importBatch(manifest),/禁止覆盖/)
+  assert.equal(db.search('跨项目样本').length,12)
+  for(const {id,project,updated} of manifest) {
+    assert.equal(db.search('跨项目样本',{project})[0].id,id)
+    const lease=db.checkout(id)
+    const restored=db.checkin(lease.ticket)
+    assert.equal(restored.updated,updated)
+  }
+  assert.equal(db.cleanupCandidates({olderThan:1003}).length,3)
+  db.remove(db.previewDelete(manifest.map(c=>c.id)))
+  for(const {file,data} of originals) assert.ok(fs.readFileSync(file).equals(data))
+})

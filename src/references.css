@@ -1,0 +1,22 @@
+.oc-tool-line:has(.or-paths) { align-items: center; }
+.oc-tool-line .or-paths { display: inline-flex; flex-wrap: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; align-items: center; gap: 5px; white-space: nowrap; }
+.oc-tool-line .or-path { display: inline-flex; align-items: center; max-width: 100%; min-width: 0; }
+.oc-tool-line .or-paths a { display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.oc-tool-line .or-paths .or-more { color: var(--muted); font-size: calc(var(--ui-size) - 1.5px); flex: none; white-space: nowrap; }
+.oc-tool-line .or-path button.icon { margin: 0 0 0 2px; width: 23px; height: 23px; color: var(--muted); }
+.oc-tool-line .or-path button.icon svg { width: 14px; height: 14px; }
+.oc-chat [data-forge-ref] { user-select: text; -webkit-user-drag: none; }
+.oc-chat .or-paths a .or-web { width: .85em; height: .85em; margin-inline-start: .35em; vertical-align: middle; color: var(--muted); stroke-width: 1.8; }
+.oc-chat button[data-forge-preview] { user-select: none; }
+.forge-panel .or-lines {
+  position: sticky; top: 0; left: 0; z-index: 1;
+  display: flex; flex: none; gap: 5px; padding: 6px 12px; align-items: center;
+  overflow-x: auto; background: var(--panel); border-bottom: 1px solid var(--line);
+  color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.forge-panel .or-lines button { flex: none; color: var(--accent); border-radius: 5px; padding: 2px 7px; background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
+.forge-panel .or-lines button:hover { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); }
+.forge-panel .or-highlight mark {
+  scroll-margin-top: 48px; color: inherit; background: color-mix(in srgb, var(--accent) 19%, var(--bg));
+  box-decoration-break: clone; box-shadow: -3px 0 var(--accent), 3px 0 color-mix(in srgb, var(--accent) 19%, var(--bg));
+}

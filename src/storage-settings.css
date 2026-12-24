@@ -1,0 +1,50 @@
+.pf-storage{container-type:inline-size;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.pf-storage section{margin-top:20px}
+.pf-storage h3{margin:0 0 5px;color:var(--subtext);font-size:var(--ui-size)}
+.pf-storage strong{font-weight:550}
+.pf-storage .minor{padding:5px 9px;gap:5px;white-space:normal;font-size:var(--compact-size)}
+.pf-storage svg{width:15px;height:15px}
+.pf-storage [role=alert],.pf-storage [role=alert] p,.pf-storage .st-blocked{color:var(--bad);font-size:var(--compact-size)}
+.pf-storage .st-result[role=status]{color:var(--good)}
+.st-heading,.st-directory{display:flex;align-items:center;gap:10px}
+.st-heading{flex-wrap:wrap;justify-content:space-between;row-gap:6px}
+.st-heading h3{margin:0 auto 0 0}
+.st-heading span,.st-metrics dt,.st-chat button span{color:var(--muted);font-size:var(--compact-size)}
+.st-copy{flex:1;min-width:0}
+.st-copy p,.st-count p{margin:2px 0 0}
+.st-root,.st-chat strong,.st-copy-row strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st-copy-row strong{display:block}
+.st-root,.st-detail code{user-select:text}
+.st-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(95px,100%),1fr));gap:8px;margin:10px 0;font-size:var(--compact-size)}
+.st-metrics dd{margin:3px 0 0;font-weight:550}
+.st-overview,.st-db{padding:12px 15px;background:var(--side);border:1px solid var(--line);border-radius:10px;font-size:var(--ui-size)}
+.st-overview dd{font-size:calc(var(--ui-size) + 2px)}
+.st-overview div:first-child dd,.st-db div:last-child dd{color:var(--accent)}
+.st-directory{padding:10px 0}
+.st-directory+.st-directory,.st-chat{border-top:1px solid var(--rule)}
+.st-directory input{appearance:auto;background:revert;margin:0;flex:none;width:15px;height:15px;cursor:pointer}
+.st-directory input:disabled{cursor:default}
+.st-directory:has(:checked) strong{color:var(--accent)}
+.st-count{text-align:right;max-width:35%;font-size:var(--compact-size)}
+.st-count p{font-size:var(--small-size)}
+.st-track{margin-top:6px;height:4px;border-radius:3px;background:var(--surface);overflow:hidden}
+.st-track i{display:block;height:100%;background:var(--accent);border-radius:inherit}
+.st-more{color:var(--accent);padding:5px 7px;font-size:var(--compact-size)}
+.st-more[aria-expanded=true] svg{transform:rotate(180deg)}
+.pf-storage .pf-row{padding:10px 0}
+.pf-storage p+h3{margin-top:20px}
+.st-chat{content-visibility:auto;contain-intrinsic-block-size:auto 38px}
+.st-chat button{width:100%;padding:9px 5px;font-size:var(--compact-size);text-align:left}
+.st-chat button svg{color:var(--muted)}
+.st-chat button[aria-expanded=true] svg{transform:rotate(90deg)}
+.st-chat button span{min-width:2ch}
+.st-chat strong{flex:1;min-width:0}
+.st-detail{padding:6px 12px;background:var(--side);border-radius:7px;margin-bottom:8px}
+@container (max-width:420px){
+  .st-heading h3{flex-basis:100%}
+  .st-directory{gap:6px}
+  .st-overview,.st-db{padding:9px 10px}
+  .st-overview dd{font-size:var(--ui-size)}
+  .pf-storage .pf-row{flex-wrap:wrap;gap:5px}
+  .pf-storage .pf-control{max-width:100%}
+}

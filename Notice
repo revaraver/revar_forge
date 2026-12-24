@@ -1,0 +1,38 @@
+Gemma is provided under and subject to the Gemma Terms of Use found at gemma.ai/resources/terms
+
+Gemma 3 tokenizer data (Google LLC)
+
+The Gemma Terms of Use apply to both versions of the tokenizer data
+embedded in oh-my-pi (OMP) and distributed with Forge:
+
+* Original: gemma3.bin.zst is a losslessly compressed copy of Google's
+  gemma3_cleaned_262144_v2.spiece.model. Its vocabulary, scores and model
+  settings are unchanged.
+* MODIFIED: The oh-my-pi (OMP) authors modified the same Google file to
+  create gemini4.bin.zst. They removed and added pieces and characters
+  based on measurements and re-sorted the pieces by score to approximate
+  Gemini 4's billed token counts. This is not Google's Gemini 4 tokenizer.
+
+Binding use restrictions (Sections 3.1 and 3.2)
+
+Section 3.2 of the Gemma Terms of Use is incorporated by reference as
+an enforceable provision of any agreement governing the use or distribution
+of the Gemma data above or any Model Derivatives. The Gemma Prohibited Use
+Policy at https://gemma.ai/resources/prohibited-use/ is incorporated by
+reference as part of these restrictions.
+
+You must not use any of the Gemma Services for any use restricted by that
+policy or in violation of applicable laws and regulations.
+
+To the maximum extent permitted by law, Google reserves the right to restrict
+(remotely or otherwise) usage of any of the Gemma Services that Google
+reasonably believes are in violation of the Gemma Terms of Use.
+
+If you redistribute Gemma or Model Derivatives, you must comply with
+Section 3.1, including making the Section 3.2 restrictions enforceable in
+any agreement governing their use or distribution, notifying subsequent
+users of those restrictions and providing recipients with the full terms.
+
+The full Gemma Terms of Use are included in THIRD_PARTY_NOTICES.txt.
+Forge's MITNC-1.0 license does not apply to third-party components,
+including these tokenizer data files.

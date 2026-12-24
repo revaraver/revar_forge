@@ -1,0 +1,154 @@
+'use strict'
+// node backend/client-update-ui-smoke.cjs — both built desktops, their own brokers, no downloads.
+const assert = require('node:assert/strict')
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+const {fileURLToPath} = require('node:url')
+const {version} = require('../package.json')
+const latest = 'https://api.github.com/repos/revaraver/revar_forge/releases/latest'
+const prefix = 'forge-client-update-ui-'
+const builds = {
+  standalone: {root:path.resolve(__dirname,'../.forge-runtime-standalone'), label:'开发版'},
+  release: {root:path.resolve(__dirname,'../.forge-runtime-release/revar_forge'), label:'正式版'}
+}
+
+// Only the desktop needs an outgoing socket, to the private broker's named pipe.
+function isolate(pipe) {
+  const {HOME,USERPROFILE,FORGE_PRIVATE_ROOT,FORGE_DATA,HERMES_HOME,FORGE_UPDATE_SMOKE} = process.env
+  assert(path.isAbsolute(HOME) && path.basename(HOME).startsWith(prefix))
+  assert.equal(USERPROFILE,HOME)
+  assert.equal(FORGE_PRIVATE_ROOT,HOME)
+  assert.equal(FORGE_DATA,path.join(HOME,'data'))
+  assert.equal(HERMES_HOME,path.join(HOME,'hermes-home'))
+  process.chdir(HOME)
+  const {Socket} = require('node:net'), connect = Socket.prototype.connect
+  Socket.prototype.connect = function(...args) {
+    const options = Array.isArray(args[0]) ? args[0][0] : args[0]
+    assert(pipe && (typeof options==='string' ? options : options.path)===pipe,'Unexpected socket connection')
+    return connect.apply(this,args)
+  }
+  return builds[FORGE_UPDATE_SMOKE].root
+}
+
+function hiddenHost() {
+  const host = require('./smoke-host.cjs')
+  const {app,net,session} = require('electron')
+  const {FORGE_DATA,FORGE_UPDATE_SMOKE,FORGE_UPDATE_PIPE} = process.env
+  const root = isolate(FORGE_UPDATE_PIPE)
+  const desktop = path.join(FORGE_DATA,'desktop'), dist = path.join(root,'dist-v2')
+  fs.mkdirSync(desktop,{recursive:true})
+  app.setPath('userData',desktop)
+  app.setPath('sessionData',desktop)
+  app.setPath('downloads',process.env.HOME)
+  app.commandLine.appendSwitch('disable-background-networking')
+  app.commandLine.appendSwitch('disable-component-update')
+  app.commandLine.appendSwitch('no-proxy-server')
+  app.commandLine.appendSwitch('host-resolver-rules','MAP * ~NOTFOUND')
+  app.once('ready',()=>{
+    const local = session.defaultSession
+    local.setPermissionRequestHandler((_contents,_permission,reply)=>reply(false))
+    local.webRequest.onBeforeRequest(({url},reply)=>{
+      const target = new URL(url)
+      const file = target.protocol==='file:' && !target.host && path.relative(dist,fileURLToPath(target))
+      const allowed = file && !path.isAbsolute(file) && !file.startsWith('..')
+      reply({cancel:!allowed && !['about:','data:','blob:'].includes(target.protocol)})
+    })
+  })
+  const requests = []
+  net.fetch = Object.assign(async (url,options)=>{
+    requests.push(url)
+    assert.equal(url,latest)
+    assert.equal(options?.method ?? 'GET','GET')
+    return Response.json({tag_name:'v'+version,draft:false,prerelease:false,assets:[]})
+  },{requests})
+  host.start({[FORGE_UPDATE_SMOKE]:true})
+}
+
+async function check(channel) {
+  const {root,label} = builds[channel]
+  const {until} = require('./empty-chat-smoke.cjs')
+  const launchDesktop = require('./smoke-launch.cjs')
+  const backend = path.join(root,'backend')
+  assert.equal(require(path.join(root,'package.json')).version,version,`${label}构建版本与源码不一致`)
+  const base = fs.mkdtempSync(path.join(os.tmpdir(),prefix))
+  let app,broker
+  try {
+    const env = require('./standalone-ui-smoke.cjs').standaloneEnv(base)
+    Object.assign(env,{FORGE_UPDATE_SMOKE:channel,FORGE_LEGACY_OMP_AGENT:path.join(base,'.omp','agent'),
+      FLOW_MCP_PORT:'0',FORGE_COMFY_PORT:'0',FORGE_DIRECTOR_PORT:'0'})
+    // Own the broker even if the desktop fails before it opens its first window.
+    const descriptor = path.join(env.FORGE_DATA,'broker.json')
+    broker = require('node:child_process').spawn(path.join(root,'runtime/node/node.exe'),[__filename,'--broker'],
+      {env,cwd:base,windowsHide:true,stdio:['ignore','inherit','inherit']})
+    let failure
+    broker.once('error',error=>{failure=error})
+    await until(`${label}独立后台启动`,()=>{
+      if(failure) throw failure
+      assert.equal(broker.exitCode,null,`${label}独立后台提前退出`)
+      return fs.existsSync(descriptor)
+    },12000)
+    const service = JSON.parse(fs.readFileSync(descriptor,'utf8'))
+    assert.equal(service.pid,broker.pid)
+    assert.equal(service.root,backend)
+    assert(service.pipe.startsWith('\\\\.\\pipe\\forge-omp-'))
+    env.FORGE_UPDATE_PIPE = service.pipe
+    app = await launchDesktop({entry:__filename,env})
+    const page = await app.firstWindow({timeout:15000}), errors = []
+    page.setDefaultTimeout(10000)
+    page.on('pageerror',e=>errors.push(e.message))
+    const button = (scope,name)=>scope.getByRole('button',{name,exact:true})
+    const settings = button(page.locator('.on-footer'),'设置')
+    await settings.waitFor()
+    assert.equal(fileURLToPath(page.url()),path.join(root,'dist-v2/index.html'))
+    const info = await page.evaluate(()=>window.forge.call('info'))
+    assert.equal(info.standalone,true)
+    assert.equal(info.home,base)
+    assert.equal(info.dataDir,env.FORGE_DATA)
+    assert.equal(info.privateAgent,path.join(base,'home/.omp/agent'))
+    assert.equal(info.ompPath,path.join(root,'runtime/omp/fomp.exe'))
+    assert.deepEqual(info.archiveSources,{'omp-legacy':false,agy:false,hermes:false})
+    const {global} = await page.evaluate(()=>window.forge.call('scopeGet'))
+    assert.equal(global.approvalMode,channel==='release'?'always-ask':'yolo',`${label}首次启动审批模式`)
+
+    await settings.click()
+    const panel = page.getByRole('dialog',{name:'工作台设置'})
+    await button(panel,'常规').click()
+    await panel.getByRole('heading',{name:'常规',exact:true}).waitFor()
+    const row = panel.locator('.pf-row').filter({has:button(page,'检查更新')})
+    const title = row.locator('strong')
+    await title.waitFor()
+    assert.equal(await title.innerText(),`revar_forge v${version} · ${label}`)
+    const current = row.getByRole('status').filter({hasText:'已是最新版本'})
+    const requests = ()=>app.evaluate(({net})=>net.fetch.requests)
+    assert.equal(await current.isVisible(),false)
+    assert.deepEqual(await requests(),[])
+    await button(row,'检查更新').click()
+    await current.waitFor()
+    assert.deepEqual(await requests(),[latest])
+    assert.deepEqual(await page.evaluate(()=>window.forge.call('workers')),[])
+    assert.deepEqual(errors,[])
+    await page.evaluate(()=>window.forge.call('shutdown'))
+    await until(`${label}独立后台退出`,()=>broker.exitCode!==null,10000)
+    assert.equal(broker.exitCode,0)
+    console.log(`${label} v${version} 设置 → 常规 → 检查更新 → 已是最新版本`)
+  } finally {
+    try { await app?.close() } finally {
+      if(broker?.pid && broker.exitCode===null && broker.signalCode===null){
+        broker.kill()
+        await require('node:events').once(broker,'close')
+      }
+      await fs.promises.rm(base,{recursive:true,force:true,maxRetries:12,retryDelay:150})
+    }
+  }
+}
+
+async function test() {
+  // smoke-launch resolves the executable from the local electron dependency.
+  delete process.env.ELECTRON_OVERRIDE_DIST_PATH
+  assert.equal(require('electron'),path.resolve(__dirname,'../node_modules/electron/dist/electron.exe'))
+  for(const channel of Object.keys(builds)) await check(channel)
+}
+if(process.versions.electron) hiddenHost()
+else if(require.main===module){
+  if(process.argv[2]==='--broker') require(path.join(isolate(),'backend/daemon.cjs'))
+  else test().then(()=>process.exit(0),error=>{console.error(error);process.exit(1)})
+}

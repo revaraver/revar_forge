@@ -1,0 +1,11 @@
+{
+  "upstream": "https://github.com/can1357/oh-my-pi.git",
+  "version": "19.6.0",
+  "revision": "f8e5b80af1229795be26731e0904864a0090f3de",
+  "tree": "c6787141316bdd37fa014afd084effbd98ea6efa",
+  "executable": "fomp.exe",
+  "artifact": "omp-windows-x64.exe",
+  "sha256": "691bdc9e554988fdaa74b6337c2f3d7873742452505c7c18a799e71667b3f4a3",
+  "nodeVersion": "26.7.0",
+  "nodeSha256": "e921fe5307e29bf6fd00000dd594356affd3a7b044e52720c7f10decbdc305b9"
+}

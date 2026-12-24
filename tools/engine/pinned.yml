@@ -1,0 +1,10 @@
+update:
+  auto: false
+startup:
+  checkUpdate: false
+marketplace:
+  autoUpdate: "off"
+# Keep user skills in the private agent without overriding disabledProviders
+# or suppressing project-local skills and instructions.
+skills:
+  enableAgentsUser: false

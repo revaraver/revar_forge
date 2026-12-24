@@ -1,0 +1,6 @@
+{
+  "name": "local-comfyui",
+  "displayName": "Local ComfyUI",
+  "version": "3.0.0",
+  "description": "ComfyUI Monitor 显示显卡、任务、日志、历史和媒体画廊。内置图像、视频、音频模板，提供依赖校验、显存协调状态和会话产物收取。"
+}

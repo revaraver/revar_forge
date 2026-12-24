@@ -1,0 +1,91 @@
+# revar_forge
+
+revar_forge 是一款 Windows x64 桌面工作台，内置基于 [Oh My Pi](https://github.com/can1357/oh-my-pi) 的 FOMP 引擎。可以按项目整理对话，在同一窗口查看任务、终端、文件改动和子代理进度，也可以从本机已有的 OMP、Antigravity 或 Hermes 历史接着聊。
+
+**[下载 Windows x64 便携版](https://github.com/revaraver/revar_forge/releases/latest)** · [所有版本](https://github.com/revaraver/revar_forge/releases) · [架构与排查](docs/ARCHITECTURE.md)
+
+## 第一次使用
+
+1. 在发布页的 Assets 中下载 `revar_forge-v版本号-windows-x64.zip`，完整解压到自己有写入权限的目录。GitHub 的 Source code 压缩包只含源码。请勿直接在压缩包内运行。
+2. 打开 `revar_forge` 文件夹，双击 `revar_forge.exe`。无需另装 Node.js、OMP、Hermes 或 Antigravity。查看本机历史无需先登录模型服务。
+3. 要发送消息，在程序目录打开 PowerShell，执行 `.\fomp.cmd login` 登录支持的服务，或通过首页的「打开模型配置目录」配置 `models.yml`。在「设置 → 配置与插件 → 模型与上下文」选择默认模型。需自备模型账号或本地服务，第三方服务可能收费。
+4. 打开工作文件夹，创建对话。全新正式版默认「要求许可」。输入区下方可切换权限。「最大放权」会自动批准工具和文件操作，请仅在可信项目中使用。可选插件需要单独配置和授权。
+
+**Google 登录**　发行版不包含上游 OMP 专用的 Google AI Ultra OAuth 客户端。该登录入口即使被上游列出也无法使用。可以配置自己的 Google API 密钥，或使用其他模型服务。
+
+**已有对话**　侧栏默认显示 Forge 及检测到的外部来源。在「设置 → 常规 → 侧栏对话来源」可分别隐藏、恢复自动显示。新安装后刷新侧栏即可重新检测。Hermes 优先读取 `HERMES_HOME` 下的 `state.db`，默认检查 `%LOCALAPPDATA%\hermes` 和用户目录下的 `.hermes`。
+
+外部历史只读。点击「在新对话中继续」并选择 Forge 项目，复制可恢复的用户和助手文字或选区到独立对话。Hermes 的附件、工具状态和思考过程不会迁入。长对话在本地保留文字，模型使用摘录和最近消息。续聊不会自动发送，下一次发送前请确认内容适合交给所选服务。
+
+Hermes 侧栏读取本机 `state.db`、`projects.db` 和桌面端的项目排序、折叠及置顶偏好。项目概览把「主页」放在前面，每项默认预览最近三条。点击项目名查看全部会话，箭头控制折叠。消息平台单独分组。在 Forge 做的显示调整只保存到 Forge。仅有历史库时，仍可按记录中的仓库和工作目录整理历史。外部来源不会写入原应用或启动它的网关。
+
+### 新安装的默认值
+
+全新数据目录没有预选模型和服务凭据。FOMP 默认思考强度为 `high`，压缩阈值由引擎决定，空闲压缩和异步压缩默认开启。Forge 的普通子代理和压缩模型默认跟随主对话，允许在设置里单独指定。实际能力和上下文窗口由模型及其提供方决定。
+
+桌面的「要求许可」只适用于 Forge 启动的会话。直接通过 `fomp.cmd` 进入原生命令行时使用引擎自己的权限策略，原生默认 `yolo` 会自动批准工具操作。请先确认工作目录和权限。FOMP 有独立的用户配置，但仍会发现本机环境变量、项目配置和指令。已经使用过 Forge 的电脑继续使用原数据目录中的设置。
+
+## 可选接入 Magpie
+
+先在本机 Magpie 配好自己的模型服务并启动网关。在 `revar_forge.exe` 所在目录打开 PowerShell，运行以下命令生成指向本机配置目录的适配器。
+
+```powershell
+.\runtime\node\node.exe .\magpie-adapter.cjs
+```
+
+复制执行输出的 `magpie plugin add '…\forge.agent.mjs'` 命令。执行 `magpie plugin list` 查看是否为 `on`，再用 `magpie models revar_forge` 查看可选模型。可以在 Magpie 的 Agents 中为 `revar_forge` 选模型，也可以执行 `magpie revar_forge 提供商/模型ID`，将最后一项换成列表中的实际值。回到 Forge 刷新模型目录。
+
+适配器文件默认保存在同级 `revar_forge-data/`，使用 `FORGE_PRIVATE_ROOT` 时请在相同环境下生成。换机或改变数据路径后需重新生成并登记。不要复制别人的适配器或含密钥的 `models.yml`。
+
+## 更新、备份和换机
+
+- 打开「设置 → 常规 → 检查更新」。正式版可下载、校验并安装 GitHub 正式发布包。安装时会等任务、终端和原生会话结束，保存草稿，完整重启并保留上一个程序目录。可以取消等待。开发版只下载，不覆盖源码或开发安装。
+- 程序和数据默认在同级的 `revar_forge/` 与 `revar_forge-data/`。请勿将个人文件保存在程序目录中。备份或搬迁前选择「全部退出」，等后台和命令行都退出后，复制完整数据目录。外部项目和自定义媒体目录需另外备份，换机后可能需要重新登录并重新指定路径。
+- 数据目录包含历史、配置和登录信息，**给朋友分享发布页链接即可**。请勿分享个人数据目录或自用安装目录。Windows 可能对没有 Authenticode 签名的程序显示提示，请核对下载来源和发布页列出的 SHA-256。
+
+## 许可
+
+项目自有代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，允许个人和商业使用，对 Anthropic 及许可中定义的其他受限方保留权利。第三方组件沿用各自许可，见包内 `THIRD_PARTY_NOTICES.txt` 和各运行时许可文件。引擎基于 [OMP 19.6.0](https://github.com/can1357/oh-my-pi/tree/f8e5b80af1229795be26731e0904864a0090f3de)，附 [上游许可](tools/engine/LICENSE.omp) 和 [存储补丁](tools/engine/forge-sql.patch)。
+
+内置引擎中的 Gemma 3 分词器数据及 OMP 修改版受 [Gemma 使用条款](https://gemma.ai/resources/terms) 第 3.2 节及其禁止使用政策约束。请阅读 [Notice](Notice) 和随包 `THIRD_PARTY_NOTICES.txt` 内的完整条款。后者还包含 OMP、Bun、JavaScriptCore、TinyCC 等组件的声明和重新链接说明。
+
+## 开发导航
+
+`.forge-runtime-*`、`dist-v2/`、`win-runtime/` 是本地构建或运行目录。日常使用 `npm run build` 同步独立版，运行中的应用按下方说明分级重启。
+
+| 遇到的问题 | 先看哪里 |
+| --- | --- |
+| 打开慢、发送后无回显、续聊或翻页异常 | [会话](docs/ARCHITECTURE.md#会话) · `src/main.jsx` 的 `ChatHost` |
+| 压缩后丢约束、重复执行、找不到冷档 | [P0](docs/ARCHITECTURE.md#p0) · `backend/forge-compaction.ts` |
+| 历史缺失、工作副本未回收、命令行续聊异常 | [存储](docs/ARCHITECTURE.md#存储) · `backend/conversation-sync.cjs` |
+| 移动项目后目录或配置不符 | [树配置](docs/ARCHITECTURE.md#树配置) · `backend/scopes.cjs` |
+| 插件装了却没工具、面板打不开 | [插件](docs/ARCHITECTURE.md#插件) · `backend/plugin-catalog.cjs` |
+| 派单失败、成员未停止、报告未送达 | [Fuse](docs/ARCHITECTURE.md#fuse) · `backend/fuse.cjs` |
+
+## 开发与安装数据
+
+- `npm ci` 安装开发依赖。`npm start`、`revar_forge.cmd` 与 `win-runtime/` 的旧入口均启动独立版。独立版缺失时停止，避免误开系统 OMP。
+- 源码树的 [backend/locations.cjs](backend/locations.cjs) 使用 `FORGE_DATA` 和 `FORGE_OMP`。窗口通过 `window.forge` 通信。首次升级时自动迁移旧版布局、设置和草稿，原有历史工具记录与配置导出文件仍可读取。
+- 独立版程序在 `.forge-runtime-standalone/`。包内 `locations.cjs` 调用 [engine.cjs](backend/engine.cjs) 的 `activate()`，默认数据根为程序包同级的 `revar_forge-data/`，可用 `FORGE_PRIVATE_ROOT` 指定。
+- 数据根内的 `data/` 存主库、配置和已安装插件，`home/.omp/agent/` 是私有 OMP 配置与扩展目录，`workspace/` 是默认工作目录。构建和同步只发布程序，安装数据独立保留。
+
+## 独立版怎样构建和更新
+
+- **准备桌面壳**　在 Windows x64 下按 `tools/engine/lock.json` 选择 Node。首次构建时依次运行 `npm run build:test-ui`、`npm ci --prefix tools/windows`、`npm run build:exe` 生成 `win-runtime/`。
+- **准备引擎**　`npm run engine:prepare` 准备固定上游源码和 `omp.exe`。将对应正式包的 `runtime/omp/fomp.exe` 复制到 `.forge-runtime-engine/19.6.0/release/fomp.exe`。构建按 `tools/engine/primary-lock.json` 中的 `releaseSha256` 验证。开发者本机另有的开发引擎不能用来生成正式包。
+- **从源码重建**　安装 Bun 1.4.5，从 `@oh-my-pi/pi-natives-win32-x64@19.6.0` 取出 `pi_natives.win32-x64.node` 放到 `.forge-runtime-engine/19.6.0/`。运行 `node tools/engine/rebuild-primary.cjs --release`。脚本核对原生模块与补丁，使用 `forge-sql.patch`，并通过 `release-engine.mjs` 构建插件排除 OMP 专用登录模块。字节码构建的摘要可能不同，脚本只生成候选文件，验证后再更新缓存和锁。
+- **首次打包或换运行环境**　`npm run build:standalone` 组装桌面壳、Node、引擎和依赖。包内入口为 `revar_forge.exe`、`rf.cmd` 和 `fomp.cmd`。
+- **更新已有独立版**　`npm run sync:standalone` 校验并复用现有引擎和 Node。[构建脚本](tools/engine/build.cjs) 在暂存区重建前端，更新桌面、后端、清单内插件、压缩扩展和锁文件。
+- **分发**　`npm run build:release` 生成独立的 `.forge-runtime-release/revar_forge/` 和第三方声明。官方维护者使用本机签名密钥运行 `npm run package:release` 生成 ZIP 和 `update.json`。客户端只接受官方仓库中签名验证通过的更新。
+
+同步只更新当前源码根目录下的 `.forge-runtime-standalone/`，不影响另行复制的安装包。`npm run build` 同时把同一份界面资源复制到 `dist-v2/` 供离屏测试。`npm run build:test-ui` 仅生成测试界面。
+
+## 改动何时生效
+
+- 渲染层改动发布后选“重新加载窗口”。`desktop.cjs` 或主进程加载的模块改动选“重启桌面端”，后台和终端仍在运行。
+- 单个会话的启动配置或 AI 插件变更可重启该会话进程。`daemon.cjs`、`omp.cjs` 等后台代码变更选“完整重启”，同步文件本身不会重启进程。
+- P0 源码由独立版构建脚本打包为 `runtime/forge-compaction.ts`。独立版启动时 `privateRuntime` 校验并更新私有扩展，新启动的会话进程加载它。
+
+## 快速验证
+
+`npm run check` 做语法检查。用 `node --test backend/engine.test.cjs` 验证路径和受管扩展。独立版用 `npm run test:standalone` 验证命令行与后台，用 `npm run test:standalone-ui` 验证桌面界面。

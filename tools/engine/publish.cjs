@@ -1,0 +1,153 @@
+'use strict'
+const fs=require('node:fs')
+const path=require('node:path')
+const {execFileSync}=require('node:child_process')
+const {generateKeyPairSync,createPrivateKey,createHash,sign}=require('node:crypto')
+const {verifyManifest}=require('../../backend/update-fetch.cjs')
+
+const root=path.resolve(__dirname,'../..')
+const signing=path.join(root,'.forge-runtime-signing')
+const privateFile=path.join(signing,'ed25519.pkcs8.dpapi')
+const publicFile=path.join(root,'backend','update-key.cjs')
+const release=path.join(root,'.forge-runtime-release')
+const source=path.join(release,'revar_forge')
+const stat=file=>fs.lstatSync(file,{throwIfNoEntry:false})
+
+function directory(dir) {
+  if(!stat(dir)?.isDirectory())throw Error('需要普通目录，不能使用链接或目录联接 '+dir)
+}
+function regular(file) {
+  const info=stat(file)
+  if(!info?.isFile()||info.nlink!==1)throw Error('需要普通文件，不能使用链接 '+file)
+  return file
+}
+
+function powershell(script,options) {
+  const exe=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
+  return execFileSync(exe,['-NoLogo','-NoProfile','-NonInteractive','-Command',
+    "$ErrorActionPreference='Stop'\n"+script],{windowsHide:true,...options})
+}
+
+// Only the static script goes on the command line. Key bytes use binary pipes.
+function dpapi(operation,input) {
+  return powershell(`
+Add-Type -AssemblyName System.Security
+$buffer = [IO.MemoryStream]::new()
+[Console]::OpenStandardInput().CopyTo($buffer)
+$result = [Security.Cryptography.ProtectedData]::${operation}(
+  $buffer.ToArray(), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+[Console]::OpenStandardOutput().Write($result, 0, $result.Length)
+`,{input})
+}
+
+function initialize() {
+  directory(path.dirname(publicFile))
+  if(stat(signing))directory(signing)
+  if(stat(publicFile)||stat(privateFile))throw Error('已有更新公钥或私钥，拒绝重新初始化或覆盖密钥')
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519')
+  const pem=publicKey.export({type:'spki',format:'pem'})
+  const der=privateKey.export({type:'pkcs8',format:'der'})
+  let protectedKey
+  try { protectedKey=dpapi('Protect',der) } finally { der.fill(0) }
+  fs.mkdirSync(signing,{recursive:true,mode:0o700})
+  directory(signing)
+  const created=[]
+  try {
+    for(const [file,data] of [[privateFile,protectedKey],[publicFile,`'use strict'\nmodule.exports=${JSON.stringify(pem)}\n`]]){
+      const fd=fs.openSync(file,'wx',0o600)
+      created.push(file)
+      try { fs.writeFileSync(fd,data) } finally { fs.closeSync(fd) }
+    }
+  } catch(error) {
+    for(const file of created)fs.unlinkSync(file)
+    throw error
+  }
+  console.log('已生成当前 Windows 用户的签名密钥。请保留私钥，只提交公钥',publicFile)
+}
+
+function packageVersion() {
+  directory(release)
+  directory(source)
+  for(const name of ['THIRD_PARTY_NOTICES.txt','Notice','LICENSE','.forge-standalone','package.json'])regular(path.join(source,name))
+  // A development engine can include an OAuth client that cannot be redistributed.
+  const binary=regular(path.join(source,'runtime','omp','fomp.exe'))
+  require('../../backend/engine.cjs').verify(binary,require('./primary-lock.json').releaseSha256)
+  const {version,forgeChannel}=JSON.parse(fs.readFileSync(path.join(source,'package.json'),'utf8'))
+  if(forgeChannel!=='release'||typeof version!=='string'||!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)){
+    throw Error('需要 forgeChannel 为 release 且版本号为 x.y.z 的正式发布包')
+  }
+  // Clients load this module at startup. Never execute code from the assembled tree here.
+  directory(path.join(source,'backend'))
+  const bundled=regular(path.join(source,'backend','update-key.cjs'))
+  if(!fs.readFileSync(bundled).equals(fs.readFileSync(publicFile)))throw Error('发布包中的更新公钥不匹配，请重新组装发布包')
+  return version
+}
+
+function zip(destination) {
+  powershell(`
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+function Add-Tree([string]$folder, [string]$prefix) {
+  foreach ($item in (Get-ChildItem -LiteralPath $folder -Force)) {
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType) {
+      throw ('Cannot publish link: ' + $item.FullName)
+    }
+    $name = $prefix + $item.Name
+    if ($item -is [IO.DirectoryInfo]) {
+      Add-Tree $item.FullName ($name + '/')
+    } elseif ($item -is [IO.FileInfo]) {
+      [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+        $archive, $item.FullName, $name, [IO.Compression.CompressionLevel]::Optimal)
+    } else {
+      throw ('Not a regular file: ' + $item.FullName)
+    }
+  }
+}
+$archive = [IO.Compression.ZipFile]::Open(
+  $env:FORGE_ZIP, [IO.Compression.ZipArchiveMode]::Create, [Text.Encoding]::UTF8)
+try { Add-Tree $env:FORGE_SOURCE 'revar_forge/' } finally { $archive.Dispose() }
+`,{env:{...process.env,FORGE_SOURCE:source,FORGE_ZIP:destination}})
+}
+
+async function manifestFor(archive,version,file) {
+  const hash=createHash('sha256')
+  let size=0
+  for await(const chunk of fs.createReadStream(archive)){
+    hash.update(chunk)
+    size+=chunk.length
+  }
+  const sha256=hash.digest('hex')
+  const message=Buffer.from(JSON.stringify([version,file,size,sha256]),'utf8')
+  const der=dpapi('Unprotect',fs.readFileSync(privateFile))
+  try {
+    const key=createPrivateKey({key:der,format:'der',type:'pkcs8'})
+    if(key.asymmetricKeyType!=='ed25519')throw Error('更新签名私钥必须为 Ed25519')
+    const signature=sign(null,message,key).toString('base64')
+    return verifyManifest({version,file,size,sha256,signature},require(publicFile))
+  } finally { der.fill(0) }
+}
+
+async function main(args) {
+  if(process.platform!=='win32')throw Error('请在 Windows 上生成发布包')
+  if(args.length===1&&args[0]==='--init')return initialize()
+  if(args.length)throw Error('用法：node tools/engine/publish.cjs [--init]')
+  if(!stat(privateFile)||!stat(publicFile))throw Error('缺少签名密钥。仅首次发布时在组装前运行 node tools/engine/publish.cjs --init')
+  directory(signing)
+  regular(privateFile)
+  regular(publicFile)
+  const version=packageVersion()
+  const file=`revar_forge-v${version}-windows-x64.zip`
+  const stage=fs.mkdtempSync(path.join(release,'.publish-'))
+  try {
+    const archive=path.join(stage,file)
+    const json=path.join(stage,'update.json')
+    zip(archive)
+    const manifest=await manifestFor(archive,version,file)
+    fs.writeFileSync(json,JSON.stringify(manifest,null,2)+'\n')
+    fs.renameSync(archive,path.join(release,file))
+    fs.renameSync(json,path.join(release,'update.json'))
+    console.log('已完成压缩和签名验证',path.join(release,file),path.join(release,'update.json'))
+  } finally { fs.rmSync(stage,{recursive:true,force:true}) }
+}
+
+if(require.main===module)main(process.argv.slice(2)).catch(error=>{console.error(error.message);process.exitCode=1})

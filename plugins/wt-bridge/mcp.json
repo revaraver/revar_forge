@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "wt": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "${PLUGIN_ROOT}/start.py"
+      ]
+    }
+  }
+}

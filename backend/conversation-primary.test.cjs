@@ -1,0 +1,311 @@
+'use strict'
+const test=require('node:test'),assert=require('node:assert/strict')
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
+const {randomUUID,randomBytes}=require('node:crypto')
+const {hash}=require('./conversation-bundle.cjs')
+const start=require('./conversation-sync.cjs')
+const primary=require('./conversation-primary.cjs')
+const encode=row=>JSON.stringify(row)+'\n'
+const message=(id,parentId,content)=>encode({type:'message',id,parentId,message:{role:'user',content}})
+async function fixture(t,extra='') {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'forge-primary-'))
+  const dataDir=path.join(root,'data'),legacyDir=path.join(root,'agent','sessions'),sessionDir=path.join(dataDir,'runtime','sessions')
+  const opts={dataDir,legacyDir,sessionDir}
+  const id=randomUUID(),task=randomUUID(),file=path.join(legacyDir,'bucket',id+'.jsonl')
+  const image=randomBytes(390000),digest=hash(image),stem=file.slice(0,-6),blob=path.join(root,'agent','blobs',digest)
+  for(const dir of [dataDir,stem,path.dirname(blob)])fs.mkdirSync(dir,{recursive:true})
+  fs.writeFileSync(blob,image)
+  fs.writeFileSync(file,encode({type:'session',version:3,cwd:root,id})+message('m',null,[{type:'text',text:'数据库原始消息'},{type:'image',data:'blob:sha256:'+digest}])+extra)
+  fs.writeFileSync(path.join(stem,'agent.jsonl'),encode({type:'session',version:3,cwd:root,id:task,forkTrigger:'task'})+message('m',null,'子代理'))
+  fs.mkdirSync(path.join(stem,'local'));fs.writeFileSync(path.join(stem,'local','clip.bin'),image)
+  const frozen=hash(fs.readFileSync(file))
+  t.mock.property(process,'env',{...process.env,FORGE_PRIVATE_ROOT:root,FORGE_DATA:dataDir,FORGE_SQL_PRIMARY:'1',PI_CODING_AGENT_DIR:path.join(root,'agent')})
+  let db
+  async function open(){db=start(opts);await db.ready;return db}
+  async function close(){await db.close();db=null}
+  t.after(async()=>{await db?.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5})})
+  const mirror=start({dataDir,sessionDir:legacyDir});await mirror.ready;assert.equal(mirror.status().journals,2);await mirror.close()
+  async function direct(){
+    const options={...opts,primary:true,file:path.join(dataDir,'conversations.sqlite')}
+    db=await primary.openPrimary(options)
+    return {db,options}
+  }
+  return {root,opts,id,file,frozen,digest,image,open,close,direct}
+}
+test('镜像一次切换到主库，离线无原件，恢复子代理、图片及附件，退出后收回临时工作区',async t=>{
+  const f=await fixture(t),s=await f.open()
+  assert.equal(s.status().mode,'sqlite',s.status().error)
+  const work=s.catalog()[0].row.file
+  const frozen=JSON.parse(fs.readFileSync(path.join(f.opts.dataDir,'conversation-originals.json')))
+  assert.equal(frozen.files.length,4)
+  for(const item of frozen.files)assert.equal(hash(fs.readFileSync(path.join(frozen.root,item.path))),item.sha256)
+  assert(!fs.existsSync(work));assert.notEqual(work,f.file)
+  const api=require('./history.cjs')({storage:s})
+  assert.deepEqual(await api.search({text:'原始消息'}),[f.id])
+  assert.equal((await api.transcript({file:work}))[0].content[1].data,f.image.toString('base64'))
+  s.pin(f.id);assert.equal(await s.checkout(f.id),work)
+  assert.equal(hash(fs.readFileSync(work)),f.frozen)
+  assert.equal(hash(fs.readFileSync(path.join(work.slice(0,-6),'local/clip.bin'))),f.digest)
+  assert.match(fs.readFileSync(path.join(work.slice(0,-6),'agent.jsonl'),'utf8'),/子代理/)
+  fs.appendFileSync(work,message('next','m','再追加一次'))
+  await s.sweepIdle();assert(fs.existsSync(work))
+  s.unpin(f.id);await s.sweepIdle();assert.equal(s.status().error,'');assert(!fs.existsSync(work))
+  assert(!fs.existsSync(path.join(f.opts.dataDir,'runtime','blobs',f.digest)))
+  assert.equal(hash(fs.readFileSync(f.file)),f.frozen)
+  await f.close();fs.renameSync(f.opts.legacyDir,f.opts.legacyDir+'-offline')
+  const next=await f.open();assert.deepEqual(await next.matches('再追加一次'),[f.id])
+  const file=await next.checkout(f.id);assert.match(fs.readFileSync(file,'utf8'),/再追加一次/)
+  await f.close();assert(!fs.existsSync(file))
+})
+test('中断遗留的更长日志可恢复，损坏工作副本不覆盖 SQL，也不清理',async t=>{
+  const f=await fixture(t),s=await f.open(),work=await s.checkout(f.id)
+  fs.appendFileSync(work,message('more','m','断电前保存'))
+  await s.checkpoint(true);assert.deepEqual(await s.matches('断电前保存'),[f.id])
+  const saved=fs.readFileSync(work);fs.appendFileSync(work,'{"type":')
+  await s.sweepIdle();assert(s.status().error);assert(fs.existsSync(work))
+  await assert.rejects(s.checkout(f.id),/未同步/)
+  fs.writeFileSync(work,saved);await s.sweepIdle();assert(!fs.existsSync(work))
+  await f.close();fs.renameSync(path.join(f.opts.dataDir,'conversations.sqlite'),path.join(f.opts.dataDir,'unavailable.sqlite'))
+  const next=await f.open();assert.equal(next.status().mode,'error');await assert.rejects(next.checkout(f.id),/主数据库缺失/)
+})
+test('进程未执行收尾，重启从工作副本找回追加与分支，孤立旧目录不被重扫',async t=>{
+  const f=await fixture(t),{db,options}=await f.direct()
+  const work=await primary.checkout(db,options,f.id)
+  fs.appendFileSync(work,message('b','m','旧分支')+message('c','m','重启后的活动分支'))
+  await f.close()
+  fs.appendFileSync(f.file,message('legacy','m','旧目录后来增加的消息'))
+  const service=await f.open()
+  assert.equal(service.status().events,4,service.status().error)
+  await service.sweepIdle();assert(!fs.existsSync(work))
+  const transcript=await require('./history.cjs')({storage:service}).transcript({file:work})
+  assert.equal(transcript.at(-1).content,'重启后的活动分支')
+  assert(!JSON.stringify(transcript).includes('旧分支'))
+  const restored=fs.readFileSync(await service.checkout(f.id),'utf8')
+  assert.match(restored,/旧分支/);assert.doesNotMatch(restored,/旧目录后来增加/)
+})
+test('恢复后仅时间戳变化，复用所有分支和附件索引，仍核对引用图片和子代理更改',async t=>{
+  const f=await fixture(t,message('b','m','旧的分支')+message('c','m','当前分支'))
+  const {db,options}=await f.direct(),work=await primary.checkout(db,options,f.id)
+  const task=path.join(work.slice(0,-6),'agent.jsonl'),blob=path.join(options.dataDir,'runtime','blobs',f.digest)
+  const save=t.mock.method(db,'_saveFile'),collect=t.mock.method(db,'_collect')
+  fs.utimesSync(work,1,1)
+  fs.writeFileSync(blob,Buffer.alloc(f.image.length))
+  assert.match((await db.sync(options,true)).errors[0],/图片摘要不匹配/)
+  fs.writeFileSync(blob,f.image)
+  assert.deepEqual((await db.sync(options,true)).errors,[])
+  assert.equal(save.mock.callCount(),0)
+  assert.equal(collect.mock.callCount(),0)
+  assert.equal(await primary.checkout(db,options,f.id),work)
+  assert.deepEqual(db.page(f.id).map(e=>e.eid),['m','c'])
+  assert.deepEqual(db.page(f.id,{allBranches:true}).map(e=>e.eid),['m','b','c'])
+  fs.appendFileSync(task,message('n','m','独立追加'))
+  assert.deepEqual((await db.sync(options,true)).errors,[])
+  assert.equal(save.mock.callCount(),1)
+  assert.equal(db.verify().events,5)
+  primary.retire(db,options,f.id,true)
+  assert.equal(hash(fs.readFileSync(await primary.checkout(db,options,f.id))),f.frozen)
+  assert.match(fs.readFileSync(task,'utf8'),/独立追加/)
+  assert.equal(hash(fs.readFileSync(f.file)),f.frozen)
+})
+test('命名时只允许 OMP 给原助手消息补 errorId 0，保留完整内容、长度与检索',async t=>{
+  const assistant={type:'message',id:'a',parentId:'m',message:{role:'assistant',content:'原始回答'}}
+  const f=await fixture(t,encode(assistant)),{db,options}=await f.direct()
+  const work=await primary.checkout(db,options,f.id),original=fs.readFileSync(work,'utf8')
+  const change=patch=>fs.writeFileSync(work,original.replace(encode(assistant),encode({...assistant,message:{...assistant.message,...patch}})))
+  for(const patch of [{errorId:1},{errorId:0,content:'改写回答'},{errorId:0,role:'user'},{errorId:0,hidden:true}]){
+    change(patch)
+    assert.match((await db.sync(options,true)).errors[0],/历史事件被替换/)
+    assert.deepEqual(JSON.parse(db.rawEvent(f.id,'a')),assistant)
+  }
+  change({errorId:0})
+  assert.deepEqual((await db.sync(options,true)).errors,[])
+  assert.deepEqual(JSON.parse(db.rawEvent(f.id,'a')).message,{...assistant.message,errorId:0})
+  assert.equal(db.search('原始回答').length,1)
+  assert.equal(db.verify().events,3)
+})
+const retry={kind:'auto-retry',status:'recovered',attempt:1,recovery:'plain',note:'重试成功',
+  recoveredAt:'2026-12-16T16:43:55.128Z',supersededBy:{timestamp:1797439425893,provider:'test',model:'test',responseId:'ok'}}
+const failed={type:'message',id:'failed',parentId:'m',message:{role:'assistant',content:'原始错误内容',stopReason:'error',errorId:135168}}
+test('子代理重试后同步主会话，真实冲突定位到子日志，修复后可再次恢复',async t=>{
+  const f=await fixture(t),s=await f.open(),work=await s.checkout(f.id)
+  const file=path.join(work.slice(0,-6),'agent.jsonl'),prefix=fs.readFileSync(file,'utf8')
+  fs.appendFileSync(file,encode(failed));await s.checkpoint(true);assert.equal(s.status().error,'')
+  fs.appendFileSync(work,message('more','m','未同步的后续消息'))
+  const rewrite=patch=>fs.writeFileSync(file,prefix+encode({...failed,message:{...failed.message,retryRecovery:retry,...patch}})+message('next','failed','后续记录'))
+  rewrite({content:'修改了内容'})
+  await assert.rejects(s.checkout(f.id),/未同步.*历史事件被替换.*agent\.jsonl.*第 2 条/)
+  assert.deepEqual(await s.matches('未同步的后续消息'),[])
+  rewrite({});assert.equal(await s.checkout(f.id),work);assert.equal(s.status().error,'')
+  assert.deepEqual(await s.matches('未同步的后续消息'),[f.id])
+  const saved=[work,file].map(p=>hash(fs.readFileSync(p)))
+  await s.sweepIdle();assert(!fs.existsSync(work));await f.close()
+  const reopened=await f.open();await reopened.checkout(f.id)
+  assert.deepEqual([work,file].map(p=>hash(fs.readFileSync(p))),saved)
+})
+test('只允许新增合法重试标记，兼容同时补 errorId，拒绝替换已有标记或其他内容',async t=>{
+  const entry={...failed,message:{...failed.message}};delete entry.message.errorId
+  const f=await fixture(t,encode(entry)+message('later','failed','后续内容')),{db,options}=await f.direct()
+  const work=await primary.checkout(db,options,f.id),original=fs.readFileSync(work,'utf8')
+  const change=async patch=>{
+    fs.writeFileSync(work,original.replace(encode(entry),encode({...entry,message:{...entry.message,...patch}})))
+    return (await db.sync(options,true)).errors
+  }
+  for(const invalid of [{status:'other'},{kind:'other'},{attempt:0},{recovery:'other'},{note:4},{extra:true},
+    {recoveredAt:'bad'},{supersededBy:null},{supersededBy:{...retry.supersededBy,extra:true}},{status:'superseded'}]){
+    assert.match((await change({retryRecovery:{...retry,...invalid}}))[0],/历史事件被替换/)
+  }
+  for(const patch of [{errorId:1},{hidden:true},{content:'新内容'},{stopReason:'stop'},{role:'user'}]){
+    assert.match((await change({retryRecovery:retry,...patch}))[0],/历史事件被替换/)
+  }
+  const meta={kind:'auto-retry',status:'superseded',attempt:2,recovery:'wait',note:'重试结束'}
+  assert.deepEqual(await change({errorId:0,retryRecovery:meta}),[])
+  assert.match((await change({errorId:0,retryRecovery:retry}))[0],/历史事件被替换/)
+  assert.match((await change({errorId:0}))[0],/历史事件被替换/)
+  assert.deepEqual(JSON.parse(db.rawEvent(f.id,'failed')).message.retryRecovery,meta)
+  assert.equal(JSON.parse(db.rawEvent(f.id,'later')).message.content,'后续内容')
+  assert.equal(db.search('原始错误内容').length,1);db.verify()
+})
+test('等长改写非活动分支不能通过首次 checkpoint，归档与工作副本都保留',async t=>{
+  const f=await fixture(t,message('b','m','旧的分支')+message('c','m','当前分支'))
+  const {db,options}=await f.direct(),work=await primary.checkout(db,options,f.id)
+  const changed=fs.readFileSync(work,'utf8').replace('旧的分支','改写分支')
+  assert.equal(Buffer.byteLength(changed),fs.statSync(work).size)
+  fs.writeFileSync(work,changed)
+  fs.utimesSync(work,1,1)
+  assert.match((await db.sync(options,true)).errors[0],/历史事件被替换/)
+  await assert.rejects(primary.checkout(db,options,f.id),/未同步/)
+  assert.equal(fs.readFileSync(work,'utf8'),changed)
+  assert.match(db.rawEvent(f.id,'b').toString(),/旧的分支/)
+  assert.equal(db.verify().events,4)
+  assert.equal(hash(fs.readFileSync(f.file)),f.frozen)
+})
+test('大日志后段块或整文件摘要损坏时不发布，重试核对原有附件，完整恢复后可回收',async t=>{
+  const extra=encode({type:'message',id:'large',parentId:'m',message:{role:'toolResult',content:'x'.repeat(5*1024*1024)}})
+  const f=await fixture(t,extra),{db,options}=await f.direct(),sql=db._sql
+  const work=db.sources()[0].file,task=path.join(work.slice(0,-6),'agent.jsonl')
+  const last=sql.get`SELECT p.hash,b.bytes FROM parts p JOIN blocks b USING(hash) JOIN files f ON f.id=p.file WHERE f.sid=${f.id} ORDER BY p.pos DESC LIMIT 1`
+  sql.run`UPDATE blocks SET bytes=bytes+1 WHERE hash=${last.hash}`
+  await assert.rejects(primary.checkout(db,options,f.id),/数据块校验失败/)
+  assert(!fs.existsSync(work));assert(fs.existsSync(task))
+  sql.run`UPDATE blocks SET bytes=${last.bytes} WHERE hash=${last.hash}`
+  const saved=fs.readFileSync(task)
+  fs.appendFileSync(task,message('n','m','未归档'))
+  await assert.rejects(primary.checkout(db,options,f.id),/未归档更改/)
+  assert.match(fs.readFileSync(task,'utf8'),/未归档/)
+  fs.writeFileSync(task,saved)
+  sql.run`UPDATE files SET digest=${'0'.repeat(64)} WHERE sid=${f.id}`
+  await assert.rejects(primary.checkout(db,options,f.id),/恢复文件校验失败/)
+  assert(!fs.existsSync(work))
+  assert(!fs.readdirSync(path.join(options.dataDir,'runtime')).some(name=>name.endsWith('.partial')))
+  sql.run`UPDATE files SET digest=${f.frozen} WHERE sid=${f.id}`
+  assert.equal(hash(fs.readFileSync(await primary.checkout(db,options,f.id))),f.frozen)
+  assert.deepEqual((await db.sync(options,true)).errors,[])
+  primary.retire(db,options,f.id,true)
+  assert(!fs.existsSync(work));assert.equal(db.verify().events,3)
+  assert.equal(hash(fs.readFileSync(f.file)),f.frozen)
+})
+async function manySidecars(t) {
+  const f=await fixture(t),dir=path.join(f.file.slice(0,-6),'local')
+  // Mix empty, single-buffer and streamed attachments in one checkout.
+  for(let i=0;i<128;i++)fs.writeFileSync(path.join(dir,i+'.log'),Buffer.alloc(i===127?4*1024*1024+1:i,i))
+  const {db,options}=await f.direct(),work=db.sources()[0].file
+  const rows=db._sql.all`SELECT id,name,digest FROM files WHERE chat=${f.id}`
+  assert.equal(rows.length,132)
+  const dest=row=>primary.location(options,work,row.name)
+  function unpublished() {
+    assert(!fs.existsSync(work))
+    assert.deepEqual(fs.readdirSync(path.join(options.dataDir,'runtime')).filter(n=>n.endsWith('.partial')),[])
+  }
+  return {f,db,options,work,rows,dest,unpublished}
+}
+test('并行恢复拒绝损坏的附件摘要，重试时所有附属文件校验发布后才链接主日志',async t=>{
+  const {f,db,options,work,rows,dest,unpublished}=await manySidecars(t)
+  const bad=rows.find(r=>r.name.endsWith('/10.log'))
+  db._sql.run`UPDATE files SET digest=${'0'.repeat(64)} WHERE id=${bad.id}`
+  await assert.rejects(primary.checkout(db,options,f.id),/恢复文件校验失败/)
+  unpublished();assert(!fs.existsSync(dest(bad)))
+  db._sql.run`UPDATE files SET digest=${bad.digest} WHERE id=${bad.id}`
+  const link=fs.promises.link
+  let verified=0
+  t.mock.method(fs.promises,'link',async (from,to)=>{
+    if(to===work) {
+      for(const row of rows)if(dest(row)!==work) {
+        assert.equal(hash(fs.readFileSync(dest(row))),row.digest,row.name)
+        verified++
+      }
+    }
+    return link(from,to)
+  })
+  assert.equal(await primary.checkout(db,options,f.id),work)
+  assert.equal(verified,rows.length-1)
+  assert.equal(hash(fs.readFileSync(work)),f.frozen)
+  assert.deepEqual((await db.sync(options,true)).errors,[])
+  primary.retire(db,options,f.id,true)
+  unpublished();for(const row of rows)assert(!fs.existsSync(dest(row)))
+})
+test('并行恢复逐次检查祖先目录链接，发布竞争不覆盖新文件，失败后已收尾',async t=>{
+  const {f,db,options,work,rows,dest,unpublished}=await manySidecars(t)
+  const outside=path.join(f.root,'outside'),bucket=path.dirname(work)
+  const nested=path.join(outside,f.id,'local')
+  fs.mkdirSync(nested,{recursive:true})
+  fs.symlinkSync(outside,bucket,'junction')
+  await assert.rejects(primary.checkout(db,options,f.id),/临时目录不可使用链接/)
+  unpublished();assert.deepEqual(fs.readdirSync(nested),[])
+  fs.unlinkSync(bucket)
+  const row=rows.find(r=>r.name.endsWith('/1.log')),target=dest(row)
+  const range=db._range.bind(db)
+  t.mock.method(db,'_range',(...args)=>{
+    if(args[0]===row.id) {
+      fs.mkdirSync(path.dirname(target),{recursive:true})
+      fs.writeFileSync(target,'未归档',{flag:'wx'})
+    }
+    return range(...args)
+  })
+  await assert.rejects(primary.checkout(db,options,f.id),/EEXIST/)
+  unpublished()
+  await assert.rejects(primary.checkout(db,options,f.id),/未归档更改/)
+  unpublished();assert.equal(fs.readFileSync(target,'utf8'),'未归档')
+})
+test('删除已归档对话无需重新展开，保护活动会话，重启不会从冻结原件复活',async t=>{
+  const f=await fixture(t),s=await f.open(),row=s.catalog()[0].row
+  s.pin(f.id);await assert.rejects(s.removeArchived(row),/占用/);s.unpin(f.id)
+  await assert.rejects(s.removeArchived({...row,cwd:path.dirname(row.cwd)}),/位置已变化/)
+  assert.equal(await s.removeArchived(row),true)
+  assert.equal(s.status().files,0);assert.equal(s.status().blocks,0)
+  assert(!fs.existsSync(path.dirname(row.file)))
+  await f.close();const next=await f.open()
+  assert.equal(next.status().chats,0)
+  assert.equal(hash(fs.readFileSync(f.file)),f.frozen)
+})
+test('旧库 sid 全局唯一约束自动迁移，带子代理侧边日志的分支对话可正常归档并永久删除',async t=>{
+  const f=await fixture(t)
+  // Downgrade `files` back to legacy `sid TEXT UNIQUE` before opening primary to verify live auto-migration.
+  const {DatabaseSync}=require('node:sqlite')
+  const rawDb=new DatabaseSync(path.join(f.opts.dataDir,'conversations.sqlite'))
+  rawDb.exec(`PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON;
+    CREATE TABLE files_old(id INTEGER PRIMARY KEY, chat TEXT NOT NULL REFERENCES chats ON DELETE CASCADE,
+      name TEXT NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL, sid TEXT UNIQUE, parent TEXT, UNIQUE(chat,name)) STRICT;
+    INSERT INTO files_old SELECT id,chat,name,size,digest,sid,parent FROM files;
+    DROP TABLE files; ALTER TABLE files_old RENAME TO files;
+    PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON;`)
+  rawDb.close()
+
+  const s=await f.open()
+  const parentWork=await s.checkout(f.id)
+  const branchId=randomUUID()
+  const branchFile=path.join(path.dirname(parentWork),'2026-12-17T17-04-07-301Z_'+branchId+'.jsonl')
+  fs.writeFileSync(branchFile,encode({type:'title',v:1,title:'原对话 · 分支',source:'user',updatedAt:'2026-12-17T17:04:07.612Z',pad:'   '})+
+    encode({type:'session',version:3,cwd:f.root,id:branchId,parentSession:parentWork,forkTrigger:'fork'})+
+    message('m',null,'分支消息'))
+  // OMP copies the parent's subagent sidecar directory verbatim (preserving the subagent's UUID).
+  fs.cpSync(parentWork.slice(0,-6),branchFile.slice(0,-6),{recursive:true})
+
+  await s.sweepIdle()
+  assert.equal(s.status().error,'')
+  const branchRow=s.catalog().find(r=>r.row.id===branchId)?.row
+  assert.ok(branchRow,'expected forked session with copied subagent sidecars to sync into primary store')
+  assert(!fs.existsSync(branchFile),'expected idle forked working file to be retired after sync')
+  assert.equal(await s.removeArchived(branchRow),true)
+  assert.equal(s.catalog().some(r=>r.row.id===branchId),false)
+  assert.equal(s.catalog().some(r=>r.row.id===f.id),true)
+})

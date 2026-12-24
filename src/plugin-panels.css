@@ -1,0 +1,12 @@
+.forge-panels { margin: 1px 0 6px 16px; padding-left: 5px; border-left: 1px solid var(--line); }
+.forge-panels .entry, .forge-panels p { font-size: var(--compact-size); }
+.forge-panels p { color: var(--muted); margin: 6px 10px; }
+.forge-panels .entry:last-child { color: var(--muted); }
+.forge-plugin-manage { margin: 2px 0; }
+.forge-sidecar { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; height: 100%; }
+.forge-sidecar webview { display: flex; flex: 1; min-height: 0; width: 100%; }
+.forge-sidecar header { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--compact-size); }
+.forge-sidecar header span { flex: 1; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.forge-sidecar header button { font-size: var(--small-size); }
+.forge-sidecar .center { overflow-wrap: anywhere; text-align: center; }
+.oc-pop.oc-pop-approval { left: auto; right: 10%; width: min(320px, 90%); }

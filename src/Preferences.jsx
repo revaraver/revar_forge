@@ -1,0 +1,280 @@
+import React,{useEffect,useMemo,useRef,useState} from 'react'
+import {X,Settings2,SlidersHorizontal,MousePointer2,Monitor,Moon,Sun,Check,RotateCcw,RefreshCw,Search,LoaderCircle,Plus,Trash2,Blocks,FolderOpen,Activity,ChevronRight,SquareTerminal,MessageSquareText} from 'lucide-react'
+import ModelPicker,{ModelSettingButton} from './ModelPicker.jsx'
+import {keyOf,loadCatalog} from './modelCatalog.mjs'
+import ScopeSettings from './ScopeSettings.jsx'
+import RecoveryOptions from './RecoveryOptions.jsx'
+import ClientUpdate from './ClientUpdate.jsx'
+import McpServices from './McpServices.jsx'
+import {Network,HardDrive} from 'lucide-react'
+import StorageSettings,{storageSize} from './StorageSettings.jsx'
+import NotificationSounds from './NotificationSounds.jsx'
+import {runWorkerAction,DesktopControls} from './ProcessControls.jsx'
+import './preferences.css'
+
+const {call,on}=window.forge
+const pretty=error=>String(error.message||error).replace(/^Error invoking remote method '.*?': Error: /,'')
+function Toggle({label,value,change,disabled}){
+  return <button type="button" className="pf-switch" role="switch" aria-label={label} aria-checked={!!value} disabled={disabled} onClick={()=>change(!value)}><i/></button>
+}
+function Row({name,desc,children}){
+  return <div className="pf-row"><div><strong>{name}</strong>{desc&&<p>{desc}</p>}</div><div className="pf-control">{children}</div></div>
+}
+function TitleModelStatus({model,id,restoreCwd}){
+  const [status,setStatus]=useState('正在检查可用性…')
+  useEffect(()=>{
+    let active=true
+    setStatus('正在检查可用性…')
+    const show=models=>{
+      if(active)setStatus(models.some(m=>keyOf(m)===model)?'可用':'当前 OMP 目录中不可用，请刷新目录或选择其他模型。')
+    }
+    const load=restoreCwd?call('restoreCatalog',{cwd:restoreCwd,refresh:false}).then(show)
+      :loadCatalog(call,id,{action:'snapshot'},show,()=>active)
+    load.catch(()=>{if(active)setStatus('无法读取 OMP 模型目录，暂时无法确认可用性。')})
+    return ()=>{active=false}
+  },[model,id,restoreCwd])
+  return <span role="status">{status}</span>
+}
+function TitleSettings({session,info,openSettings}){
+  const [settings,setSettings]=useState(null),[busy,wait]=useState(true),[error,fail]=useState(''),[picking,pick]=useState(false)
+  async function request(next){
+    wait(true);fail('')
+    try{
+      const value=next?await call('titleSettings',next):await call('titleSettings')
+      if(typeof value?.enabled!=='boolean'||typeof value.model!=='string')throw Error('不支持对话命名设置')
+      if(next?.followCurrent && !value.followCurrent)throw Error('上一版后台不支持跟随当前对话模型')
+      setSettings(value)
+    }catch(e){
+      const message=pretty(e)
+      const reason=/未知操作|上一版后台|不支持|unknown (method|operation)|unsupported|no handler registered/i.test(message)
+        ?'当前后台不支持此命名设置，请在「运行状态」中完整重启后重试。':message
+      if(picking)throw Error(reason)
+      fail(`${next?'保存':'读取'}对话命名设置失败。${reason}`)
+    }finally{wait(false)}
+  }
+  useEffect(()=>{request()},[])
+  if(!settings)return busy?<p role="status">正在读取对话命名设置…</p>:<>
+    <p className="pf-title-error" role="alert">{error}</p><button className="minor" onClick={()=>request()}>重新读取</button>
+  </>
+
+  const {enabled,model,followCurrent=false}=settings
+  const separator=model.indexOf('/')
+  const current=!followCurrent&&separator>0?{provider:model.slice(0,separator),id:model.slice(separator+1)}:null
+  const omp=session?.source==='omp'&&!session.held
+  const id=omp&&(!session.file||session.live)?session.id:undefined
+  const restoreCwd=id?undefined:(omp&&session.cwd)||info?.defaultWork||info?.home
+  const canPick=!!(id||restoreCwd)
+  const label=followCurrent?'跟随当前对话模型':model||'未配置'
+  const picker=picking&&canPick&&<ModelPicker {...{id,restoreCwd,current,followCurrent}} onClose={()=>pick(false)}
+    onFollowCurrent={()=>request({enabled,model,followCurrent:true})} onSelect={m=>request({enabled,model:keyOf(m)})}/>
+  if(openSettings)return <div className="os-field">
+    <div><b>命名模型</b><small>全局独立设置</small></div>
+    <div className="os-control">
+      <div className="os-model">
+        <div className="os-model-line">
+          <ModelSettingButton name="命名模型" label={label} disabled={busy||!canPick} onClick={()=>pick(true)}/>
+          <p>{!canPick?'OMP 模型目录不可用。':enabled?'自动命名已开启，可能单独计费。':'自动命名已关闭。'}</p>
+        </div>
+        {picker}
+      </div>
+      <button type="button" title="打开对话命名设置" aria-label="打开对话命名设置" onClick={openSettings}><ChevronRight/></button>
+    </div>
+  </div>
+  return <section className="pf-title" aria-label="对话命名">
+    <h3>全局设置</h3>
+    <Row name="自动命名" desc="在新对话中首次发送有内容的消息后，命名模型会异步生成短标题。手动设置的标题不会被覆盖。">
+      <Toggle label="自动命名" value={enabled} disabled={busy||(!enabled&&!model&&!followCurrent)} change={enabled=>request({...settings,enabled})}/>
+    </Row>
+    <Row name="命名模型" desc={<>
+      <code>{label}</code>
+      {followCurrent?'自动命名和 AI 建议标题都使用对应对话当时的主模型。':!canPick?'OMP 模型目录不可用。':!model?'请先选择命名模型，再开启自动命名。':
+        !picking&&<TitleModelStatus model={model} id={id} restoreCwd={restoreCwd}/>}
+    </>}>
+      <button className="minor" disabled={busy||!canPick} onClick={()=>pick(true)}>选择命名模型</button>
+    </Row>
+    <p>自动命名可能产生单独的模型费用。选择命名模型不会切换对话的主模型，也不会写入 OMP 配置。</p>
+    {busy&&<p role="status">正在保存…</p>}
+    {error&&<p className="pf-title-error" role="alert">{error}</p>}
+    {picker}
+  </section>
+}
+function NativeValue({item,busy,save}){
+  const {key,label,type,value,options}=item
+  const [text,edit]=useState(String(value??''))
+  const commit=value=>save({key,value})
+  return <>
+    {item.custom&&<button className="icon" disabled={busy} onClick={()=>save({key,reset:true})} title="恢复 OMP 默认值" aria-label={`恢复 ${label} 默认值`}><RotateCcw/></button>}
+    {type==='boolean'?<Toggle label={label} disabled={busy} value={value} change={commit}/>:type==='enum'?<select aria-label={label} disabled={busy} value={value??''} onChange={e=>commit(options.find(o=>String(o.value)===e.target.value).value)}>
+      {!options.some(o=>o.value===value)&&<option value={value??''} disabled>{value??'默认'}</option>}
+      {options.map(o=><option key={o.value} value={o.value}>{o.label||o.value}</option>)}</select>:
+      <form onSubmit={e=>{e.preventDefault();if(text.trim()&&Number.isFinite(Number(text)))commit(Number(text))}}><input aria-label={label} type="number" step="any" required disabled={busy} value={text} onChange={e=>edit(e.target.value)}/><button className="icon" title="保存数值" disabled={busy||text===String(value??'')}><Check/></button></form>}
+  </>
+}
+const OmpPreferences=React.memo(function OmpPreferences({initialSearch=''}){
+  const [catalog,set]=useState(null),[busy,wait]=useState(false),[error,fail]=useState(''),[filter,search]=useState(initialSearch),[tab,choose]=useState(''),[changed,onlyChanged]=useState(false)
+  const top=useRef()
+  async function load(change){
+    wait(true);fail('')
+    try{set(await call(change?'setOmpSetting':'ompSettings',change))}catch(e){fail(pretty(e))}finally{wait(false)}
+  }
+  useEffect(()=>{load()},[])
+  const items=catalog?.items||[]
+  const tabs=useMemo(()=>Array.from(new Map(items.map(i=>[i.tab,i.tabLabel])).entries()),[items])
+  const query=filter.trim().toLowerCase()
+  const groups=useMemo(()=>{
+    const results=items.filter(i=>(!changed||i.custom)&&(query?[i.key,i.label,i.description,i.tabLabel,i.groupLabel].join(' ').toLowerCase().includes(query):i.tab===(tab||tabs[0]?.[0])))
+    return Map.groupBy(results,i=>`${query?i.tabLabel+' / ':''}${i.groupLabel}`)
+  },[items,tabs,tab,query,changed])
+  return <div className="pf-native">
+    <div className="pf-search"><Search size={15}/><input spellCheck={false} placeholder="搜索中文名称、说明或配置键" aria-label="搜索 OMP 设置" value={filter} onChange={e=>{search(e.target.value);top.current.scrollTop=0}}/>
+      <button aria-pressed={changed} onClick={()=>onlyChanged(!changed)}>已配置</button><button className="icon" title="重新读取 OMP 设置" onClick={()=>load()} disabled={busy}><RefreshCw className={busy?'spin':''}/></button></div>
+    {!query&&tabs.length>0&&<nav>{tabs.map(([key,label])=><button key={key} aria-pressed={(tab||tabs[0][0])===key} onClick={()=>{choose(key);top.current.scrollTop=0}}>{label}</button>)}</nav>}
+    {error&&<div role="alert">{error}</div>}
+    <div className="pf-scroll" ref={top}>
+      {!catalog&&busy&&<p><LoaderCircle size={15} className="spin"/> 正在读取本机 OMP…</p>}
+      {catalog&&!groups.size&&<p>没有匹配的桌面相关设置</p>}
+      {[...groups].map(([group,rows])=><section key={group}><h3>{group}</h3>{rows.map(i=><Row key={i.key} name={i.label} desc={<>{i.description}<code>{i.key}</code></>}><NativeValue key={i.key+':'+i.value} item={i} busy={busy} save={load}/></Row>)}</section>)}
+    </div>
+    <small title={catalog?.path}>{catalog&&`${items.length} 项 · `}写入本机 OMP 全局配置，CLI 也会使用。项目可覆盖，已连接的会话不自动重启。</small>
+  </div>
+})
+function workerStatus(worker){
+  return `PID ${worker.pid??'—'} · ${worker.pending?.length?'等待确认':worker.busy?'运行中':'空闲'}`
+}
+function WorkerRow({worker,legacy,toast,refresh}){
+  const [pending,setPending]=useState(false)
+  async function act(action){
+    setPending(true)
+    try{await runWorkerAction(worker,action,toast)}finally{setPending(false);refresh()}
+  }
+  return <Row name={worker.title||'未命名对话'} desc={<><span className="pf-worker-status">{workerStatus(worker)}</span><br/>{worker.cwd}</>}>
+    <div className="pf-process-actions" role="group" aria-label={`进程 ${worker.pid} 操作`} aria-busy={pending}>
+      {worker.busy&&<button className="minor" disabled={legacy||pending} onClick={()=>act('stop')}>停止任务</button>}
+      <button className="minor" disabled={legacy||pending} onClick={()=>act('restart')}>重启会话</button>
+      <button className="minor" disabled={legacy||pending} onClick={()=>act('close')}>关闭并解锁</button>
+    </div>
+  </Row>
+}
+function StorageRow({status}){
+  if(status.legacy)return <Row name="对话存储" desc="完整重启后加载新后台。">JSONL（旧后台）</Row>
+  const {mode,chats,journals,databaseBytes,rawBytes,pending,error}=status
+  const label={sqlite:'SQLite',jsonl:'JSONL',initializing:'初始化中',error:'错误'}[mode]
+  const details=[]
+  if(chats!=null)details.push(`${chats} 个对话`,`${journals} 个日志`, `数据库 ${storageSize(databaseBytes)}`,`归档原始大小 ${storageSize(rawBytes)}`)
+  if(pending>0)details.push(`同步中（${pending} 项待处理）`)
+  else if(pending===0&&mode==='sqlite'&&!error)details.push('同步完成')
+  if(status.nativeClients!=null)details.push(`原生连接 ${status.nativeClients} 个`)
+  if(error)details.push(`${error}`)
+  const note=status.primary ? (mode==='sqlite'?'主存储，旧目录已冻结':'尚未确认主库可用') : '保留兼容文件'
+  return <Row name="对话存储" desc={details.join(' · ')}>{label} · {note}</Row>
+}
+function Health({session,info,toast}){
+  const [data,set]=useState(null),[busy,wait]=useState(true),[request,update]=useState({details:true})
+  const refresh=()=>update({details:false})
+  useEffect(()=>{
+    const off=on(e=>{
+      if(e.type==='conversationStorage'||e.type==='worker'||e.type==='nativeMode'||e.type==='terminals'||(e.type==='term'&&e.exited))refresh()
+    })
+    window.addEventListener('forge:process-changed',refresh)
+    return ()=>{off();window.removeEventListener('forge:process-changed',refresh)}
+  },[])
+  useEffect(()=>{
+    let active=true
+    async function load(){
+      wait(true)
+      try{
+        const [workers,{legacy},terminals,modes,storage]=await Promise.all([call('workers'),call('brokerStatus'),call('liveTerminals'),call('nativeModes'),
+          info.standalone && call('conversationStorageStatus').catch(e=>/未知操作|上一版后台/.test(pretty(e))?{legacy:true}:{mode:'error',error:pretty(e)})])
+        if(!active)return
+        const worker=workers.find(w=>w.id===session?.id)
+        const snapshot={workers,worker,legacy,terminals,native:modes.length,storage}
+        set(old=>worker&&old?.worker?.id===worker.id&&old.worker.pid===worker.pid?{...old,...snapshot}:snapshot)
+        if(worker&&!legacy){
+          const [health,state]=await Promise.all([call('sessionHealth',{id:worker.id}),
+            request.details&&!worker.busy?call('rpc',{id:worker.id,cmd:{type:'get_state'}}):undefined])
+          if(active)set(old=>({...old,health,state:state??old.state}))
+        }
+      }catch(e){if(active)toast(e)}finally{if(active)wait(false)}
+    }
+    load()
+    return ()=>{active=false}
+  },[session?.id,request])
+  const model=data?.state?.model
+  return <><h3>本机运行环境</h3><Row name="桌面端" desc={info.dataDir}>revar Forge {info.version}</Row><Row name="OMP" desc={info.ompPath}><button className="icon" title="刷新连接状态" onClick={()=>update({details:true})} disabled={busy}><RefreshCw className={busy?'spin':''}/></button></Row>
+    {data&&<><Row name="工作进程" desc="仅查询已建立的本地连接，不向模型发送请求。">{data.workers.length} 个 · {data.workers.filter(w=>w.busy).length} 个运行中</Row>
+    <Row name="活动终端" desc={data.legacy?'上一版后台不支持单独管理会话。可在下方选择「完整重启」加载新版后台。':undefined}>{data.terminals} 个{data.native>0&&` · 原生模式 ${data.native} 个`}</Row>
+    {data.storage&&<StorageRow status={data.storage}/>}
+    {session&&<><h3>当前对话</h3><Row name={session.title||'新对话'} desc={session.cwd}>{data.worker?workerStatus(data.worker):'未连接'}</Row>{model&&<Row name="当前模型" desc={model.provider}>{model.id}</Row>}</>}
+    {data.health?.updated&&<><Row name="最近响应模型" desc={new Date(data.health.updated).toLocaleString()}>{data.health.model}</Row>
+      <Row name="最近响应" desc={data.health.ttft!=null?`首 Token ${data.health.ttft} ms`:undefined}>{data.health.end==='error'?'失败':data.health.end==='aborted'?'已中止':'已返回'} {data.health.duration!=null&&` · ${(data.health.duration/1000).toFixed(2)} s`}</Row>
+      <Row name="本次连接 · 模型响应 / 自动重试">{data.health.requests} / {data.health.retries}</Row></>}
+    <h3>全部工作进程</h3>
+    {data.workers.length?data.workers.map(worker=><WorkerRow key={worker.id} worker={worker} legacy={data.legacy} toast={toast} refresh={refresh}/>):<p>暂无已连接的 OMP 工作进程。</p>}</>}
+    <h3>重启与退出</h3><p>关闭窗口后，任务和终端仍可运行。后台没有活动任务、终端或原生会话时，会在所有窗口关闭约五分钟后退出。</p>
+    <p>完整重启和全部退出会保留草稿和已保存的历史。选择等待空闲后，可在这里取消等待或重新选择操作。</p>
+    <DesktopControls data={data} toast={toast}/></>
+}
+const sections=[['general','常规',Settings2],['title','对话命名',MessageSquareText],['input','交互与快捷键',MousePointer2],['recovery','断流恢复',RefreshCw],['omp','OMP',SquareTerminal],['scopes','配置与插件',SlidersHorizontal],['services','MCP 与服务',Network],['directories','插件目录',FolderOpen],['web','网页面板',Blocks],['health','运行状态',Activity],['storage','存储管理',HardDrive]]
+import {Shortcuts,LocalOptions} from './DesktopControls.jsx'
+export default function Preferences({tree,sources,visibleSources,setSourcePrefs,theme,setTheme,plugins,close,toast,info,session,initialSection,initialScope,initialPage,initialSearch,openTab}){
+  const [page,choose]=useState(initialPage||'general'),[options,set]=useState(null),[list,edit]=useState(plugins),[gestures,mouse]=useState(null)
+  const [notify,notifyState]=useState(localStorage.getItem('forge.notify')==='true')
+  const [defaultTheme,showTheme]=useState(theme)
+  useEffect(()=>{
+    if(page==='general')call('scopeGet').then(({global})=>showTheme(global.theme||theme)).catch(toast)
+  },[page,theme])
+  async function applyTheme(value){
+    try{await call('scopeUpdate',{scope:'global',patch:{theme:value}});setTheme(value);showTheme(value)}catch(e){toast(e)}
+  }
+  useEffect(()=>{
+    call('gestures').then(mouse).catch(toast);call('desktopOptions').then(set).catch(toast)
+    return on(e=>{if(e.type==='desktopOptions')set(e.value);if(e.type==='gestures')mouse(e.enabled)})
+  },[])
+  const change=(key,value)=>call('setDesktopOption',{[key]:value}).then(set).catch(toast)
+  const toggle=(name,key,desc)=><Row name={name} desc={desc}><Toggle label={name} value={options[key]} change={v=>change(key,v)}/></Row>
+  const website=(i,k,v)=>edit(list.map((item,j)=>i===j?{...item,[k]:v}:item))
+  return <div className="pf-shade" onMouseDown={e=>e.target===e.currentTarget&&close()}><section className="pf" role="dialog" aria-label="工作台设置" aria-modal="true" onKeyDown={e=>{if(e.key!=='Escape')e.stopPropagation()}}>
+    <aside><h2>设置</h2>{sections.map(([key,name,I])=>(key!=='storage'||info.standalone)&&<button aria-current={page===key} key={key} onClick={()=>choose(key)}><I/>{name}{key==='omp'&&<ChevronRight/>}</button>)}</aside>
+    <main><header><h2>{page==='plugins'?'配置与插件':sections.find(([id])=>id===page)?.[1]}</h2><button className="icon" title="关闭设置" onClick={close}><X/></button></header>
+      {page==='omp'?<OmpPreferences initialSearch={initialSearch}/>:<div className="pf-scroll" key={page}>
+      {page==='general'&&options&&<><h3>外观</h3><Row name="默认主题" desc="项目和会话可以单独指定主题。"><div className="pf-choices">{[['system',Monitor,'跟随系统'],['light',Sun,'浅色'],['dark',Moon,'深色']].map(([key,I,t])=><button aria-pressed={defaultTheme===key} key={key} onClick={()=>applyTheme(key)}><I/>{t}</button>)}</div></Row>
+        <Row name="界面缩放"><select value={options.zoom} onChange={e=>change('zoom',Number(e.target.value))}>{[75,80,90,100,110,120,125,135,150].map(n=><option key={n} value={n}>{n}%</option>)}</select></Row>
+        <Row name="界面动效"><select aria-label="界面动效" value={options.motion} onChange={e=>change('motion',e.target.value)}><option value="full">开启</option><option value="system">跟随系统</option><option value="reduce">减少动效</option></select></Row>
+        {info.standalone&&<><h3>侧栏对话来源</h3>
+          {info.archiveSources?<p>自动显示检测到的本机来源。手动选择会保留，刷新侧栏可重新检测。</p>:<p>重启桌面端后可自动检测来源并查看 Hermes 历史。后台任务会保留。</p>}
+          {sources.map(([key,label,desc])=>{
+            const checked=visibleSources.some(([id])=>id===key)
+            const last=checked&&visibleSources.length===1
+            const detected=info.archiveSources?.[key]
+            const hint=detected===undefined?'':detected?'已检测到。':'未检测到。'
+            return <Row key={key} name={label} desc={(last?'至少保留一个来源。':'')+hint+desc}>
+              <Toggle label={'显示 '+label} value={checked} disabled={last} change={value=>setSourcePrefs(old=>({...old,[key]:value}))}/>
+            </Row>
+          })}
+          {info.archiveSources&&<button className="minor" onClick={()=>setSourcePrefs({})}><RotateCcw/>恢复自动显示</button>}
+        </>}
+        <h3>应用</h3>
+        {info.clientUpdates&&<ClientUpdate {...{Row,toast}}/>}
+        {toggle('硬件加速','acceleration',<>当前{options.enabled?'已启用':'未启用'}。只影响桌面渲染，完全退出桌面端后重新启动生效。{options.startupAcceleration!==options.acceleration&&<b>等待重启</b>}</>)}
+        {toggle('保留在系统托盘','tray','关闭所有窗口后，可从托盘恢复桌面端。')}
+        {toggle('任务运行时防止休眠','keepAwake','桌面端开启期间，OMP 有任务时保持系统唤醒。')}
+        <Row name="下载文件夹" desc={options.download||'系统默认'}>{options.download&&<button className="icon" title="恢复默认下载目录" onClick={()=>change('download','')}><RotateCcw/></button>}<button className="minor" onClick={async()=>{const dir=await call('pick',{kind:'folder'});if(dir)change('download',dir)}}><FolderOpen/>选择</button></Row>
+      </>}
+      {page==='input'&&<><h3>鼠标</h3><Row name="右键组合手势" desc="按住右键滚动切换标签，加左键关闭。双击右键可暂停三秒，使用全局手势时可关闭。"><Toggle label="右键组合手势" value={gestures} disabled={gestures==null} change={enabled=>call('setGestures',{enabled}).catch(toast)}/></Row>
+        <h3>通知</h3><Row name="桌面通知" desc="后台任务完成、失败或等待处理时提醒。"><Toggle label="桌面通知" value={notify} change={v=>{localStorage.setItem('forge.notify',String(v));notifyState(v)}}/></Row>
+        {options&&<NotificationSounds {...{options,change,toast,Row,Toggle}}/>}
+        <LocalOptions Row={Row}/><Shortcuts Row={Row} toast={toast}/></>}
+      {page==='title'&&<TitleSettings {...{session,info}}/>}
+      {page==='services'&&<McpServices key={session?.id} {...{session,openTab,toast,choose}}/>}
+      {(page==='plugins'||page==='scopes')&&<ScopeSettings defaultWork={info.defaultWork || info.home} projects={tree?.nodes} {...{session,toast,openTab}}
+        initialScope={page==='plugins'?(session?.source==='omp'?'session':'global'):initialScope} initialSection={page==='plugins'?'plugins':initialSection}
+        titleSettings={<TitleSettings {...{session,info}} openSettings={()=>choose('title')}/>}/>}
+      {page==='recovery'&&<RecoveryOptions {...{session,toast,Row,Toggle,pretty}}/>}
+      {page==='directories'&&<ScopeSettings defaultWork={info.defaultWork || info.home} projects={tree?.nodes} session={session} initialSection="directories" toast={toast}/>}
+      {page==='web'&&<><h3>右侧网页</h3><p>网页在隔离环境中打开。原生插件请在「配置与插件」中管理。</p>
+        {list.map((p,i)=><div className="pf-web" key={i}><input value={p.name} placeholder="名称" onChange={e=>website(i,'name',e.target.value)}/><input placeholder="http://127.0.0.1:8188" value={p.url} onChange={e=>website(i,'url',e.target.value)}/><button className="icon" title="移除" onClick={()=>edit(list.filter((_,j)=>j!==i))}><Trash2/></button></div>)}
+        <div className="pf-web"><button className="minor" onClick={()=>edit([...list,{name:'',url:''}])}><Plus/>添加网页</button><button className="primary" onClick={()=>call('setPlugins',{list}).then(()=>toast('已保存网页面板')).catch(toast)}>保存网页</button></div></>}
+      {page==='health'&&<Health {...{session,info,toast}}/>}
+      {page==='storage'&&info.standalone&&<StorageSettings {...{StorageRow,pretty,toast}}/>}</div>}
+    </main></section></div>
+}

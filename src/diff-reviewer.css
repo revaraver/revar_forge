@@ -1,0 +1,245 @@
+.odr-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--compact-size, 12.5px);
+}
+.odr-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 88%, var(--bg));
+  flex: none;
+}
+.odr-scope {
+  font-size: 11px;
+  font-weight: 550;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent);
+}
+.odr-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--subtext);
+}
+.odr-summary strong { color: var(--text); font-weight: 600; }
+.odr-grow { flex: 1; }
+.odr-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  flex: none;
+}
+.odr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--subtext);
+  font-size: 12px;
+  white-space: nowrap;
+  flex: none;
+}
+.odr-chip:hover { background: var(--hover); color: var(--text); }
+.odr-chip.is-active {
+  border-color: color-mix(in srgb, #4ade80 48%, var(--line));
+  background: color-mix(in srgb, #4ade80 11%, var(--surface));
+  color: var(--text);
+}
+.odr-chip-name { font-weight: 500; }
+.odr-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.odr-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+  flex: none;
+}
+.odr-card.is-focused {
+  border-color: color-mix(in srgb, #4ade80 42%, var(--line));
+}
+.odr-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  background: color-mix(in srgb, var(--surface) 75%, var(--panel));
+  border-bottom: 1px solid var(--line);
+}
+.odr-file-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.odr-file-icon { color: var(--muted); flex: none; }
+.odr-file-name {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  flex: none;
+}
+.odr-file-dir {
+  color: var(--muted);
+  font-family: var(--oc-mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.odr-tag {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-weight: 550;
+  flex: none;
+}
+.odr-tag-new {
+  color: light-dark(#15803d, #4ade80);
+  background: color-mix(in srgb, #4ade80 15%, transparent);
+}
+.odr-card-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.odr-seg {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 1px;
+  margin-inline: 3px 1px;
+  background: var(--bg);
+}
+.odr-seg button {
+  font-size: 11px;
+  padding: 1px 6px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.odr-seg button.is-active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 550;
+}
+.odr-hunk + .odr-hunk {
+  border-top: 1px solid var(--line);
+}
+.odr-hunk-head {
+  padding: 3px 10px;
+  font-family: var(--oc-mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--bg) 65%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.odr-table-wrap {
+  overflow-x: auto;
+  background: var(--bg);
+}
+.odr-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--oc-mono);
+  font-size: 12px;
+  line-height: 1.52;
+  tab-size: 2;
+}
+.odr-line td {
+  padding: 0;
+  vertical-align: top;
+}
+.odr-num {
+  width: 1%;
+  min-width: 32px;
+  padding: 0 6px !important;
+  text-align: right;
+  color: color-mix(in srgb, var(--muted) 72%, transparent);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.odr-num::before {
+  content: attr(data-line);
+}
+.odr-sign {
+  width: 18px;
+  text-align: center;
+  user-select: none;
+  color: var(--muted);
+  white-space: pre;
+}
+.odr-code {
+  padding: 0 10px 0 4px !important;
+  white-space: pre;
+  color: var(--text);
+}
+.odr-table-wrap.is-wrap .odr-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.odr-add {
+  background: color-mix(in srgb, #22c55e 14%, transparent);
+}
+.odr-add td:first-child {
+  box-shadow: inset 3px 0 0 #4ade80;
+}
+.odr-add .odr-sign,
+.odr-add .odr-num {
+  color: light-dark(#15803d, #4ade80);
+}
+.odr-del {
+  background: color-mix(in srgb, #ef4444 14%, transparent);
+}
+.odr-del td:first-child {
+  box-shadow: inset 3px 0 0 #f87171;
+}
+.odr-del .odr-sign,
+.odr-del .odr-num {
+  color: light-dark(#dc2626, #f87171);
+}
+.odr-sep td {
+  padding: 3px 10px !important;
+  text-align: center;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 60%, var(--bg));
+  user-select: none;
+  font-size: 11px;
+}
+.odr-status {
+  padding: 16px 12px;
+  color: var(--muted);
+  text-align: center;
+}
+.odr-error {
+  color: light-dark(#dc2626, #f87171);
+}

@@ -1,0 +1,69 @@
+.window-bar {
+  flex: none;
+  height: var(--caption-height);
+  background: var(--chrome);
+  color: var(--muted);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--compact-size);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+/* Windows owns the caption controls, hit testing, snap menu and double-click. */
+.window-safe {
+  margin-left: env(titlebar-area-x, 0px);
+  width: env(titlebar-area-width, calc(100% - 144px));
+  height: 100%;
+  padding-inline: 9px 6px;
+  display:flex;
+  justify-content:space-between;
+  align-items: center;
+}
+.window-actions,.window-name { display:flex; align-items:center; gap:2px; }
+.window-name { padding-left:4px; gap:7px; min-width:0; color:var(--subtext); font-size:var(--ui-size); }
+.window-name img { flex:none; pointer-events:none; }
+.window-name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.window-bar svg { flex: none; width: 16px; height: 16px; stroke-width: 1.75; }
+.window-bar button {
+  -webkit-app-region: no-drag;
+  position: relative;
+  min-width: 28px;
+  height: min(26px, var(--caption-height) - 6px);
+  padding: 0 6px;
+  gap: 5px;
+  border-radius: 5px;
+}
+.window-bar button:disabled { opacity: 1; }
+.window-bar button:disabled svg { opacity: .46; }
+.window-bar button:enabled:hover { color: var(--text); background: var(--hover); }
+.window-actions::after { content: ''; width: 1px; height: 14px; background: var(--line); margin-left: 6px; }
+.window-count {
+  color: var(--accent);
+  font-size: var(--small-size);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.window-bar button::after {
+  content: attr(aria-label);
+  display: none;
+  position: absolute;
+  z-index: 45;
+  top: calc(100% + 7px);
+  width: max-content;
+  padding: 4px 8px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  border-radius: 6px;
+  font-size: var(--compact-size);
+  line-height: var(--ui-line);
+  pointer-events: none;
+}
+.window-bar button:is(:hover,:focus-visible)::after { display: block; animation: window-tip .12s .38s both; }
+.window-bar button:focus-visible::after { animation-delay: 0s; }
+.window-actions button::after { right: 0; }
+@keyframes window-tip { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 500px) {
+  .window-safe { column-gap:8px; padding-inline:4px; }
+  .window-actions::after { display:none; }
+}
