@@ -4,12 +4,12 @@ const fs = require('node:fs/promises')
 const { createHash, createPublicKey, KeyObject, verify } = require('node:crypto')
 
 const REPO = 'revaraver/revar_forge'
-const LATEST = `https://api.github.com/repos/${REPO}/releases/latest`
-const MAX_RELEASE = 1024 * 1024
+const RELEASES = `https://github.com/${REPO}/releases`
+const LATEST = `${RELEASES}/latest/download/update.json`
 const MAX_MANIFEST = 16 * 1024
 const MAX_PACKAGE = 2 * 1024 ** 3 // GitHub's per-asset limit
 const packageName = version => `revar_forge-v${version}-windows-x64.zip`
-const assetURL = (version, file) => `https://github.com/${REPO}/releases/download/v${version}/${file}`
+const assetURL = (version, file) => `${RELEASES}/download/v${version}/${file}`
 
 function versionParts(version) {
   if (typeof version !== 'string' || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)) {
@@ -52,8 +52,16 @@ function verifyManifest(manifest, publicKey) {
   return manifest
 }
 
-// GitHub sends release assets to a signed CDN URL. Never follow an API redirect,
-// a second hop, or a URL outside GitHub's release asset storage.
+// The public latest asset link resolves to a tag on this repository. Rebuild
+// its URL from the numeric version before issuing any request to that tag.
+function latestVersion(location) {
+  const version = location?.match(/\/v(\d+\.\d+\.\d+)\/update\.json$/)?.[1]
+  if (!version || location !== assetURL(version, 'update.json')) throw Error('GitHub 最新版本重定向地址不受信任')
+  versionParts(version)
+  return version
+}
+
+// A versioned release asset can redirect once, only to GitHub's asset CDN.
 function releaseRedirect(location) {
   if (!location || !/^https:\/\/(?:release-assets|objects)\.githubusercontent\.com\/github-production-release-asset(?:-[0-9a-f]+)?\/\d+\/[\da-f-]+(?:\?[^#\s]*)?$/.test(location)) {
     throw Error('GitHub 更新文件的重定向地址不受信任')
@@ -65,7 +73,7 @@ function releaseRedirect(location) {
 // Only the asset endpoint may redirect. Read that hop with net.request so
 // receive() can validate the destination before making a separate CDN request.
 function desktopFetch(net, url, options) {
-  if (url === LATEST || url.startsWith('https://release-assets.githubusercontent.com/') || url.startsWith('https://objects.githubusercontent.com/')) {
+  if (url.startsWith('https://release-assets.githubusercontent.com/') || url.startsWith('https://objects.githubusercontent.com/')) {
     return net.fetch(url, { ...options, redirect:'error' })
   }
   return new Promise((resolve, reject) => {
@@ -102,14 +110,14 @@ function networkError() {
   return Error('无法从 GitHub 获取更新，请检查网络或代理设置后重试')
 }
 
-async function receive(url, { fetch, signal }, size, write) {
-  const api = url === LATEST
+async function receive(url, { fetch, signal }, size = MAX_MANIFEST, write) {
+  const latest = url === LATEST
   const timeout = new AbortController()
   const stop = signal ? AbortSignal.any([timeout.signal, signal]) : timeout.signal
   const options = {
     signal: stop, credentials: 'omit', redirect: 'manual', referrerPolicy: 'no-referrer',
     cache: 'no-store', bypassCustomProtocolHandlers: true,
-    headers: { 'User-Agent': 'revar_forge', Accept: api ? 'application/vnd.github+json' : 'application/octet-stream' },
+    headers: { 'User-Agent': 'revar_forge', Accept: 'application/octet-stream' },
   }
   const idle = setTimeout(() => timeout.abort(), 30_000)
   const deadline = write && setTimeout(() => timeout.abort(), 60 * 60_000)
@@ -134,23 +142,23 @@ async function receive(url, { fetch, signal }, size, write) {
       // Electron's net.fetch can leave Response.url empty.
       if (response.redirected || (response.url && response.url !== url)) throw Error('GitHub 更新来源不受信任')
       if (![301, 302, 303, 307, 308].includes(response.status)) break
-      if (api || hop) throw Error('GitHub 返回了意外的重定向')
+      if (latest && response.status === 302) return latestVersion(response.headers.get('location'))
+      if (latest || hop) throw Error('GitHub 返回了意外的重定向')
       url = releaseRedirect(response.headers.get('location'))
       cancel()
       reader = null
     }
-    if (api && response.status === 404) return null
+    if (latest && response.status === 404) return null
     if (response.status === 403 || response.status === 429) throw Error(`GitHub 请求受限（HTTP ${response.status}），请稍后重试`)
+    if (latest && response.status === 200) throw Error('GitHub 未返回正式版本重定向')
     if (response.status !== 200 || !reader) throw Error(`GitHub 更新请求失败（HTTP ${response.status}），请稍后重试`)
 
-    const label = write ? '更新包' : api ? '版本信息' : '更新清单'
+    const label = write ? '更新包' : '更新清单'
     const length = response.headers.get('content-length')
-    const limit = api ? MAX_RELEASE : size
     // Content-Length counts encoded bytes. The stream returned by fetch is decoded.
     const encoded = response.headers.has('content-encoding')
-    const wireLimit = encoded && !write && !api ? MAX_MANIFEST : limit
-    if (length !== null && (!/^\d+$/.test(length) || Number(length) > wireLimit ||
-        (!api && !encoded && Number(length) !== size))) {
+    if (length !== null && (!/^\d+$/.test(length) || Number(length) > size ||
+        (write && !encoded && Number(length) !== size))) {
       throw Error(`${label}响应长度异常`)
     }
     const decoder = !write && new TextDecoder('utf-8', { fatal: true })
@@ -161,7 +169,7 @@ async function receive(url, { fetch, signal }, size, write) {
       if (done) break
       if (!value.byteLength) continue
       received += value.byteLength
-      if (received > limit) throw Error(`${label}超出大小限制`)
+      if (received > size) throw Error(`${label}超出大小限制`)
       if (write) {
         idle.refresh()
         await write(value, received)
@@ -175,7 +183,7 @@ async function receive(url, { fetch, signal }, size, write) {
       }
     }
     reader = null
-    if ((!api && received !== size) || (length !== null && !encoded && received !== Number(length))) {
+    if ((write && received !== size) || (length !== null && !encoded && received !== Number(length))) {
       throw Error(`${label}下载不完整，请重试`)
     }
     if (write) return
@@ -199,32 +207,14 @@ async function receive(url, { fetch, signal }, size, write) {
   }
 }
 
-function assetSize(assets, version, file, limit) {
-  const matches = assets.filter(asset => asset?.name === file)
-  const asset = matches[0]
-  if (matches.length !== 1 || asset.browser_download_url !== assetURL(version, file) ||
-      !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > limit) {
-    throw Error(`GitHub 发布文件缺失或信息异常：${file}`)
-  }
-  return asset.size
-}
-
 async function checkRelease({ current, publicKey, fetch = globalThis.fetch, signal }) {
   versionParts(current)
   const request = { fetch, signal }
-  const release = await receive(LATEST, request)
-  if (!release || release.draft === true || release.prerelease === true) return null
-  if (release.draft !== false || release.prerelease !== false || typeof release.tag_name !== 'string' || !release.tag_name.startsWith('v')) {
-    throw Error('GitHub 正式版本信息无效')
-  }
-  const version = release.tag_name.slice(1)
-  if (compareVersions(version, current) <= 0) return null
-  if (!Array.isArray(release.assets)) throw Error('GitHub 发布文件列表无效')
-  const jsonSize = assetSize(release.assets, version, 'update.json', MAX_MANIFEST)
-  const zipSize = assetSize(release.assets, version, packageName(version), MAX_PACKAGE)
-  const manifest = await receive(assetURL(version, 'update.json'), request, jsonSize)
+  const version = await receive(LATEST, request)
+  if (!version || compareVersions(version, current) <= 0) return null
+  const manifest = await receive(assetURL(version, 'update.json'), request)
   verifyManifest(manifest, publicKey)
-  if (manifest.version !== version || manifest.size !== zipSize) throw Error('更新清单与 GitHub 发布版本或文件大小不一致')
+  if (manifest.version !== version) throw Error('更新清单与 GitHub 发布版本不一致')
   return manifest
 }
 

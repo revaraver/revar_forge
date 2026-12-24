@@ -6,13 +6,15 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { createHash, generateKeyPairSync, sign } = require('node:crypto')
-const { checkRelease, downloadRelease, verifyManifest, compareVersions } = require('./update-fetch.cjs')
+const { EventEmitter } = require('node:events')
+const { checkRelease, downloadRelease, verifyManifest, compareVersions, desktopFetch } = require('./update-fetch.cjs')
 
 const keys = generateKeyPairSync('ed25519')
 const publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' })
 const payload = Buffer.from([80, 75, 3, 4, 0, 255, 91, 18, 21, 99, 0, 7])
-const latest = 'https://api.github.com/repos/revaraver/revar_forge/releases/latest'
+const latest = 'https://github.com/revaraver/revar_forge/releases/latest/download/update.json'
 const base = 'https://github.com/revaraver/revar_forge/releases/download/v0.4.0/'
+const manifestURL = base + 'update.json'
 const cdn = 'https://release-assets.githubusercontent.com/github-production-release-asset/123/ab12-3456?sig=temporary'
 const current = '0.3.0'
 
@@ -24,11 +26,9 @@ function signed(version = '0.4.0', overrides = {}) {
 }
 const manifest = signed()
 
-function release(json = JSON.stringify(manifest)) {
-  const asset = (name, size) => ({ name, size, browser_download_url: base + name })
-  return { draft: false, prerelease: false, tag_name: 'v0.4.0', assets: [
-    asset('update.json', Buffer.byteLength(json)), asset(manifest.file, manifest.size),
-  ] }
+function redirect(location = manifestURL, status = 302) {
+  // Response.redirect() normalizes dot segments before the client can inspect them.
+  return new Response(null, { status, headers: { location } })
 }
 
 function responses(...queue) {
@@ -56,6 +56,7 @@ function destination(t) {
 
 function anonymous(calls) {
   for (const { options } of calls) {
+    assert.equal(options.method ?? 'GET', 'GET')
     assert.equal(options.credentials, 'omit')
     assert.equal(options.redirect, 'manual')
     const headers = new Headers(options.headers)
@@ -92,85 +93,129 @@ test('Ed25519 authenticates the exact release tuple and requires canonical encod
   ]) assert.throws(() => verifyManifest(value, publicKey), /清单|文件名|版本|大小|SHA-256/)
 })
 
-test('latest stable release checks both official asset paths and returns the signed manifest', async () => {
-  const { fetch, calls } = responses(Response.json(release()), Response.redirect(cdn), Response.json(manifest))
+test('latest points to a versioned manifest that can redirect once to GitHub storage', async () => {
+  const { fetch, calls } = responses(redirect(), redirect(cdn), Response.json(manifest))
   assert.deepEqual(await checkRelease({ current, publicKey, fetch }), manifest)
-  assert.deepEqual(calls.map(c => c.url), [latest, base + 'update.json', cdn])
+  assert.deepEqual(calls.map(c => c.url), [latest, manifestURL, cdn])
   anonymous(calls)
 })
 
-test('no public release, draft, prerelease, equal and older releases never fetch assets', async () => {
-  for (const response of [new Response(null, { status: 404 }), ...[
-    { draft: true }, { prerelease: true, tag_name: 'v0.4.0-rc.1' }, { tag_name: 'v0.3.0' }, { tag_name: 'v0.2.99' },
-  ].map(patch => Response.json({ ...release(), ...patch }))]) {
+test('desktop transport exposes both GitHub redirects manually and fetches only the CDN directly', async () => {
+  const requests = [], storage = responses(Response.json(manifest))
+  const net = {
+    request(options) {
+      requests.push({ url: options.url, options })
+      const request = new EventEmitter()
+      request.end = () => {
+        request.emit('redirect', 302, 'GET', options.url === latest ? manifestURL : cdn)
+        request.emit('close')
+      }
+      return request
+    },
+    fetch: storage.fetch,
+  }
+  const fetch = (url, options) => desktopFetch(net, url, options)
+  assert.deepEqual(await checkRelease({ current, publicKey, fetch }), manifest)
+  assert.deepEqual(requests.map(c => c.url), [latest, manifestURL])
+  anonymous(requests)
+  assert.deepEqual(storage.calls.map(c => c.url), [cdn])
+  assert.equal(storage.calls[0].options.redirect, 'error')
+})
+
+test('missing, equal and older releases stop at the latest download URL', async () => {
+  for (const response of [new Response(null, { status: 404 }),
+    redirect(manifestURL.replace('v0.4.0', 'v0.3.0')), redirect(manifestURL.replace('v0.4.0', 'v0.2.99'))]) {
     const { fetch, calls } = responses(response)
     assert.equal(await checkRelease({ current, publicKey, fetch }), null)
     assert.deepEqual(calls.map(c => c.url), [latest])
+    anonymous(calls)
   }
 })
 
-test('reject malformed release metadata and foreign or ambiguous asset paths before fetching files', async () => {
-  const { assets } = release()
-  for (const response of [new Response('<html>'), Response.json(null), Response.json([]), ...[
-    { draft: 'false' }, { prerelease: null }, { tag_name: '0.4.0' }, { tag_name: 'v0.4.0/../0.3.0' },
-    { assets: {} }, { assets: [assets[0]] }, { assets: [...assets, assets[0]] },
-    { assets: [{ ...assets[0], size: 1_000_000 }, assets[1]] },
-    { assets: [{ ...assets[0], browser_download_url: 'https://example.org/update.json' }, assets[1]] },
-    { assets: [assets[0], { ...assets[1], browser_download_url: base + manifest.file + '?extra' }] },
-  ].map(patch => Response.json({ ...release(), ...patch }))]) {
+test('latest requires a 302 with Location even if a 200 body contains a valid signed manifest', async () => {
+  for (const response of [Response.json(manifest), new Response(null, { status: 302 }),
+    ...[301, 303, 307, 308].map(status => redirect(manifestURL, status))]) {
     const { fetch, calls } = responses(response)
-    await assert.rejects(checkRelease({ current, publicKey, fetch }), /JSON|格式|版本|文件/)
+    await assert.rejects(checkRelease({ current, publicKey, fetch }), /重定向|版本|HTTP (?:200|30[1378])/)
     assert.deepEqual(calls.map(c => c.url), [latest])
   }
 })
 
-test('reject unexpected redirects, including credentials, path changes and second hops', async () => {
+test('latest rejects noncanonical locations and prerelease tags before a second request', async () => {
+  for (const url of [
+    cdn, manifestURL.replace('https:', 'http:'), manifestURL.replace('github.com', 'github.com.example.org'),
+    manifestURL.replace('github.com', 'user:password@github.com'), manifestURL.replace('github.com', 'github.com:443'),
+    manifestURL.replace('revaraver', 'other'), manifestURL.replace('revar_forge', 'other'), base + 'other.json',
+    base + 'nested/../update.json', base + '%2e%2e/v0.4.0/update.json', base + '..%2Fv0.4.0%2Fupdate.json',
+    manifestURL + '?extra', manifestURL + '#fragment', '/revaraver/revar_forge/releases/download/v0.4.0/update.json',
+    ...['0.4.0', 'v0.04.0', 'v0.4.0-rc.1', 'v0.4.0+build', 'v0.4.0/../v0.3.0'].map(tag => manifestURL.replace('v0.4.0', tag)),
+  ]) {
+    const { fetch, calls } = responses(redirect(url))
+    await assert.rejects(checkRelease({ current, publicKey, fetch }), /重定向|版本/, url)
+    assert.deepEqual(calls.map(c => c.url), [latest])
+  }
+})
+
+test('versioned manifests reject untrusted storage redirects and second CDN hops', async () => {
   for (const url of ['http://release-assets.githubusercontent.com/github-production-release-asset/1/a',
     cdn.replace('https://', 'https://user@'), cdn.replace('.com/', '.com.example.org/'),
     cdn.replace('github-production-release-asset', 'other'), 'https://github.com/other/repo']) {
-    const { fetch, calls } = responses(Response.json(release()), Response.redirect(url))
+    const { fetch, calls } = responses(redirect(), redirect(url))
     await assert.rejects(checkRelease({ current, publicKey, fetch }), /重定向/)
-    assert.deepEqual(calls.map(c => c.url), [latest, base + 'update.json'])
+    assert.deepEqual(calls.map(c => c.url), [latest, manifestURL])
   }
-  for (const queue of [[Response.redirect(cdn)], [Response.json(release()), Response.redirect(cdn), Response.redirect(cdn)]]) {
-    const { fetch, calls } = responses(...queue)
-    await assert.rejects(checkRelease({ current, publicKey, fetch }), /重定向/)
-    assert.equal(calls.length, queue.length)
-  }
+  const { fetch, calls } = responses(redirect(), redirect(cdn), redirect(cdn))
+  await assert.rejects(checkRelease({ current, publicKey, fetch }), /重定向/)
+  assert.deepEqual(calls.map(c => c.url), [latest, manifestURL, cdn])
 })
 
-test('release and manifest lengths are bounded even for unannounced streams', async () => {
-  for (const queue of [
-    [new Response('{}', { headers: { 'content-length': '9999999' } })],
-    [new Response('{}', { headers: { 'content-length': '5' } })],
-    [chunks(Buffer.alloc(1024 * 1024), Buffer.from('!'))],
-    [Response.json(release()), new Response(JSON.stringify(manifest) + ' ')],
-    [Response.json(release()), new Response('{}')],
+test('manifest size is bounded at 16 KiB with or without Content-Length', async () => {
+  const limit = 16 * 1024
+  const body = Buffer.from(JSON.stringify(manifest).padEnd(limit))
+  const announced = length => new Response(body, { headers: { 'content-length': String(length) } })
+  for (const response of [announced(limit), chunks(body.subarray(0, 7), body.subarray(7))]) {
+    const { fetch, calls } = responses(redirect(), response)
+    assert.deepEqual(await checkRelease({ current, publicKey, fetch }), manifest)
+    assert.deepEqual(calls.map(c => c.url), [latest, manifestURL])
+  }
+  for (const [response, reason] of [
+    [announced(limit + 1), /长度|大小/], [announced('invalid'), /长度/],
+    [announced(limit - 1), /长度|大小|不完整/],
+    [new Response(JSON.stringify(manifest), { headers: { 'content-length': String(limit) } }), /长度|不完整/],
+    [chunks(body, Buffer.from(' ')), /大小|长度/],
   ]) {
-    const { fetch } = responses(...queue)
-    await assert.rejects(checkRelease({ current, publicKey, fetch }), /长度|大小|不完整/)
+    const { fetch } = responses(redirect(), response)
+    await assert.rejects(checkRelease({ current, publicKey, fetch }), reason)
   }
 })
 
-test('reject signed releases for another tag, inconsistent asset size and modified manifests', async () => {
-  for (const value of [signed('0.4.1'), signed(undefined, { size: 13 }), { ...manifest, size: 13 }]) {
-    const json = JSON.stringify(value)
-    const { fetch } = responses(Response.json(release(json)), new Response(json))
-    await assert.rejects(checkRelease({ current, publicKey, fetch }), /不一致|签名/)
+test('a newer tag requires an available, valid manifest signed for that exact tag', async () => {
+  for (const [response, reason] of [
+    [new Response(null, { status: 404 }), /404/], [new Response('<html>'), /JSON/],
+    [Response.json(null), /格式/], [Response.json([]), /格式/],
+    [Response.json(signed('0.4.1')), /不一致|版本/],
+    [Response.json({ ...manifest, size: manifest.size + 1 }), /签名/],
+  ]) {
+    const { fetch, calls } = responses(redirect(), response)
+    await assert.rejects(checkRelease({ current, publicKey, fetch }), reason)
+    assert.deepEqual(calls.map(c => c.url), [latest, manifestURL])
   }
 })
 
 test('friendly failures for GitHub limits, network errors and request timeout', async t => {
-  const limited = responses(new Response(null, { status: 429 }))
-  await assert.rejects(checkRelease({ current, publicKey, fetch: limited.fetch }), /请求受限.*429/)
+  for (const status of [403, 429]) {
+    const { fetch } = responses(new Response(null, { status }))
+    await assert.rejects(checkRelease({ current, publicKey, fetch }), new RegExp(`请求受限.*${status}`))
+  }
   await assert.rejects(checkRelease({ current, publicKey, fetch: async () => { throw Error('network failure') } }), /网络/)
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const pending = checkRelease({ current, publicKey, fetch: () => new Promise(() => {}) })
   t.mock.timers.tick(31_000)
   await assert.rejects(pending, /超时/)
-  const stalled = new Response(new ReadableStream())
-  const reading = checkRelease({ current, publicKey, fetch: async () => stalled })
+  const { fetch, calls } = responses(redirect(), new Response(new ReadableStream()))
+  const reading = checkRelease({ current, publicKey, fetch })
   await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls.map(c => c.url), [latest, manifestURL])
   t.mock.timers.tick(31_000)
   await assert.rejects(reading, /超时/)
 })
@@ -178,7 +223,7 @@ test('friendly failures for GitHub limits, network errors and request timeout', 
 test('download streams binary chunks to a fresh file and reports throttled byte counts through completion', async t => {
   const dest = destination(t), progress = []
   t.mock.method(performance, 'now', () => 1000)
-  const { fetch, calls } = responses(Response.redirect(cdn), chunks(payload.subarray(0, 3), payload.subarray(3, 7), payload.subarray(7)))
+  const { fetch, calls } = responses(redirect(cdn), chunks(payload.subarray(0, 3), payload.subarray(3, 7), payload.subarray(7)))
   await downloadRelease({ manifest, publicKey, dest, fetch, onProgress: n => progress.push(n) })
   assert.deepEqual(fs.readFileSync(dest), payload)
   assert.deepEqual(progress, [3, payload.length])
@@ -206,7 +251,7 @@ test('partial, oversized, corrupt and failed downloads never leave a file or rep
     [chunks(payload, payload.subarray(0, 1)), /大小/],
     [chunks(Buffer.alloc(payload.length)), /SHA-256/],
     [new Response(new ReadableStream({ start(controller) { controller.error(Error('reset')) } })), /网络/],
-    [Response.redirect('https://example.org/untrusted'), /重定向/],
+    [redirect('https://example.org/untrusted'), /重定向/],
   ]) {
     const { fetch } = responses(response)
     const progress = []

@@ -1,10 +1,12 @@
 'use strict'
 // node backend/client-update-ui-smoke.cjs — both built desktops, their own brokers, no downloads.
 const assert = require('node:assert/strict')
+const {EventEmitter,once} = require('node:events')
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
 const {fileURLToPath} = require('node:url')
 const {version} = require('../package.json')
-const latest = 'https://api.github.com/repos/revaraver/revar_forge/releases/latest'
+const releases = 'https://github.com/revaraver/revar_forge/releases'
+const latest = `${releases}/latest/download/update.json`
 const prefix = 'forge-client-update-ui-'
 const builds = {
   standalone: {root:path.resolve(__dirname,'../.forge-runtime-standalone'), label:'开发版'},
@@ -54,11 +56,21 @@ function hiddenHost() {
     })
   })
   const requests = []
-  net.fetch = Object.assign(async (url,options)=>{
+  net.fetch = async url=>{
+    requests.push(`fetch ${url}`)
+    assert.fail(`Unexpected net.fetch: ${url}`)
+  }
+  net.request = Object.assign(({url,method='GET',redirect})=>{
     requests.push(url)
     assert.equal(url,latest)
-    assert.equal(options?.method ?? 'GET','GET')
-    return Response.json({tag_name:'v'+version,draft:false,prerelease:false,assets:[]})
+    assert.equal(method,'GET')
+    assert.equal(redirect,'manual')
+    const request = new EventEmitter()
+    request.end = ()=>queueMicrotask(()=>{
+      request.emit('redirect',302,'GET',`${releases}/download/v${version}/update.json`)
+      request.emit('close')
+    })
+    return request
   },{requests})
   host.start({[FORGE_UPDATE_SMOKE]:true})
 }
@@ -118,7 +130,7 @@ async function check(channel) {
     await title.waitFor()
     assert.equal(await title.innerText(),`revar_forge v${version} · ${label}`)
     const current = row.getByRole('status').filter({hasText:'已是最新版本'})
-    const requests = ()=>app.evaluate(({net})=>net.fetch.requests)
+    const requests = ()=>app.evaluate(({net})=>net.request.requests)
     assert.equal(await current.isVisible(),false)
     assert.deepEqual(await requests(),[])
     await button(row,'检查更新').click()
@@ -134,7 +146,7 @@ async function check(channel) {
     try { await app?.close() } finally {
       if(broker?.pid && broker.exitCode===null && broker.signalCode===null){
         broker.kill()
-        await require('node:events').once(broker,'close')
+        await once(broker,'close')
       }
       await fs.promises.rm(base,{recursive:true,force:true,maxRetries:12,retryDelay:150})
     }

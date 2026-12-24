@@ -21,11 +21,15 @@ function fixture(t,release=true){
   const sha256=crypto.createHash('sha256').update(zip).digest('hex')
   const signature=crypto.sign(null,Buffer.from(JSON.stringify([version,file,size,sha256])),privateKey).toString('base64')
   const json=JSON.stringify({version,file,size,sha256,signature})
-  const assets=[file,'update.json'].map(name=>({name,size:name===file?size:json.length,browser_download_url:`https://github.com/revaraver/revar_forge/releases/download/v${version}/${name}`}))
-  const values=[JSON.stringify({tag_name:'v'+version,draft:false,prerelease:false,assets}),json,zip]
+  const releases='https://github.com/revaraver/revar_forge/releases',download=`${releases}/download/v${version}`
   const stages=[],revealed=[],installs=[]
   const options={root,dataDir,downloads:()=>tmp,notify:s=>stages.push(s.stage),reveal:f=>revealed.push(f),publicKey,
-    fetch:async()=>new Response(values.shift()),unpack:async({work})=>{
+    fetch:async url=>{
+      if(url===`${releases}/latest/download/update.json`)return Response.redirect(`${download}/update.json`,302)
+      if(url===`${download}/update.json`)return new Response(json)
+      assert.equal(url,`${download}/${file}`)
+      return new Response(zip)
+    },unpack:async({work})=>{
       const dir=path.join(work,'revar_forge');fs.mkdirSync(dir)
       fs.copyFileSync(path.join(work,'package.zip'),path.join(dir,'version'));return dir
     },digest:async dir=>fs.readFileSync(path.join(dir,'version'),'utf8'),install:async data=>installs.push(data)}
