@@ -159,6 +159,46 @@ test('packaged assets are independently importable and the module has no load-ti
   assert.equal(result.summary.skippedOptIn, 1)
 })
 
+test('private migration without an original profile offers only bundled files, with prompt rewriting opt-in', t => {
+  const { root, source, target, migration } = fixture(t, { standalone: true, bundled: skills })
+  const pkg = migration.PACKAGE_ROOT
+  for (const name of ['extensions/settings-zh.ts', 'extensions/strata-native-video.ts', 'settings-zh-dict.json']) {
+    write(path.join(pkg, name), fs.readFileSync(path.join(source, name)))
+  }
+  write(path.join(pkg, 'skills/fixture-tools/SKILL.md'), 'never import from the bundle')
+  write(path.join(pkg, 'extensions/krill-gemini-prompt.ts'), 'unlisted')
+  write(path.join(pkg, 'opt-in-extensions/krill-gemini-prompt.ts'), 'trusted optional extension')
+  const missing = path.join(root, 'absent')
+  const preview = migration.migratePrivate(missing, target, { dryRun: true })
+  assert.equal(preview.legacyAvailable, false)
+  assert.equal(preview.summary.wouldCopy, 3)
+  assert.equal(preview.summary.skippedOptIn, 1)
+  assert(!preview.entries.some(entry => entry.kind === 'skill'))
+  assert(!fs.existsSync(target))
+  migration.migratePrivate(null, target, {})
+  const optional = path.join(target, 'extensions/krill-gemini-prompt.ts')
+  assert(!fs.existsSync(optional))
+  const result = migration.migratePrivate(missing, target, { includeFingerprintRewrite: true })
+  assert.equal(result.summary.copied, 1)
+  assert.equal(fs.readFileSync(optional, 'utf8'), 'trusted optional extension')
+  assert(!fs.existsSync(path.join(target, 'skills')))
+  assert(!fs.existsSync(missing))
+  const present = migration.migratePrivate(source, target, { dryRun: true })
+  assert.equal(present.legacyAvailable, true)
+  assert(present.entries.some(entry => entry.kind === 'skill' && entry.status === 'would-copy'))
+})
+
+test('manual installation never writes extensions through a redirected destination directory', t => {
+  const { root, source, target, migration } = fixture(t, {})
+  const outside = path.join(root, 'outside')
+  fs.mkdirSync(outside)
+  fs.mkdirSync(target)
+  fs.symlinkSync(outside, path.join(target, 'extensions'), 'junction')
+  const result = migration.copyMissing(source, target, { includeFingerprintRewrite: true })
+  assert.deepEqual(fs.readdirSync(outside), [])
+  assert(result.entries.some(entry => entry.path === 'extensions/krill-gemini-prompt.ts' && entry.status === 'skipped-symlink'))
+})
+
 test('migration entry rejects relative paths and its CLI requires an explicit target', t => {
   const { root, source, target, cli, migration: { copyMissing } } = fixture(t)
   assert.throws(() => copyMissing('relative/source', target), /绝对路径/)

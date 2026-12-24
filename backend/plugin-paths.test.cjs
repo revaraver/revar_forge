@@ -34,7 +34,7 @@ function fixture(t) {
   }
   fs.mkdirSync(backend, { recursive: true })
   fs.mkdirSync(join(cwd, '.git'), { recursive: true })
-  for (const name of ['plugins.cjs','plugin-catalog.cjs','plugin-paths.cjs','plugin-install.cjs','scopes.cjs','effort.mjs','engine.cjs',
+  for (const name of ['plugins.cjs','plugin-catalog.cjs','plugin-paths.cjs','plugin-install.cjs','scopes.cjs','scope-store.mjs','effort.mjs','engine.cjs',
     'forge-plugins.mjs','panel-host.cjs','sidecars.cjs','monitor-library.cjs','panel-worker.mjs']) {
     fs.copyFileSync(join(__dirname, name), join(backend, name))
   }

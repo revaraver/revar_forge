@@ -127,7 +127,7 @@ function manifestEntry(entries, entry) {
 }
 
 function hasSymlinkComponent(root, relativePath) {
-  const parts = relativePath.split(path.sep).filter(Boolean)
+  const parts = relativePath.split(/[\\/]/).filter(Boolean)
   let current = root
   for (const part of parts) {
     current = path.join(current, part)
@@ -270,6 +270,11 @@ function collectSource(sourceAgent, options, entries) {
   const extDir = path.join(extensionRoot, 'extensions')
   const optInDir = path.join(extensionRoot, 'opt-in-extensions')
   const includeFingerprintRewrite = options.includeFingerprintRewrite === true
+  if (extensionRoot === PACKAGE_ROOT) {
+    for (const dir of [extensionRoot, extDir, optInDir]) {
+      if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('内置扩展目录不能是链接')
+    }
+  }
 
   for (const name of DEFAULT_EXTENSIONS) {
     const source = path.join(extDir, name)
@@ -292,7 +297,8 @@ function collectSource(sourceAgent, options, entries) {
   }
 
   for (const name of OPT_IN_EXTENSIONS) {
-    const source = [path.join(extDir, name), path.join(optInDir, name)].find(file => {
+    const candidates = extensionRoot === PACKAGE_ROOT ? [optInDir] : [extDir, optInDir]
+    const source = candidates.map(dir => path.join(dir, name)).find(file => {
       const stat = readSourceStat(file)
       return !!stat && stat.isFile()
     })
@@ -334,6 +340,9 @@ function collectSource(sourceAgent, options, entries) {
     out.push({ relative: name, name, buffer })
   }
 
+  // The bundle supplies code and dictionaries only, even on local builds with
+  // an embedded list of names for explicit imports from an older profile.
+  if (!path.relative(PACKAGE_ROOT, sourceAgent)) return out
   for (const skill of migratedSkills()) {
     const skillPath = path.join(sourceAgent, 'skills', skill)
     let stat
@@ -447,8 +456,18 @@ function copyMissing(sourceAgent, targetAgent, options = {}) {
   return { manifestPath, summary, entries }
 }
 
+function migratePrivate(legacyAgent, privateAgent, { dryRun, includeFingerprintRewrite } = {}) {
+  const legacyAvailable = !!(legacyAgent && path.isAbsolute(legacyAgent) && path.relative(legacyAgent, privateAgent)
+    && readSourceStat(legacyAgent)?.isDirectory())
+  const { entries, summary } = copyMissing(legacyAvailable ? legacyAgent : PACKAGE_ROOT, privateAgent, {
+    dryRun, includeFingerprintRewrite, extensionRoot: PACKAGE_ROOT,
+  })
+  return { entries, summary, legacyAvailable }
+}
+
 module.exports = {
   copyMissing,
+  migratePrivate,
   PACKAGE_ROOT,
   MANIFEST_NAME,
   DEFAULT_EXTENSIONS,

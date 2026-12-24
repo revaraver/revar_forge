@@ -27,6 +27,7 @@ function fixture(t,release=true){
     fetch:async url=>{
       if(url===`${releases}/latest/download/update.json`)return Response.redirect(`${download}/update.json`,302)
       if(url===`${download}/update.json`)return new Response(json)
+      if(url===`${download}/delta-v0.3.0.json`)return new Response(null,{status:404})
       assert.equal(url,`${download}/${file}`)
       return new Response(zip)
     },unpack:async({work})=>{

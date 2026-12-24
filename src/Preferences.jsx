@@ -5,6 +5,7 @@ import {keyOf,loadCatalog} from './modelCatalog.mjs'
 import ScopeSettings from './ScopeSettings.jsx'
 import RecoveryOptions from './RecoveryOptions.jsx'
 import ClientUpdate from './ClientUpdate.jsx'
+import CommandRegistration from './CommandRegistration.jsx'
 import McpServices from './McpServices.jsx'
 import {Network,HardDrive} from 'lucide-react'
 import StorageSettings,{storageSize} from './StorageSettings.jsx'
@@ -255,6 +256,7 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
         </>}
         <h3>应用</h3>
         {info.clientUpdates&&<ClientUpdate {...{Row,toast}}/>}
+        {info.standalone&&<CommandRegistration toast={toast}/>}
         {toggle('硬件加速','acceleration',<>当前{options.enabled?'已启用':'未启用'}。只影响桌面渲染，完全退出桌面端后重新启动生效。{options.startupAcceleration!==options.acceleration&&<b>等待重启</b>}</>)}
         {toggle('保留在系统托盘','tray','关闭所有窗口后，可从托盘恢复桌面端。')}
         {toggle('任务运行时防止休眠','keepAwake','桌面端开启期间，OMP 有任务时保持系统唤醒。')}
@@ -266,7 +268,7 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
         <LocalOptions Row={Row}/><Shortcuts Row={Row} toast={toast}/></>}
       {page==='title'&&<TitleSettings {...{session,info}}/>}
       {page==='services'&&<McpServices key={session?.id} {...{session,openTab,toast,choose}}/>}
-      {(page==='plugins'||page==='scopes')&&<ScopeSettings defaultWork={info.defaultWork || info.home} projects={tree?.nodes} {...{session,toast,openTab}}
+      {(page==='plugins'||page==='scopes')&&<ScopeSettings defaultWork={info.defaultWork || info.home} projects={tree?.nodes} {...{session,toast,openTab,Toggle}}
         initialScope={page==='plugins'?(session?.source==='omp'?'session':'global'):initialScope} initialSection={page==='plugins'?'plugins':initialSection}
         titleSettings={<TitleSettings {...{session,info}} openSettings={()=>choose('title')}/>}/>}
       {page==='recovery'&&<RecoveryOptions {...{session,toast,Row,Toggle,pretty}}/>}

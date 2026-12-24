@@ -1,0 +1,16 @@
+.command-registration{margin-top:16px;padding:12px 14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;font-size:var(--ui-size);overflow-wrap:anywhere}
+.command-heading,.command-actions,.command-registration li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px}
+.command-heading strong{font-weight:550;margin-right:auto}
+.command-heading span,.command-registration p,.command-registration ul,.command-actions button{font-size:var(--compact-size);color:var(--muted)}
+.command-heading [data-ready=true]{color:var(--good)}
+.command-registration .command-heading .icon{width:23px;height:23px}
+.command-registration .command-heading .icon svg{width:14px;height:14px}
+.command-registration p,.welcome-guide .command-registration p{margin:6px 0 0;line-height:1.6}
+.command-registration ul{list-style:none;padding:0;margin:8px 0 0}
+.command-registration li{gap:1px 10px;margin-top:5px}
+.command-registration code{user-select:text;color:var(--text);min-width:0}
+.command-registration [role=alert],.command-registration li[data-conflict=true] span{color:var(--bad)}
+.command-actions:not(:empty){margin-top:11px}
+.command-actions button{padding:5px 9px}
+.command-actions button.minor{font-size:var(--compact-size);padding:5px 10px;color:var(--text);background:var(--bg)}
+.command-actions button.minor:enabled:hover{background:var(--hover)}

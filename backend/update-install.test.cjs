@@ -181,6 +181,22 @@ test('交接拒绝伪造清单、非固定 Node、开发目录及内置或联接
   await assert.rejects(handoff({...plan,dataDir:join(alias,'data')}),/分开/)
   assert.equal(version(plan.root),'0.3.0')
 })
+test('增量交接同时绑定已安装版本和重建目录，不能偷换任一项',async t=>{
+  const plan=await fixture(t)
+  const {signedBytes,deltaName}=require('./update-fetch.cjs')
+  const signed=(from,tree)=>{
+    const fields={...plan.manifest,from,tree,fullSha256:sha('full'),file:deltaName(plan.manifest.version,from)}
+    return {...fields,signature:sign(null,signedBytes(fields),keys.privateKey).toString('base64')}
+  }
+  const valid=signed('0.3.0',plan.digest)
+  await assert.rejects(handoff({...plan,manifest:{...valid,tree:sha('other')}}),/签名/)
+  await assert.rejects(handoff({...plan,manifest:signed('0.3.1',plan.digest)}),/原版本/)
+  await assert.rejects(handoff({...plan,manifest:signed('0.3.0',sha('other'))}),/目标目录/)
+  assert(!fs.existsSync(join(plan.work,'node.exe')))
+  assert.equal(version(plan.root),'0.3.0')
+  assert.equal(fs.readFileSync(join(plan.dataDir,'draft'),'utf8'),'private')
+})
+
 test('目录摘要拒绝指向外部数据的联接和硬链接',async t=>{
   const plan=await fixture(t),link=join(plan.stage,'backend','linked')
   fs.symlinkSync(plan.dataDir,link,'junction')

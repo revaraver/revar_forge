@@ -34,7 +34,7 @@ test('uninstall removes only the copy and keeps a missing source pinned across d
   // Resolve the project package root relative to a disposable Forge backend.
   const project = join(root, 'forge'), backend = join(project, 'backend')
   fs.mkdirSync(backend, { recursive: true })
-  const files = ['plugin-install.cjs', 'plugin-catalog.cjs', 'scopes.cjs']
+  const files = ['plugin-install.cjs', 'plugin-catalog.cjs', 'scopes.cjs', 'scope-store.mjs', 'effort.mjs']
   if (fs.existsSync(join(__dirname, 'plugin-paths.cjs'))) files.push('plugin-paths.cjs')
   for (const file of files) fs.copyFileSync(join(__dirname, file), join(backend, file))
   const api = require(join(backend, 'plugin-install.cjs'))

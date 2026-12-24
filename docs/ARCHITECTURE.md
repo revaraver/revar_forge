@@ -5,7 +5,7 @@
 - **请求**　`window.forge.call` → 根目录 `preload.cjs` → `desktop.cjs` 的 `forge-call`。主进程直接处理窗口、离线历史和面板等请求。
 - **后台**　`client.cjs` 经命名管道连接或启动 `daemon.cjs`，`call` 按方法名分发。事件经 `broadcast` → `forge-event` → `window.forge.on` 返回。
 - **重启后仍是旧代码**　对照 `ProcessControls.jsx` 和 `desktop.cjs` 的 `desktopAction`。完整重启和正式版安装更新会在重启前请求后台 `shutdown`。查 `desktop-plan.test.cjs`、`broker-shutdown.test.cjs`。
-- **版本更新**　设置中的 `ClientUpdate.jsx` 经主进程请求 `client-update.cjs`。`update-fetch.cjs` 验证正式版本、签名与包摘要。正式版经 `update-unpack.cjs` 检查目录，空闲后由 `update-install.cjs` 将安装任务交给独立进程。`update-helper.cjs` 等旧进程退出后替换程序目录，保留上一版，等待新版窗口确认。开发版只保存下载文件。
+- **版本更新**　设置中的 `ClientUpdate.jsx` 经主进程请求 `client-update.cjs`。`update-fetch.cjs` 验证完整包清单和针对当前版本的增量清单。`update-delta.cjs` 在独立目录重建目标树，校验签名对应的目录摘要。完整包和增量包都经过 `update-unpack.cjs` 的入口与引擎检查，空闲后交给 `update-install.cjs`。`update-helper.cjs` 等旧进程退出后替换程序目录，保留上一版，等待新版窗口确认。开发版只保存完整包。
 
 ## 会话
 
@@ -23,7 +23,7 @@
 - **旧会话持续增长**　查看最新软压缩的 `preserveData.forgeCompaction.version`。OMP 19.6 会把旧字段合并回结果，`session_before_compact` 只剔除本次请求继承的 Forge 旧字段。检查旧版升级后能否写入第 2 版并保留其他扩展的数据。编号上限包含已归档和撤销的历史编号。
 - **冷档缺失**　`summary-memory.ts` 的 `updateMemory` 按容量、执行依据和近期记录筛选较早的单次交付。`materialize` 经 `milestone-store.ts` 读写校验。私有 `home/.omp/agent/forge-milestones/<会话 ID>/` 下的冷档可从当前分支重建，归档失败时保留原文。查 `summary-memory.test.cjs`、`milestone-store.test.cjs`。
 - **回查**　用 `/forge-p0` 看常驻和冷档计数，`/forge-p0 详情`、`/forge-p0 冷档` 查当前分支。`forge_recall` 的 `milestone` 按编号查完整常驻或冷记录，关键词和 `*` 只查冷档。用 `query` 和 `turn` 核对原始发言。查 `forge-recall.test.cjs`、`recall-smoke.cjs`。
-- **原话保留实验**　`/forge-p0 原文` 查看当前分支设置，`/forge-p0 原文 on` 开启，`/forge-p0 原文 off` 关闭。默认关闭，从下一次本地软压缩生效，重连后保留选择。开启时，近期完整对话和工具结果与较早原话共用原有保留预算。优先保留用户发言和短追问所指的回复，长引用可能节选。按摘录中的编号用 `forge_recall turn` 回查。选择原文不调用模型，不改写历史，不会把摘录反复送入后续摘要。
+- **压缩后注入用户原话**　在「设置 → 配置与插件 → 全局 → 模型与上下文」设置，默认关闭。新对话和未单独设置的旧分支在下次本地软压缩时读取全局值。`/forge-p0 原文` 查看当前分支设置和来源，`/forge-p0 原文 on` 或 `/forge-p0 原文 off` 固定本分支选择，`/forge-p0 原文 default` 恢复跟随全局。开启时，近期完整对话和工具结果与较早原话共用原有保留预算。优先保留用户发言和短追问所指的回复，长引用可能节选。按摘录中的编号用 `forge_recall turn` 回查。切换不会改写已有摘要或关闭 P0 保护。
 - **压缩期间发送卡住**　查 `compact-queue.cjs` 的 `intercept`、`flush` 和 `compact-queue.test.cjs`。压缩进度与重连记录见 `compactions.cjs` 的 `observe`、`remember` 和 `session-events.test.cjs`。
 
 ## 存储
@@ -45,7 +45,8 @@
 - **同名插件选错**　`PluginManager.jsx` → `plugins.cjs` 的 `pluginCatalog` → `plugin-catalog.cjs` 的 `pluginScope`、`selectPlugins`。独立版依次看显式路径、`data/plugins/` 安装副本、包内 `plugins/`。引用保留原路径，安装走 `plugin-install.cjs` 的 `installCopy`。查 `plugin-install.test.cjs`、`plugin-uninstall.test.cjs`。
 - **工具缺失**　`launchOptions` → `plugins.cjs` 的 `workerOptions`，按 AI 授权及 `plugin-paths.cjs` 生成启动配置。`pluginReload` 释放空闲 Worker 并广播重连。查 `plugin-paths.test.cjs`、`forge-packages.test.cjs`。
 - **面板缺失**　面板授权与 AI 授权分开。`PluginPanels.jsx` 从 `sidecars.cjs` 取清单，动态面板经 `panelStart` → `panel-host.cjs` 的 `start` → `panel-worker.mjs`。查 `plugin-inheritance-smoke.cjs`、`comfy-monitor.test.cjs`。
-- **原版资源迁移**　`ompResourceMigration` → `omp-resources.cjs` 的 `copyMissing`。`plugins/migrated-omp/` 提供按需迁移资源，查 `omp-resources.test.cjs`。
+- **内置扩展和命令行**　桌面端和 `fomp.cmd` 通过 `engine.cjs` 初始化独立配置。`omp-resources.cjs` 管理随包提供的扩展与词典，`ompResourceMigration` 处理可选安装。欢迎页和设置中的 `CommandRegistration.jsx` 调用 `command-registration.cjs`，只管理当前用户的命令入口。
+- **分享配置**　全局「模板与迁移」下的 `ProfileShare.jsx` 调用桌面 `profileShare`，由 `profile-share.cjs` 预览、筛选、导出或导入。导入扩展和技能时核查代码授权、冲突与备份。
 - **会话备忘录**　`ForgeMemo.jsx` → `memoRead`、`memoSave` → `plugins/conversation-memo/index.cjs` 的 `execute`。按会话保存到 `data/conversation-memo/`。查 `memo.test.cjs`。
 
 ## Fuse

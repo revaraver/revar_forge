@@ -1,8 +1,9 @@
 'use strict'
 const fs=require('node:fs')
 const path=require('node:path')
-const {checkRelease,downloadRelease}=require('./update-fetch.cjs')
-const {unpackRelease}=require('./update-unpack.cjs')
+const {checkRelease,checkDelta,downloadRelease}=require('./update-fetch.cjs')
+const {unpackRelease,checkRelease:checkTree}=require('./update-unpack.cjs')
+const {applyDelta}=require('./update-delta.cjs')
 const {digestTree,handoff}=require('./update-install.cjs')
 
 // The renderer can request actions, never specify a repository, executable,
@@ -12,7 +13,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   const {version:current,forgeChannel}=require(path.join(root,'package.json'))
   const release=forgeChannel==='release'&&fs.existsSync(path.join(root,'.forge-standalone'))&&
     !fs.existsSync(path.join(root,'.git'))&&path.basename(root)!=='.forge-runtime-standalone'
-  let manifest,transfer,staged,saved,handedOff=false
+  let manifest,full,transfer,staged,saved,handedOff=false
   let state={current,release,stage:'idle'}
   const result=path.join(dataDir,'client-update-result.json')
   function status(){
@@ -25,7 +26,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     return state
   }
   function set(stage,extra){
-    state={current,release,stage,...(manifest&&{version:manifest.version,size:manifest.size}),...extra}
+    state={current,release,stage,...(manifest&&{version:manifest.version,size:manifest.size,delta:!!manifest.from,fullSize:full.size}),...extra}
     notify(state)
     return state
   }
@@ -44,16 +45,27 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     }
     if(staged)throw Error('已有待安装更新，请先安装或取消')
     const checking=action==='check'
-    if(!checking&&!(action==='download'&&manifest&&!saved))throw Error('请先检查更新')
+    if(!checking&&!(['download','downloadFull'].includes(action)&&manifest&&!saved))throw Error('请先检查更新')
+    if(action==='downloadFull')manifest=full
     transfer=new AbortController()
     const {signal}=transfer
     let work
     try{
       if(checking){
-        manifest=saved=null
+        full=manifest=saved=null
         set('checking')
-        manifest=await checkRelease({current,publicKey,fetch,signal})
-        return set(manifest?'available':'current')
+        full=await checkRelease({current,publicKey,fetch,signal})
+        if(!full)return set('current')
+        if(release){
+          try{manifest=await checkDelta({current,full,publicKey,fetch,signal})}
+          catch(error){
+            signal.throwIfAborted()
+            manifest=full
+            return set('available',{message:`增量检查失败，${error.message}。可下载已验证清单中的完整包。`})
+          }
+        }
+        manifest??=full
+        return set('available')
       }
       set('downloading',{received:0})
       const parent=release?path.dirname(root):downloads()
@@ -66,8 +78,14 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
         return set('saved',{message:`已校验并保存到 ${dest}。开发版不会被覆盖。`})
       }
       set('unpacking')
-      const dir=await unpack({work,manifest})
+      const dir=path.join(work,'revar_forge')
+      if(manifest.from){
+        await applyDelta({base:root,dest,root:dir,signal})
+        await checkTree(dir,manifest.version)
+      }else await unpack({work,manifest})
       const digestValue=await digest(dir)
+      if(manifest.from&&digestValue!==manifest.tree)throw Error('重建后的程序目录与发行签名不符')
+      signal.throwIfAborted()
       staged={work,digest:digestValue}
       return set('ready')
     }catch(error){
@@ -75,6 +93,11 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
       if(work){
         try{await fs.promises.rm(work,{recursive:true,force:true})}
         catch{message+=`。清理未完成，请检查 ${work}`}
+      }
+      if(manifest?.from&&!signal.aborted){
+        // Never turn a small, explicitly requested download into a full one without consent.
+        manifest=full
+        message=`增量更新未完成，${message}。可改用完整包。`
       }
       return set(manifest?'available':'idle',{message})
     }finally{transfer=null}

@@ -164,4 +164,4 @@ async function unpackRelease({work,manifest}){
   await checkRelease(root,manifest.version)
   return root
 }
-module.exports={unpackRelease}
+module.exports={unpackRelease,checkRelease}

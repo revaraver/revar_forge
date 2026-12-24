@@ -39,7 +39,7 @@ test('Forge independent packages', async t => {
   }
   fs.mkdirSync(join(cwd, '.git'), { recursive: true })
   fs.mkdirSync(backend, { recursive: true })
-  for (const file of ['plugins.cjs','plugin-catalog.cjs','plugin-install.cjs','plugin-paths.cjs','engine.cjs','scopes.cjs','effort.mjs',
+  for (const file of ['plugins.cjs','plugin-catalog.cjs','plugin-install.cjs','plugin-paths.cjs','engine.cjs','scopes.cjs','scope-store.mjs','effort.mjs',
     'sidecars.cjs','monitor-library.cjs','panel-worker.mjs','forge-plugins.mjs']) {
     fs.copyFileSync(join(__dirname, file), join(backend, file))
   }

@@ -33,7 +33,7 @@ test('Forge plugin source selection and independent installation', async t => {
   // Load the real discovery code relative to a disposable Forge project.
   const backend = join(root, 'forge', 'backend')
   fs.mkdirSync(backend, { recursive: true })
-  for (const file of ['engine.cjs','plugin-catalog.cjs','plugin-paths.cjs','plugins.cjs','sidecars.cjs','monitor-library.cjs','scopes.cjs','effort.mjs','plugin-install.cjs','forge-plugins.mjs']) {
+  for (const file of ['engine.cjs','plugin-catalog.cjs','plugin-paths.cjs','plugins.cjs','sidecars.cjs','monitor-library.cjs','scopes.cjs','scope-store.mjs','effort.mjs','plugin-install.cjs','forge-plugins.mjs']) {
     fs.copyFileSync(join(__dirname, file), join(backend, file))
   }
   const context = { dataDir, broadcast() {} }

@@ -44,6 +44,12 @@ function assemble(stage) {
   const pkg=pack.application(root,stage,copy,release)
   if(sync && args.includes('--test-ui'))fs.cpSync(path.join(stage,'dist-v2'),path.join(root,'dist-v2'),{recursive:true})
   pack.plugins(root,copy,release)
+  // Profile sharing reads YAML in the desktop process, also on existing local installs.
+  const yaml='node_modules/yaml'
+  copy(yaml,yaml,file=>{
+    const rel=release?file:path.relative(path.join(root,yaml),file).split(path.sep).join('/')
+    return !rel||pack.runtimeFile('yaml',rel)
+  })
   // Replace only the location provider in the assembled copy, never the development install.
   fs.writeFileSync(path.join(stage,'backend/locations.cjs'),"'use strict'\nmodule.exports=require('./engine.cjs').activate()\n")
   copy('tools/engine/launch.cjs','resources/app/launch.cjs')
@@ -83,7 +89,8 @@ function assemble(stage) {
   copy('tools/engine/pinned.yml','runtime/pinned.yml')
   const extension=path.join(stage,'runtime/forge-compaction.ts')
   buildSync({absWorkingDir:root,entryPoints:[path.join(root,'backend/forge-compaction.ts')],platform:'node',format:'esm',external:['@oh-my-pi/*'],bundle:true,outfile:extension})
-  const manifest={...lock,policySha256:sha(path.join(stage,'runtime/pinned.yml')),extensionSha256:sha(extension)}
+  const manifest={...lock,policySha256:sha(path.join(stage,'runtime/pinned.yml')),extensionSha256:sha(extension),
+    bundledResources:require('../../backend/bundled-extensions.cjs').bundledDigests(stage)}
   fs.writeFileSync(path.join(stage,'runtime/lock.json'),JSON.stringify(manifest,null,2)+'\n')
   if(sync){
     // Publish assets before the HTML entry. Old asset names still serve open windows.

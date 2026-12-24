@@ -540,12 +540,16 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
       return {home:os.homedir(),defaultWork:standalone?loc.work:os.homedir(),privateAgent,ompPath,dataDir,standalone,version:require('./package.json').version,reloaded,canDeleteSession:true,clientUpdates:true,
         archiveSources:standalone?archiveSources():undefined};
     }
+    case 'commandRegistration':
+      if(!standalone)throw Error('仅独立版支持命令行注册');
+      return require('./backend/command-registration.cjs')({root:__dirname,dataDir,action:p.action});
+    case 'profileShare':
+      if(!standalone)throw Error('仅独立版支持配置分享');
+      return require('./backend/profile-share.cjs')({agent:privateAgent,dataDir,request:p,call});
     case 'ompResourceMigration':{
-      if(!standalone || !legacyHistory || typeof p.preview!=='boolean')throw Error('仅独立版支持从原版 OMP 迁移');
-      const {copyMissing,PACKAGE_ROOT}=require('./backend/omp-resources.cjs');
-      const {entries,summary}=copyMissing(legacyAgent,privateAgent,{dryRun:p.preview,extensionRoot:PACKAGE_ROOT,
-        includeFingerprintRewrite:p.includeFingerprintRewrite===true});
-      return {entries,summary};
+      if(!standalone || typeof p.preview!=='boolean')throw Error('仅独立版支持安装扩展');
+      return require('./backend/omp-resources.cjs').migratePrivate(legacyHistory?legacyAgent:null,privateAgent,
+        {dryRun:p.preview,includeFingerprintRewrite:p.includeFingerprintRewrite===true});
     }
     case 'pluginUninstall':
       if(panels.inUse(p.path))throw Error('插件面板仍在运行，请先关闭对应面板再卸载');

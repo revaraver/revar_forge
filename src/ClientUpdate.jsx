@@ -15,12 +15,13 @@ export default function ClientUpdate({Row,toast}){
     return ()=>{initial=initialPlan=false;off()}
   },[])
   if(!state)return null
-  const {current,stage,release,version,size,received,message}=state
+  const {current,stage,release,version,size,received,message,delta,fullSize}=state
+  const amount=bytes=>bytes<1048576?`${Math.ceil(bytes/1024)} KiB`:`${(bytes/1048576).toFixed(1)} MiB`
   const installing=plan?.action==='update'
   const run=action=>call('clientUpdate',{action}).catch(toast)
   const descriptions={idle:'按需检查 GitHub 上的正式版本。',checking:'正在检查 GitHub Release…',current:'已是最新版本',
-    available:`发现 v${version}，${Math.ceil(size/1048576)} MB。`,downloading:`正在下载 v${version}，${Math.floor(received*100/size)}%`,
-    unpacking:'正在校验并解压更新…',ready:`v${version} 已就绪，安装会完整重启。`}
+    available:`发现 v${version}，${delta?`增量 ${amount(size)}，完整包 ${amount(fullSize)}`:`完整包 ${amount(size)}`}。`,downloading:`正在下载${delta?'增量更新':'完整包'} v${version}，${Math.floor(received*100/size)}%`,
+    unpacking:delta?'正在重建并校验新版程序…':'正在校验并解压更新…',ready:`v${version} 已就绪，安装会完整重启。`}
   const hint=installing?(plan.stage==='waiting'?'等待所有任务、终端和原生会话结束后安装。':'正在准备安装…'):
     [message||descriptions[stage],!release&&stage!=='saved'&&'仅下载便携包，保留本地开发改动。'].filter(Boolean).join(' ')
   return <Row name={`revar_forge v${current} · ${release?'正式版':'开发版'}`} desc={<span role="status">{hint}</span>}>
@@ -32,7 +33,8 @@ export default function ClientUpdate({Row,toast}){
       </>:['checking','downloading'].includes(stage)?<button className="minor" onClick={()=>run('cancel')}>取消</button>:
       stage==='unpacking'?<RefreshCw className="spin" size={14}/>:<>
         {stage==='saved'&&<button className="minor" onClick={()=>run('reveal')}>查看文件</button>}
-        {stage==='available'&&<button className="minor" onClick={()=>run('download')}><Download size={14}/>下载更新</button>}
+        {stage==='available'&&<button className="minor" onClick={()=>run('download')}><Download size={14}/>{delta?'下载增量更新':`下载完整包 ${amount(size)}`}</button>}
+        {stage==='available'&&delta&&<button className="minor" onClick={()=>run('downloadFull')}>改用完整包</button>}
         <button className="minor" onClick={()=>run('check')}><RefreshCw size={14}/>检查更新</button>
       </>}
     </div>

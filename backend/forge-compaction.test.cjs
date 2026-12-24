@@ -1,6 +1,15 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(),'forge-compaction-test-'))
+const previousData = process.env.FORGE_DATA
+process.env.FORGE_DATA = dataDir
+test.after(()=>{
+  if (previousData===undefined) delete process.env.FORGE_DATA
+  else process.env.FORGE_DATA=previousData
+  fs.rmSync(dataDir,{recursive:true,force:true})
+})
 const {default:extension,inspectBranch,guardedSummary,summaryBudget} = require('./forge-compaction.ts')
 const {buildCompactionPrompt} = require('./compaction-prompt.ts')
 const rule = '- [P001][用户已确认] 原始数据库只读'
@@ -11,13 +20,51 @@ const render = (items,proof='无') => `## P0 长期硬约束与未完成目标\n
 const commit = (summary,id) => ({type:'compaction',id,method:'soft',summary})
 const message = (content,role='user') => ({type:'message',message:{role,content}})
 const start = commit(render([rule,task,proposal]),'first')
-function loadExtension() {
+function loadExtension(appendEntry) {
   const field={int(){return this},min(){return this},max(){return this},optional(){return this},describe(){return this}}
   const zod={string:()=>field,enum:()=>field,number:()=>field,object:fields=>fields}
   const hooks={},commands={}
-  extension({zod,registerTool(tool){assert.equal(tool.name,'forge_recall')},registerCommand(name,def){commands[name]=def},on:(type,fn)=>{hooks[type]=fn}})
+  extension({zod,appendEntry,registerTool(tool){assert.equal(tool.name,'forge_recall')},registerCommand(name,def){commands[name]=def},on:(type,fn)=>{hooks[type]=fn}})
   return {hooks,commands}
 }
+
+test('原话保留只在分支设置变化时记账，同值覆盖可跨全局切换，default 恢复跟随',async()=>{
+  const scopes=require('./scopes.cjs')({dataDir,broadcast(){}})
+  const branch=[], notices=[]
+  const {commands}=loadExtension((customType,data)=>branch.push({type:'custom',customType,data}))
+  const ctx={sessionManager:{getBranch:()=>branch},ui:{notify:(message,level)=>notices.push({message,level})}}
+  async function check(command,pattern,count,level='info'){
+    await commands['forge-p0'].handler(command,ctx)
+    const notice=notices.shift()
+    assert.equal(notice.level,level)
+    assert.match(notice.message,pattern)
+    assert.equal(branch.length,count,command)
+  }
+  await check('原文',/已关闭.*全局默认/,0)
+  await check('原文 default',/已关闭.*全局默认/,0)
+  await check('原文 off',/已关闭.*本分支设置/,1)
+  scopes.scopeUpdate({scope:'global',patch:{originalTurns:true}})
+  await check('原文',/已关闭.*本分支设置/,1)
+  await check('原文 off',/已关闭.*本分支设置/,1)
+  await check('原文 default',/已开启.*全局默认/,2)
+  await check('原文 on',/已开启.*本分支设置/,3)
+  scopes.scopeUpdate({scope:'global',patch:{originalTurns:false}})
+  await check('原文',/已开启.*本分支设置/,3)
+  await check('原文 invalid',/default.*全局默认/,3,'warning')
+  await check('原文 default',/已关闭.*全局默认/,4)
+  await check('原文',/已关闭.*全局默认/,4)
+})
+
+test('原话查询沿用旧分支记录且不写入',async()=>{
+  const {commands}=loadExtension()
+  for (const enabled of [true,false]) {
+    const branch=[{type:'custom',customType:'forge-original-turns',data:{enabled}}]
+    let notice
+    const ctx={sessionManager:{getBranch:()=>branch},ui:{notify:message=>{notice=message}}}
+    await commands['forge-p0'].handler('原文',ctx)
+    assert.match(notice,enabled?/已开启.*本分支设置/:/已关闭.*本分支设置/)
+  }
+})
 
 test('19.6 主摘要预算、模型限制和分段目标',()=>{
   assert.equal(summaryBudget({}),13107)

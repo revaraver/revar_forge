@@ -1,7 +1,7 @@
 {
   "name": "revar_forge",
   "productName": "revar_forge",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "allowScripts": {
@@ -37,7 +37,8 @@
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "react-markdown": "^10.1.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "electron": "^39.2.7",

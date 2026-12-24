@@ -3,7 +3,10 @@ const fs=require('node:fs')
 const path=require('node:path')
 const {execFileSync}=require('node:child_process')
 const {generateKeyPairSync,createPrivateKey,createHash,sign}=require('node:crypto')
-const {verifyManifest}=require('../../backend/update-fetch.cjs')
+const {verifyManifest,signedBytes,deltaName,deltaIndex,compareVersions}=require('../../backend/update-fetch.cjs')
+const {unpackRelease}=require('../../backend/update-unpack.cjs')
+const {digestTree,hashFile}=require('../../backend/update-helper.cjs')
+const {createDelta,applyDelta}=require('../../backend/update-delta.cjs')
 
 const root=path.resolve(__dirname,'../..')
 const signing=path.join(root,'.forge-runtime-signing')
@@ -109,7 +112,7 @@ try { Add-Tree $env:FORGE_SOURCE 'revar_forge/' } finally { $archive.Dispose() }
 `,{env:{...process.env,FORGE_SOURCE:source,FORGE_ZIP:destination}})
 }
 
-async function manifestFor(archive,version,file) {
+async function manifestFor(archive,version,file,extra={}) {
   const hash=createHash('sha256')
   let size=0
   for await(const chunk of fs.createReadStream(archive)){
@@ -117,25 +120,69 @@ async function manifestFor(archive,version,file) {
     size+=chunk.length
   }
   const sha256=hash.digest('hex')
-  const message=Buffer.from(JSON.stringify([version,file,size,sha256]),'utf8')
+  const fields={version,file,size,sha256,...extra}
+  const message=signedBytes(fields)
   const der=dpapi('Unprotect',fs.readFileSync(privateFile))
   try {
     const key=createPrivateKey({key:der,format:'der',type:'pkcs8'})
     if(key.asymmetricKeyType!=='ed25519')throw Error('更新签名私钥必须为 Ed25519')
     const signature=sign(null,message,key).toString('base64')
-    return verifyManifest({version,file,size,sha256,signature},require(publicFile))
+    return verifyManifest({...fields,signature},require(publicFile))
   } finally { der.fill(0) }
+}
+
+function previousRelease(version,requested){
+  if(requested&&compareVersions(requested,version)>=0)throw Error('差分基线必须早于当前版本')
+  const history=fs.readdirSync(release).filter(name=>/^update-v\d+\.\d+\.\d+\.json$/.test(name))
+  if(stat(path.join(release,'update.json')))history.push('update.json')
+  const previous=history.map(name=>{
+    const file=regular(path.join(release,name))
+    const item=verifyManifest(JSON.parse(fs.readFileSync(file,'utf8')),require(publicFile))
+    if(item.from)throw Error('基线必须是完整包清单')
+    return item
+  }).filter(item=>requested?item.version===requested:compareVersions(item.version,version)<0)
+    .sort((a,b)=>compareVersions(b.version,a.version))[0]
+  if(!previous&&requested)throw Error('没有找到已签名的基线清单 v'+requested)
+  return previous
+}
+
+async function buildDelta(stage,previous,full){
+  const from=previous.version,version=full.version
+  // Read only the signed, previously distributed ZIP. Never use a working
+  // installation, which may have local files or have been modified in place.
+  const work=path.join(stage,'base')
+  fs.mkdirSync(work)
+  const archive=path.join(work,'package.zip')
+  fs.copyFileSync(regular(path.join(release,previous.file)),archive,fs.constants.COPYFILE_EXCL)
+  if(await hashFile(archive)!==previous.sha256)throw Error('基线完整包与签名不匹配')
+  const base=await unpackRelease({work,manifest:previous})
+  const file=deltaName(version,from),dest=path.join(stage,file)
+  await createDelta({base,target:source,dest})
+  if(fs.statSync(dest).size>=full.size){
+    console.log('差分不小于完整包，仅发布完整包')
+    return []
+  }
+  const restored=path.join(stage,'restored')
+  await applyDelta({base,dest,root:restored})
+  const tree=await digestTree(source)
+  if(await digestTree(restored)!==tree)throw Error('增量重建与目标程序不一致，已停止发布')
+  const delta=await manifestFor(dest,version,file,{from,fullSha256:full.sha256,tree})
+  const index=deltaIndex(from)
+  fs.writeFileSync(path.join(stage,index),JSON.stringify(delta,null,2)+'\n')
+  console.log(`增量包 v${from} → v${version}，${delta.size} 字节，重建与完整目录一致`,file,index)
+  return [file,index]
 }
 
 async function main(args) {
   if(process.platform!=='win32')throw Error('请在 Windows 上生成发布包')
   if(args.length===1&&args[0]==='--init')return initialize()
-  if(args.length)throw Error('用法：node tools/engine/publish.cjs [--init]')
+  if(args.length&&!(args.length===2&&args[0]==='--from'))throw Error('用法：node tools/engine/publish.cjs [--init | --from x.y.z]')
   if(!stat(privateFile)||!stat(publicFile))throw Error('缺少签名密钥。仅首次发布时在组装前运行 node tools/engine/publish.cjs --init')
   directory(signing)
   regular(privateFile)
   regular(publicFile)
   const version=packageVersion()
+  const previous=previousRelease(version,args[1])
   const file=`revar_forge-v${version}-windows-x64.zip`
   const stage=fs.mkdtempSync(path.join(release,'.publish-'))
   try {
@@ -144,8 +191,12 @@ async function main(args) {
     zip(archive)
     const manifest=await manifestFor(archive,version,file)
     fs.writeFileSync(json,JSON.stringify(manifest,null,2)+'\n')
-    fs.renameSync(archive,path.join(release,file))
-    fs.renameSync(json,path.join(release,'update.json'))
+    const files=previous?await buildDelta(stage,previous,manifest):[]
+    if(previous){
+      const history=path.join(release,`update-v${previous.version}.json`)
+      if(!stat(history))fs.writeFileSync(history,JSON.stringify(previous,null,2)+'\n',{flag:'wx'})
+    }
+    for(const name of [file,...files,'update.json'])fs.renameSync(path.join(stage,name),path.join(release,name))
     console.log('已完成压缩和签名验证',path.join(release,file),path.join(release,'update.json'))
   } finally { fs.rmSync(stage,{recursive:true,force:true}) }
 }

@@ -3,6 +3,7 @@ import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Anvil,PanelLeft,PanelRight,FolderOpen,ArrowUpRight,SquarePen,Clock3,Archive,LoaderCircle,RotateCw,Unplug,LockKeyhole} from 'lucide-react'
 import Preferences from './Preferences.jsx'
+import CommandRegistration from './CommandRegistration.jsx'
 import {runWorkerAction} from './ProcessControls.jsx'
 import {openDatabase,prepareDesktopExit,saveInitialDraft} from './commandDrafts.js'
 import {migrateStorage} from './migrateStorage.js'
@@ -60,6 +61,7 @@ function Welcome({sourceLabel,sessions,onNew,select,toast,info,settings,sources}
       <p>发送消息前，请在程序目录打开终端，运行 <code>.\fomp.cmd login</code> 登录自己的模型服务，或在配置目录中设置 <code>models.yml</code>。</p>
       <button className="rec" onClick={()=>settings({initialPage:'scopes',initialSection:'model'})}><span>选择默认模型</span><ArrowUpRight/></button>
       <button className="rec" title={info.privateAgent} onClick={()=>call('path',{action:'open',path:info.privateAgent,cwd:info.privateAgent}).catch(toast)}><span>打开模型配置目录</span><FolderOpen/></button>
+      <CommandRegistration toast={toast} welcome/>
     </div>}
     {recent.length>0&&<><div className="rec-title"><Clock3/>最近对话</div>{recent.map(s=><button className="rec" key={s.id} onClick={()=>select(s)}><span>{s.title||s.preview||'未命名对话'}</span>{s.held&&<LockKeyhole size={13}/>}<small>{base(s.cwd)}</small><ArrowUpRight/></button>)}</>}
     </div></section>

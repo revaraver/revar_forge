@@ -2,11 +2,15 @@
 // node backend/client-update-ui-smoke.cjs — both built desktops, their own brokers, no downloads.
 const assert = require('node:assert/strict')
 const {EventEmitter,once} = require('node:events')
+const {Readable} = require('node:stream')
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
 const {fileURLToPath} = require('node:url')
 const {version} = require('../package.json')
 const releases = 'https://github.com/revaraver/revar_forge/releases'
 const latest = `${releases}/latest/download/update.json`
+const nextVersion = version.replace(/\d+$/,patch=>String(Number(patch)+1))
+const download = `${releases}/download/v${nextVersion}`
+const fullURL = `${download}/update.json`, deltaURL = `${download}/delta-v${version}.json`
 const prefix = 'forge-client-update-ui-'
 const builds = {
   standalone: {root:path.resolve(__dirname,'../.forge-runtime-standalone'), label:'开发版'},
@@ -29,6 +33,25 @@ function isolate(pipe) {
     return connect.apply(this,args)
   }
   return builds[FORGE_UPDATE_SMOKE].root
+}
+
+function signedManifests(root,channel) {
+  const {generateKeyPairSync,sign} = require('node:crypto')
+  const {publicKey,privateKey} = generateKeyPairSync('ed25519')
+  // Substitute the built desktop's key only in this disposable Electron process.
+  const key = require.resolve(path.join(root,'backend/update-key.cjs'))
+  require.cache[key] = {loaded:true,exports:publicKey}
+  if(channel!=='release') return new Map()
+  const {signedBytes,deltaName} = require('./update-fetch.cjs')
+  const signed = manifest=>{
+    const signature = sign(null,signedBytes(manifest),privateKey).toString('base64')
+    return Buffer.from(JSON.stringify({...manifest,signature}))
+  }
+  const full = {version:nextVersion,file:`revar_forge-v${nextVersion}-windows-x64.zip`,
+    size:128.5*1024**2,sha256:'a'.repeat(64)}
+  const delta = {version:nextVersion,from:version,file:deltaName(nextVersion,version),
+    size:384*1024,sha256:'b'.repeat(64),fullSha256:full.sha256,tree:'c'.repeat(64)}
+  return new Map([[fullURL,signed(full)],[deltaURL,signed(delta)]])
 }
 
 function hiddenHost() {
@@ -55,6 +78,7 @@ function hiddenHost() {
       reply({cancel:!allowed && !['about:','data:','blob:'].includes(target.protocol)})
     })
   })
+  const manifests = signedManifests(root,FORGE_UPDATE_SMOKE)
   const requests = []
   net.fetch = async url=>{
     requests.push(`fetch ${url}`)
@@ -62,13 +86,21 @@ function hiddenHost() {
   }
   net.request = Object.assign(({url,method='GET',redirect})=>{
     requests.push(url)
-    assert.equal(url,latest)
+    assert(url===latest || manifests.has(url),`Unexpected net.request: ${url}`)
     assert.equal(method,'GET')
     assert.equal(redirect,'manual')
     const request = new EventEmitter()
     request.end = ()=>queueMicrotask(()=>{
-      request.emit('redirect',302,'GET',`${releases}/download/v${version}/update.json`)
-      request.emit('close')
+      if(url===latest){
+        const location = requests.length===1 ? `${releases}/download/v${version}/update.json` : fullURL
+        request.emit('redirect',302,'GET',location)
+        request.emit('close')
+      }else{
+        const body = manifests.get(url)
+        const response = Readable.from([body])
+        response.once('end',()=>request.emit('close'))
+        request.emit('response',Object.assign(response,{statusCode:200,headers:{'content-length':String(body.length)}}))
+      }
     })
     return request
   },{requests})
@@ -136,12 +168,23 @@ async function check(channel) {
     await button(row,'检查更新').click()
     await current.waitFor()
     assert.deepEqual(await requests(),[latest])
+    if(channel==='release'){
+      await button(row,'检查更新').click()
+      await row.getByRole('status').filter({hasText:`发现 v${nextVersion}，增量 384 KiB，完整包 128.5 MiB。`}).waitFor()
+      for(const name of ['下载增量更新','改用完整包']){
+        const action = button(row,name)
+        await action.waitFor()
+        assert(await action.isEnabled(),`${name}按钮应可用`)
+      }
+      assert.deepEqual(await requests(),[latest,latest,fullURL,deltaURL])
+    }
     assert.deepEqual(await page.evaluate(()=>window.forge.call('workers')),[])
     assert.deepEqual(errors,[])
     await page.evaluate(()=>window.forge.call('shutdown'))
     await until(`${label}独立后台退出`,()=>broker.exitCode!==null,10000)
     assert.equal(broker.exitCode,0)
     console.log(`${label} v${version} 设置 → 常规 → 检查更新 → 已是最新版本`)
+    if(channel==='release') console.log(`${label} 再次检查 → v${nextVersion} 增量与完整包体积、下载选项均可见`)
   } finally {
     try { await app?.close() } finally {
       if(broker?.pid && broker.exitCode===null && broker.signalCode===null){

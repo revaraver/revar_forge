@@ -86,21 +86,14 @@ function privateRuntime(base=app, env=process.env) {
   const work=path.join(storage,'workspace')
   const ext=path.join(base,'runtime','forge-compaction.ts')
   verify(ext,lock.extensionSha256)
-  const extensions=path.join(dirs.agent,'extensions')
-  for(const d of [dataDir,extensions,work])fs.mkdirSync(d,{recursive:true})
-  const target=path.join(extensions,'forge-compaction.ts')
-  // Only replace a known, managed previous bundle. Keep user edits and fail explicitly.
-  const stamp=path.join(dataDir,'compaction.sha256')
-  const previous=fs.existsSync(stamp)?fs.readFileSync(stamp,'utf8'):null
-  if(!fs.existsSync(target)||previous!==lock.extensionSha256){
-    if(fs.existsSync(target)){
-      try{verify(target,lock.extensionSha256)}catch{verify(target,previous)}
-    }
-    const temp=path.join(dataDir,'compaction-'+process.pid+'.tmp')
-    try{fs.copyFileSync(ext,temp);fs.renameSync(temp,target)}finally{fs.rmSync(temp,{force:true})}
-    fs.writeFileSync(stamp,lock.extensionSha256)
+  // Reject a redirected parent before creating any of its children.
+  for(const d of [storage,dataDir,home,dirs.root,dirs.agent,path.join(dirs.agent,'extensions')]){
+    const stat=fs.lstatSync(d,{throwIfNoEntry:false})
+    if(!stat)fs.mkdirSync(d,{recursive:true})
+    if(!(stat||fs.lstatSync(d)).isDirectory())throw Error('独立配置目录不能是链接或文件 '+d)
   }
-  verify(target,lock.extensionSha256)
+  fs.mkdirSync(work,{recursive:true})
+  require('./bundled-extensions.cjs').installBundled(base,dirs.agent,dataDir,ext,lock)
   const seed=(file,value)=>{
     try{fs.writeFileSync(file,JSON.stringify(value),{flag:'wx'})}catch(e){if(e.code!=='EEXIST')throw e}
   }

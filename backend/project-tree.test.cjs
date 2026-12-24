@@ -33,6 +33,31 @@ test('项目按树继承，目录可空或共享，新对话仅继承项目设�
   assert.throws(()=>set(art,{pluginDirs:{video:'relative'}}),/配置值无效/)
   set(art,{pluginDirs:{video:null}});assert.equal(get('a').config.pluginDirs.video,pathA)
 })
+test('压缩后注入用户原话默认关闭，仅全局可保存，项目、会话和模板不能覆盖',t=>{
+  const {api,ctx,add,assign,set,dataDir}=fixture(t)
+  const projectId=add('项目'),id='one'
+  assign(id,projectId,{theme:'dark'})
+  const enabled=()=>scopes.resolve({dataDir,id}).originalTurns
+  const save=originalTurns=>api.scopeUpdate({scope:'global',patch:{originalTurns}})
+  assert.equal(enabled(),false)
+  assert.throws(()=>save('true'),/originalTurns/)
+  assert.throws(()=>api.scopeUpdate({scope:'global',patch:{model:{id:'partial'}}}),/提供商/)
+  save(true)
+  assert.equal(scopes(ctx).scopeGet({id}).global.originalTurns,true)
+  assert.equal(enabled(),true)
+  const patch={originalTurns:false}
+  assert.throws(()=>set(projectId,patch),/originalTurns/)
+  assert.throws(()=>api.scopeUpdate({scope:'session',id,patch}),/originalTurns/)
+  assert.throws(()=>api.scopePreview({scope:'session',projectId,patch}),/originalTurns/)
+  assert.throws(()=>api.scopeTemplateSave({name:'模板',config:patch}),/originalTurns/)
+  assert.equal(enabled(),true)
+  save(false)
+  assert.equal(enabled(),false)
+  save(true)
+  save(null)
+  assert.equal(enabled(),false)
+  assert.deepEqual(api.scopeGet({id}).session,{theme:'dark'})
+})
 test('预览、移动与移除只改变归属；拒绝循环、未知项目和原版历史',t=>{
   const {api,add,assign,set,dataDir}=fixture(t)
   const a=add('父'),b=add('子',a),c=add('孙',b),d=add('其他')

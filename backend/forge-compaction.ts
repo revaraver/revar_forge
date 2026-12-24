@@ -1,6 +1,7 @@
 import {buildCompactionPrompt} from './compaction-prompt.ts'
 import {registerRecall} from './forge-recall.ts'
 import {recentBoundary,renderHistory} from './retention.ts'
+import {originalTurnsDefault} from './scope-store.mjs'
 import {archiveRoot, capacity, materialize, newMemory, updateMemory} from './summary-memory.ts'
 
 const heading = '## P0 长期硬约束与未完成目标'
@@ -316,8 +317,10 @@ export function projectMemory(state:ReturnType<typeof inspectBranch>, sid:string
 }
 
 const retentionKey = 'forge-original-turns'
-function enabled(branch) {
-  return branch.findLast(e=>e.type==='custom' && e.customType===retentionKey)?.data?.enabled === true
+// A null entry clears the override without rewriting earlier branch history.
+function branchRetention(branch): boolean | null {
+  const value = branch.findLast(e=>e.type==='custom' && e.customType===retentionKey)?.data?.enabled
+  return typeof value==='boolean' ? value : null
 }
 
 // The engine has already chosen a safe suffix. Never create a new split
@@ -402,16 +405,21 @@ export default function forgeCompaction(pi) {
     return cached
   }
   pi.registerCommand('forge-p0', {
-    description:'检查摘要保护和回查。用 /forge-p0 原文 on 或 off 设置本分支下次软压缩的原话保留',
+    description:'检查摘要保护和回查。用 /forge-p0 原文 查询原话保留，on 或 off 单独设置本分支，default 恢复跟随全局默认',
     handler:async (args,ctx)=>{
       const command = String(args ?? '').trim()
       if (/^原文(?:\s|$)/.test(command)) {
-        const match = /^原文(?:\s+(on|off))?$/.exec(command)
-        if (!match) return ctx.ui.notify('用法 /forge-p0 原文 [on|off]','warning')
-        const was = enabled(ctx.sessionManager.getBranch())
-        const on = match[1] ? match[1]==='on' : was
-        if (was!==on) pi.appendEntry(retentionKey,{enabled:on})
-        ctx.ui.notify(`本分支原话保留实验${on?'已开启':'已关闭'}，从下次本地软压缩生效。不会改写已有摘要。`,'info')
+        const match = /^原文(?:\s+(on|off|default))?$/.exec(command)
+        if (!match) return ctx.ui.notify('用法 /forge-p0 原文 [on|off|default]，省略参数查询，default 恢复跟随全局默认','warning')
+        let override = branchRetention(ctx.sessionManager.getBranch())
+        if (match[1]) {
+          const next = match[1]==='default' ? null : match[1]==='on'
+          if (next!==override) pi.appendEntry(retentionKey,{enabled:next})
+          override = next
+        }
+        const on = override ?? originalTurnsDefault()
+        const source = override===null ? '跟随全局默认' : '本分支设置'
+        ctx.ui.notify(`本分支原话保留实验${on?'已开启':'已关闭'}（${source}），从下次本地软压缩生效。不会改写已有摘要。`,'info')
         return
       }
       const state = current(ctx,true)
@@ -456,7 +464,7 @@ export default function forgeCompaction(pi) {
       ? ctx.modelRegistry.getAvailable().find(m=>`${m.provider}/${m.id}`===route) : ctx.model
     const snapshot = pending = {sid,signal:event.signal,state,previous:prep.previousSummary,
       cap:summaryBudget(settings,target?.maxTokens),retention:undefined}
-    if (!Object.isFrozen(prep) && enabled(branch)) {
+    if (!Object.isFrozen(prep) && (branchRetention(branch) ?? originalTurnsDefault())) {
       return reserveHistory(prep,branch,ctx.model,event.signal).then(plan=>{snapshot.retention=plan})
     }
   })

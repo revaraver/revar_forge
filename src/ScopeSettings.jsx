@@ -6,6 +6,7 @@ import {
 import PluginManager, { PluginDirectories } from './PluginManager.jsx'
 import { openFuseSettings } from './PluginPanels.jsx'
 import ModelPicker, { ModelSettingButton } from './ModelPicker.jsx'
+import ProfileShare from './ProfileShare.jsx'
 import { combine, effortHint, effortSelectors, getCachedCatalog, keyOf, loadCatalog, setCachedCatalog, subscribeCatalog } from './modelCatalog.mjs'
 import ScopeChanges, { choices, display, fieldLabel, fields, getValue, labels, names, patchValue, sourceOf } from './ScopeChanges.jsx'
 import './scope.css'
@@ -13,7 +14,7 @@ import './scope.css'
 async function call(method, params) {
   try { return await window.forge.call(method, params) }
   catch (error) {
-    const unsupported = /未知配置项[：:\s]+(subagentModel|compactionModel)\b/.exec(error.message)
+    const unsupported = /未知配置项[：:\s]+(subagentModel|compactionModel|originalTurns)\b/.exec(error.message)
     if (unsupported) {
       throw Error(`当前后台版本不支持${labels[unsupported[1]]}设置。请等任务结束、后台空闲后完整重启 revar_forge，再重试。`)
     }
@@ -30,6 +31,7 @@ const appearance = [
   ['monoFont', '', 'text', 'Cascadia Mono'], ['fontSize', '10–32 px · Antigravity 标准 14，大号 16', 'number', 14],
   ['lineHeight', '1.2–2.4 倍', 'number', 1.625], ['zoom', '工作区缩放，75–150%', 'number', 100],
 ]
+const originalTurns = ['originalTurns', '默认关闭。仅适用于未单独设置的分支。开启后，下次本地软压缩会额外附上历史用户原话摘录，不会改写已有摘要。新版会话进程无需重启。']
 const engine = [
   ['compaction.enabled', '上下文接近限制时自动压缩。', 'boolean'],
   ['compaction.midTurnEnabled', '工具执行期间，在下一次请求前检查上下文。', 'boolean'],
@@ -45,18 +47,22 @@ const engine = [
   ['approvalMode', '「要求许可」会在写入文件、执行命令等操作前询问。显式只读和禁写规则始终有效。'],
 ]
 
+function downloadJson(name, text) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+
 function ExportButton({ scope, config, children }) {
   function download() {
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([JSON.stringify({ format: 'forge-scopes-v1', scope, config }, null, 2)], { type: 'application/json' }))
-    a.download = `revar_forge-${scope}.json`
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+    downloadJson(`revar_forge-${scope}.json`, JSON.stringify({ format: 'forge-scopes-v1', scope, config }, null, 2))
   }
   return <button type="button" onClick={download}><Download/>{children}</button>
 }
 
-function SettingsField({ field, layers, scope, config, update, toast, children }) {
+function SettingsField({ field, layers, scope, config, update, toast, Toggle, children }) {
   const [key, description, type, placeholder] = field
   const path = key.split('.')
   const name = labels[path.at(-1)]
@@ -70,15 +76,16 @@ function SettingsField({ field, layers, scope, config, update, toast, children }
   return <div className={`os-field${type === 'multiline' ? ' os-wide' : ''}`}>
     <div><b>{name}</b><small data-override={overridden}>{source}{!overridden && value !== undefined && options ? ` · ${display(path, value)}` : ''}</small>
       {description && <p>{description}</p>}</div>
-    <div className="os-control">
-      {options ? <select aria-label={name} value={overridden ? String(value) : ''} onChange={e => {
+    <div className={Toggle ? 'pf-control' : 'os-control'}>
+      {Toggle ? <><span>{display(path, value)}</span><Toggle label={name} value={value === true} change={set}/></> :
+      options ? <select aria-label={name} value={overridden ? String(value) : ''} onChange={e => {
         const next = e.target.value
         set(next === '' ? null : type === 'boolean' ? next === 'true' : next)
       }}>
         <option value="">{scope === 'global' ? '使用默认值' : `继承${from && !overridden ? names[from] : '上级'}`}</option>
         {Object.entries(options).map(([k, text]) => <option key={k} value={k}>{text}</option>)}
       </select> : children ?? <TextField key={JSON.stringify(value)} {...{ name, type, placeholder, value, set, overridden }}/>}
-      <button type="button" title={inherit} aria-label={`${name} · ${inherit}`} disabled={!overridden} onClick={() => set(null)}><RotateCcw/></button>
+      <button type="button" className={Toggle ? 'icon' : undefined} title={inherit} aria-label={`${name} · ${inherit}`} disabled={!overridden} onClick={() => set(null)}><RotateCcw/></button>
     </div>
   </div>
 }
@@ -230,6 +237,13 @@ function ScopeSummary({ config, layers, scope, update, toast }) {
   </details>
 }
 
+// A global export can be restored globally, but its branch default cannot be applied as a lower-layer override.
+function portableConfig(config) {
+  if (!Object.hasOwn(config, 'originalTurns')) return config
+  const { originalTurns, ...rest } = config
+  return rest
+}
+
 function Templates({ list, config, current, cwd, scope, preview, toast, reload }) {
   const [name, setName] = useState('')
   const [bind, setBind] = useState(false)
@@ -255,14 +269,17 @@ function Templates({ list, config, current, cwd, scope, preview, toast, reload }
     e.target.value = ''
     if (!file) return
     try {
-      if (file.size > 2 * 1024 * 1024) throw Error('配置文件不能超过 2 MB')
+      if (file.size > 2 * 1024 * 1024) throw Error('配置文件不能超过 2 MB。配置分享包请在全局选择「导入分享包」。')
       const data = JSON.parse((await file.text()).replace(/^\uFEFF/, ''))
+      if (data?.format === 'revar-forge-profile') throw Error('请在全局「配置分享与同步」中选择「导入分享包」。')
       const patch = ['forge-scopes-v1', 'orbit-scopes-v1'].includes(data?.format) ? data.config : data
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('请选择 revar_forge 配置文件')
-      preview(patch, `导入 ${file.name}`, true)
+      const applicable = scope === 'global' ? patch : portableConfig(patch)
+      preview(applicable, `导入 ${file.name}${applicable === patch ? '' : '（已跳过仅限全局的设置）'}`, true)
     } catch (error) { toast(error.message) }
   }
   return <div className="os-templates">
+    {scope === 'global' && <ProfileShare {...{ downloadJson, reload, toast }}/>}
     <h4>导入与导出</h4>
     <p>导出内容可能包含提示词、模型名称和本地路径。分享前请检查文件。</p>
     <div className="os-actions">
@@ -287,7 +304,7 @@ function Templates({ list, config, current, cwd, scope, preview, toast, reload }
   </div>
 }
 
-export default function ScopeSettings({ session: context, defaultWork, projects = [], initialSection, initialScope = 'global', toast, openTab, templates, titleSettings }) {
+export default function ScopeSettings({ session: context, defaultWork, projects = [], initialSection, initialScope = 'global', toast, openTab, templates, titleSettings, Toggle }) {
   // Only an explicitly selected Forge project can supply settings for Hermes viewers.
   const session = context?.source === 'hermes' ? null : context
   const id = session?.sid || session?.id
@@ -360,7 +377,8 @@ export default function ScopeSettings({ session: context, defaultWork, projects 
   if (error) return <div className="os-settings"><p role="alert">{error}</p><button type="button" onClick={reload}>重新读取</button></div>
   if (data?.identity !== identity) return <div className="os-settings">正在读取设置…</div>
   const current = data[scope]
-  const config = scope === 'global' ? current : scope === 'project' ? data.projectConfig : data.config
+  const effective = scope === 'global' ? current : scope === 'project' ? data.projectConfig : data.config
+  const config = scope === 'global' && page !== 'templates' ? effective : portableConfig(effective)
   const layers = { global: data.global }
   if (scope !== 'global') {
     if (data.ancestorConfig) layers.ancestor = data.ancestorConfig
@@ -416,6 +434,7 @@ export default function ScopeSettings({ session: context, defaultWork, projects 
         {page === 'model' && <>
           <p>默认模型和思考强度选后自动保存，供新对话使用。已有对话保留原来的选择。</p>
           <ModelSettings {...settings} session={selected} defaultWork={defaultWork} titleSettings={titleSettings}/>
+          {scope === 'global' && <SettingsField field={originalTurns} Toggle={Toggle} {...settings}/>}
           <p>以下设置在下次连接 OMP 时加载。原有 OMP 配置文件保持不变。</p>
         </>}
         {(page === 'display' || page === 'model') && (page === 'display' ? appearance : engine).map(field => <SettingsField key={field[0]} field={field} {...settings}/>) }

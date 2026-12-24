@@ -848,6 +848,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       if (!managedDepths.includes(config.thinkingLevel)) args.push('--thinking',config.thinkingLevel)
       env.FORGE_DEFAULT_EFFORT=config.thinkingLevel
     }
+    env.FORGE_DATA=dataDir
     env.FORGE_COMPACTION_MODEL=config.compactionModel || 'parent'
     if(forgeSource)env.FORGE_SOURCE_ROOT=forgeSource
     else delete env.FORGE_SOURCE_ROOT

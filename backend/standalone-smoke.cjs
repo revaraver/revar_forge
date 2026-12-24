@@ -17,7 +17,16 @@ async function main(){
     const opts={cwd:pkg,windowsHide:true,env,encoding:'utf8',timeout:35000,stdio:['ignore','pipe','pipe']}
     const cli=(args,cmd='rf.cmd')=>execFileSync(process.env.ComSpec,['/d','/c',cmd,...args],opts).trim()
     assert.match(cli(['--version']),/19\.6\.0/)
+    const checkExtensions=()=>{
+      for(const name of ['extensions/settings-zh.ts','settings-zh-dict.json','extensions/strata-native-video.ts']){
+        assert.deepEqual(fs.readFileSync(path.join(agent,name)),fs.readFileSync(path.join(pkg,'plugins/migrated-omp',name)),name)
+      }
+      assert(!fs.existsSync(path.join(agent,'extensions/krill-gemini-prompt.ts')))
+    }
+    checkExtensions()
+    fs.unlinkSync(path.join(agent,'extensions/strata-native-video.ts'))
     assert.equal(cli(['config','path','--json'],'fomp.cmd'),agent)
+    checkExtensions()
     assert(!fs.existsSync(path.join(pkg,'runtime','omp','omp.exe')))
     const effective=JSON.parse(cli(['config','list','--json']))
     for(const k of ['update.auto','startup.checkUpdate'])assert.equal(effective[k].value,false)

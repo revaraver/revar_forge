@@ -8,6 +8,7 @@ export const labels = {
   thinkingLevel: '默认思考强度', instructions: '附加指令', agentName: '规则匹配身份', tools: '工具列表',
   approvalMode: '工具审批', subagentModel: '普通子代理模型', task: '子代理', maxConcurrency: '最大并发数', maxRecursionDepth: '最大层级',
   compactionModel: '压缩模型', compaction: '上下文压缩', enabled: '自动压缩', midTurnEnabled: '轮内检查', idleEnabled: '空闲压缩',
+  originalTurns: '压缩后注入用户原话',
   thresholdPercent: '触发百分比', thresholdTokens: '触发 Token 数', keepRecentTokens: '保留最近 Token 数',
   pluginDirs: '插件目录', work: '工作目录', image: '图片', video: '视频', audio: '音频',
   plugins: '插件', panel: '面板', ai: 'AI 能力', path: '目录', mcp: 'MCP', skills: '技能', rules: '规则', agents: '智能体',
@@ -27,6 +28,7 @@ export const sourceOf = (layers, path) => Object.keys(layers).reverse().find(nam
 export function display(path, value) {
   if (path[0] === 'subagentModel') return value == null ? '默认（沿用父模型）' : value === 'parent' ? '沿用父模型' : value
   if (path[0] === 'compactionModel') return value == null ? '默认（沿用当前对话模型）' : value === 'parent' ? '沿用当前对话模型' : value
+  if (path[0] === 'originalTurns' && value == null) return '默认（关闭）'
   if (value === undefined) return '默认'
   if (value === '') return '无'
   if (value === true || value === false) return value ? '开启' : '关闭'

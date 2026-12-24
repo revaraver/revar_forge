@@ -87,6 +87,7 @@ async function test(){
   const models=['demo','demo-summary'].map(id=>({id,name:id,contextWindow:128000,maxTokens:32768,input:['text'],reasoning:false}))
   fs.writeFileSync(path.join(agent,'models.yml'),JSON.stringify({providers:{'demo-local':{api:'openai-completions',apiKey:'offline',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,models}}}))
   const scopes=require('./scopes.cjs')({dataDir,broadcast(){}})
+  const setOriginalTurns=originalTurns=>scopes.scopeUpdate({scope:'global',patch:{originalTurns}})
   function setCompaction(id,compactionModel){
     scopes.scopeUpdate({scope:'session',id,cwd,patch:{compactionModel}})
   }
@@ -112,7 +113,15 @@ async function test(){
       const state=await rpc('get_state')
       assert(state.isSettled && !state.isStreaming)
     }
-    return {rpc,prompt}
+    async function toggle(value){
+      // Slash commands have no assistant message_end. Read state after the
+      // bridge's asynchronous refresh before releasing or reusing the worker.
+      await rpc('prompt',{message:'/forge-p0 原文 '+value})
+      const state=await rpc('get_state')
+      assert(state.isSettled && !state.isStreaming)
+      assert.equal(requests.length,0,'local setting must not invoke the model')
+    }
+    return {rpc,prompt,toggle}
   }
   const {sid}=fixture(false,'large'),id=sid
   setCompaction(id,'demo-local/demo-summary')
@@ -175,20 +184,16 @@ async function test(){
   const {sid:retained}=fixture(false,false,{keepRecentTokens:8192,turns:retainedTurns})
   await bridge.connect({id:retained,sid:retained,cwd})
   try {
-    const {rpc,prompt}=session(retained)
+    const {rpc,prompt,toggle}=session(retained)
     function expectRequests(...kinds){
       assert.deepEqual(requests.map(r=>r.kind),kinds,mode+' '+JSON.stringify(requests.map(r=>r.wire?.slice(-220))))
       return requests.splice(0)
     }
-    async function toggle(value){
-      // Local commands have no assistant message_end to wait for.
-      await rpc('prompt',{message:'/forge-p0 原文 '+value})
-      expectRequests()
-    }
     await toggle('on')
     for(let generation=1;generation<=3;generation++){
       const enabled=generation<3
-      if(!enabled)await toggle('off')
+      // Generations 2 and 3 follow live changes in the same worker.
+      if(generation>1)setOriginalTurns(enabled)
       await rpc('compact')
       // This session has no override, even though it shares the project.
       const current=generation===1?'demo':'demo-summary'
@@ -208,6 +213,8 @@ async function test(){
         assert(retention.limit<=8192 && retention.first===entry.firstKeptEntryId)
       } else assert.equal(entry.preserveData?.forgeCompaction?.retention,undefined)
       if(generation===1){
+        // The default is still off. Resetting must leave this saved plan intact.
+        await toggle('default')
         await bridge.release({id:retained})
         await bridge.connect({id:retained,sid:retained,cwd})
       }
@@ -225,23 +232,29 @@ async function test(){
         if(generation===1)await rpc('set_model',{provider:'demo-local',modelId:'demo-summary'})
       }
     }
-    console.log('Retention OK: reconnect, two generations, disable, no extra model requests')
+    console.log('Retention OK: branch on, reset, reconnect, live defaults, no extra model requests')
   }finally{await bridge.release({id:retained})}
   // Give both desktop cases the same transcript and enough headroom for
   // the bridge's fixed tools, which the minimal CLI does not load.
   const automaticInput={threshold:48000,keepRecentTokens:8192,
     turns:[[early,longReply],['检查第一批',longReply],['检查第二批',longReply],...retainedTurns.slice(1)]}
-  mode='auto-bridge';requests=[]
+  mode='retention-auto-baseline';requests=[]
   const {sid:automatic}=fixture(true,false,automaticInput)
   setCompaction(automatic,'demo-local/demo-summary')
   await bridge.connect({id:automatic,sid:automatic,cwd})
   try {
-    const {rpc,prompt}=session(automatic)
+    const {rpc,prompt,toggle}=session(automatic)
+    // Pin off while the global default is also off, then enable it globally.
+    await toggle('off')
+    setOriginalTurns(true)
     await prompt('继续')
     expectSummaries('demo-summary')
     const replies=requests.filter(r=>r.kind==='other')
     assert(replies.some(r=>!r.routed&&r.hasRule) && replies.every(r=>r.model==='demo'),'automatic summary must reach the original chat model')
-    assert((await rpc('get_entries')).entries.some(e=>e.type==='compaction'&&e.preserveData?.forgeCompaction?.cap===12000))
+    assert(replies.every(r=>!r.wire.includes(heading)))
+    const entry=(await rpc('get_entries')).entries.findLast(e=>e.type==='compaction')
+    assert.equal(entry?.preserveData?.forgeCompaction?.cap,12000)
+    assert.equal(entry.preserveData.forgeCompaction.retention,undefined)
   }finally{await bridge.release({id:automatic})}
   const baselineCalls=requests.map(r=>r.kind)
   mode='retention-auto';requests=[]
@@ -249,9 +262,7 @@ async function test(){
   setCompaction(autoExperiment,'demo-local/demo-summary')
   await bridge.connect({id:autoExperiment,sid:autoExperiment,cwd})
   try {
-    const {rpc,prompt}=session(autoExperiment)
-    await rpc('prompt',{message:'/forge-p0 原文 on'})
-    assert.equal(requests.length,0)
+    const {prompt}=session(autoExperiment)
     await prompt('检查自动压缩')
     expectSummaries('demo-summary')
     assert.deepEqual(requests.map(r=>r.kind),['main','short','other'])
@@ -259,6 +270,7 @@ async function test(){
     assert(requests[2].wire.includes(heading) && requests[2].wire.includes(early))
     assert.equal(requests[2].wire.split('检查自动压缩').length,2)
   } finally { await bridge.release({id:autoExperiment}) }
+  setOriginalTurns(false)
   mode='auto';requests=[]
   const {sid:autoSid}=fixture(true)
   const child=spawn(exe,['--offline','--no-title','--no-lsp','--no-context-files','--no-skills','--no-rules','--resume',autoSid,'--mode','json','-p','继续'],{cwd,windowsHide:true,stdio:['ignore','pipe','pipe'],timeout:35000})

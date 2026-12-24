@@ -40,6 +40,7 @@ async function handoff({root,dataDir,work,manifest,publicKey,digest}){
   if(fs.readdirSync(work).some(name=>name!=='package.zip'&&name!=='revar_forge'))throw Error('更新目录有其他文件，禁止启动安装助手')
   plan.ids=ids
   plan.digest=digest??await digestTree(path.join(work,'revar_forge'))
+  if(plan.manifest.from && (plan.manifest.from!==version || plan.manifest.tree!==plan.digest))throw Error('增量更新的原版本或目标目录校验失败')
   if(!/^[a-f0-9]{64}$/.test(plan.digest))throw Error('缺少待安装目录摘要')
   const files=plan.files={work:ids.work,'package.zip':ids.zip}
   const copied=[]

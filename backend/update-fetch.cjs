@@ -28,13 +28,27 @@ function compareVersions(a, b) {
   return 0
 }
 
+const deltaName = (version, from) => `revar_forge-v${version}-from-v${from}-windows-x64.delta`
+const deltaIndex = from => `delta-v${from}.json`
+
+// update.json stays byte-compatible with older clients. The separate signature
+// also binds a delta to its base, the full release and the reconstructed tree.
+function signedBytes({version, file, size, sha256, from, fullSha256, tree}) {
+  const fields = [version, file, size, sha256]
+  return Buffer.from(JSON.stringify(from === undefined ? fields : ['forge-delta-v1', from, fullSha256, tree, ...fields]))
+}
+
 function verifyManifest(manifest, publicKey) {
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || Object.keys(manifest).length !== 5) {
+  const delta = manifest?.from !== undefined
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || Object.keys(manifest).length !== (delta ? 8 : 5)) {
     throw Error('更新清单格式无效')
   }
-  const { version, file, size, sha256, signature } = manifest
+  const { version, file, size, sha256, signature, from, fullSha256, tree } = manifest
   versionParts(version)
-  if (file !== packageName(version)) throw Error('更新包文件名与版本不匹配')
+  if (delta && (compareVersions(from, version) >= 0 || ![fullSha256, tree].every(v=>typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)))) {
+    throw Error('增量更新清单格式无效')
+  }
+  if (file !== (delta ? deltaName(version, from) : packageName(version))) throw Error('更新包文件名与版本不匹配')
   if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_PACKAGE) throw Error('更新包大小无效')
   if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw Error('更新包 SHA-256 格式无效')
   if (typeof signature !== 'string' || signature.length !== 88) throw Error('更新清单签名格式无效')
@@ -47,7 +61,7 @@ function verifyManifest(manifest, publicKey) {
     throw Error('更新签名公钥无效')
   }
   if (key.type !== 'public' || key.asymmetricKeyType !== 'ed25519') throw Error('更新签名公钥必须为 Ed25519')
-  const message = Buffer.from(JSON.stringify([version, file, size, sha256]))
+  const message = signedBytes(manifest)
   if (!verify(null, message, key, bytes)) throw Error('更新清单签名验证失败，已停止更新')
   return manifest
 }
@@ -110,7 +124,7 @@ function networkError() {
   return Error('无法从 GitHub 获取更新，请检查网络或代理设置后重试')
 }
 
-async function receive(url, { fetch, signal }, size = MAX_MANIFEST, write) {
+async function receive(url, { fetch, signal, optional }, size = MAX_MANIFEST, write) {
   const latest = url === LATEST
   const timeout = new AbortController()
   const stop = signal ? AbortSignal.any([timeout.signal, signal]) : timeout.signal
@@ -148,7 +162,7 @@ async function receive(url, { fetch, signal }, size = MAX_MANIFEST, write) {
       cancel()
       reader = null
     }
-    if (latest && response.status === 404) return null
+    if ((latest || optional) && response.status === 404) return null
     if (response.status === 403 || response.status === 429) throw Error(`GitHub 请求受限（HTTP ${response.status}），请稍后重试`)
     if (latest && response.status === 200) throw Error('GitHub 未返回正式版本重定向')
     if (response.status !== 200 || !reader) throw Error(`GitHub 更新请求失败（HTTP ${response.status}），请稍后重试`)
@@ -214,8 +228,19 @@ async function checkRelease({ current, publicKey, fetch = globalThis.fetch, sign
   if (!version || compareVersions(version, current) <= 0) return null
   const manifest = await receive(assetURL(version, 'update.json'), request)
   verifyManifest(manifest, publicKey)
-  if (manifest.version !== version) throw Error('更新清单与 GitHub 发布版本不一致')
+  if (manifest.version !== version || manifest.from !== undefined) throw Error('更新清单与 GitHub 发布版本不一致')
   return manifest
+}
+
+async function checkDelta({current, full, publicKey, fetch = globalThis.fetch, signal}) {
+  versionParts(current)
+  const delta = await receive(assetURL(full.version, deltaIndex(current)), {fetch, signal, optional:true})
+  if (delta === null) return null
+  verifyManifest(delta, publicKey)
+  if (delta.from !== current || delta.version !== full.version || delta.fullSha256 !== full.sha256) {
+    throw Error('增量包与本机或目标版本不匹配')
+  }
+  return delta.size < full.size ? delta : null
 }
 
 async function downloadRelease({ manifest, publicKey, dest, fetch = globalThis.fetch, signal, onProgress }) {
@@ -247,4 +272,4 @@ async function downloadRelease({ manifest, publicKey, dest, fetch = globalThis.f
   }
 }
 
-module.exports = { checkRelease, downloadRelease, verifyManifest, compareVersions, desktopFetch }
+module.exports = { checkRelease, checkDelta, downloadRelease, verifyManifest, compareVersions, desktopFetch, signedBytes, deltaName, deltaIndex }

@@ -19,8 +19,6 @@ async function test(){
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-private-ui-')),env=standaloneEnv(base),data=env.FORGE_DATA,id=randomUUID()
   const folder=path.join(base,'home/.omp/agent/sessions/--example--')
   fs.mkdirSync(folder,{recursive:true})
-  const {copyMissing,PACKAGE_ROOT}=require('./omp-resources.cjs')
-  copyMissing(PACKAGE_ROOT,path.join(base,'home/.omp/agent'))
   fs.writeFileSync(path.join(folder,id+'.jsonl'),[{type:'session',version:3,id,cwd:base,timestamp:new Date().toISOString(),title:'Private sample'},
     {type:'message',id:'a',parentId:null,timestamp:new Date().toISOString(),message:{role:'user',content:'Private sample'}},
     {type:'custom_message',id:'b',parentId:'a',timestamp:new Date().toISOString(),customType:'advisor',display:true,attribution:'agent',
@@ -178,6 +176,9 @@ async function test(){
     await page.locator('.op-heading.os-memo').waitFor()
     await page.locator('.op-tabs').getByText('OMP 扩展与技能',{exact:true}).click()
     await page.locator('.op-resource-row').getByText('settings-zh.ts',{exact:true}).waitFor()
+    await page.locator('.op-resource-row').getByText('strata-native-video.ts',{exact:true}).waitFor()
+    assert.equal(await page.locator('.op-resource-row').getByText('krill-gemini-prompt.ts',{exact:true}).count(),0)
+    assert(fs.statSync(path.join(info.privateAgent,'settings-zh-dict.json')).isFile())
     await page.locator('.op-search input').fill('/sz')
     assert.equal(await page.locator('.op-resource-row').count(),1)
     await page.locator('.op-tabs').getByText('Forge 插件',{exact:true}).click()

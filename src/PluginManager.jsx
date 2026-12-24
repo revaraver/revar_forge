@@ -80,21 +80,22 @@ function OmpResourceMigration({ disabled, run, refresh }) {
     setRequest(options)
     run(async () => {
       try {
-        const { entries, summary } = await call('ompResourceMigration', options)
-        setReport({ ...options, entries, summary })
+        const { entries, summary, legacyAvailable } = await call('ompResourceMigration', options)
+        setReport({ ...options, entries, summary, legacyAvailable })
         if (!preview) refresh()
       } finally { setRequest(null) }
     })
   }
   if (!report && !request) return <div className="op-buttons">
     <button type="button" className="op-btn" disabled={disabled} onClick={() => migrate(true, false)}>
-      <Import size={14} />从原版 OMP 迁移</button>
+      <Import size={14} />从原版 OMP 迁移或安装可选扩展</button>
   </div>
   const { preview, includeFingerprintRewrite } = request || report
   return <section className="op-import" aria-label="从原版 OMP 迁移" aria-busy={!!request}>
     <strong>{preview ? '迁移预览' : request ? '正在安装…' : '迁移结果'}</strong>
-    <p>只补齐缺失文件，保留受管压缩和个人配置。导入时过滤已识别的凭据和旧宿主路径。外部服务和本地程序需要单独配置。</p>
-    <p>中文设置和 Strata 原生视频（默认开启）将在新启动的 OMP 进程中加载。</p>
+    {preview && report?.legacyAvailable === false && <p>未找到原版 OMP 配置目录。仍可安装下方的内置可选扩展。</p>}
+    <p>这里只补齐缺失文件，保留受管压缩和个人配置。新安装的扩展在下次启动会话进程时加载。</p>
+    {report?.entries.some(item => item.kind === 'skill') && <p>只导入清单内的技能，过滤已识别的凭据和旧宿主路径。请先确认来源可信。</p>}
     {preview && <label><input type="checkbox" checked={includeFingerprintRewrite} disabled={disabled}
       onChange={e => migrate(true, e.target.checked)} /> 同时安装 krill-gemini-prompt，允许它改写模型请求（可选）</label>}
     {request ? <p role="status">{preview ? '正在读取迁移预览…' : '正在复制缺失的文件…'}</p> : <>
@@ -108,7 +109,7 @@ function OmpResourceMigration({ disabled, run, refresh }) {
     </>}
     <div className="op-buttons">
       <button type="button" className="op-btn" disabled={!!request} onClick={() => setReport(null)}>{preview ? '取消' : '关闭'}</button>
-      {preview && <button type="button" className="op-btn" disabled={disabled || !!request}
+      {preview && <button type="button" className="op-btn" disabled={disabled || !!request || !report?.summary.wouldCopy}
         onClick={() => migrate(false, includeFingerprintRewrite)}>确认安装</button>}
     </div>
   </section>
@@ -421,7 +422,7 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
     {page === 'plugins' && <details className="os-directory-settings"><summary>插件工作目录与媒体输出</summary>
       <PluginDirectories {...{scope, config, layers, update, toast, disabled}}/>
     </details>}
-    {page === 'plugins' && <p className="op-hint">Forge 插件提供面板和 AI 工具。斜杠命令、用户技能和原版迁移入口见「OMP 扩展与技能」。</p>}
+    {page === 'plugins' && <p className="op-hint">Forge 插件提供面板和 AI 工具。斜杠命令、用户技能和可选扩展见「OMP 扩展与技能」。</p>}
     {page !== 'logs' && <>
       <div className="op-search"><Search size={15} /><input type="search" placeholder={page === 'plugins' ? '搜索插件、服务或技能' : '搜索名称或路径'}
         value={query} onChange={e => setQuery(e.target.value)} />
@@ -431,7 +432,7 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
             .map(([key, value]) => <option value={key} key={key}>{value}</option>)}
         </select></div>
       <p className="op-hint"><ShieldCheck size={14} />{scope === 'global' ? '项目和会话默认跟随全局配置。下级单独修改的选项会保留。' : scope === 'project' ? '本项目逐层继承上级和全局配置。单独修改的选项会应用于项目内的会话。' : '会话优先继承项目，项目未设置的选项跟随全局。修改只影响当前会话。'}</p>
-      {page === 'resources' && <p>OMP 在会话进程启动时加载用户扩展。这里列出安装文件，当前进程可能尚未加载。Forge 插件提供的技能和工具在对应插件下管理。</p>}
+      {page === 'resources' && <p>{catalog?.standalone && 'Forge 自动安装并更新中文设置、词典和 Strata 原生视频，保留自行修改的文件，无需安装原版 OMP。'}这里列出已安装的扩展，新会话进程启动时加载。Forge 插件提供的技能和工具在对应插件下管理。</p>}
     </>}
     <div className="op-reload"><span>{dirty ? '配置已更新。' : ''}AI 变更在下次连接时生效。</span>
       {id && session?.source !== 'omp-legacy' && session?.source !== 'agy' && <button type="button" className="op-btn" disabled={disabled} onClick={reload}><RefreshCw size={13} />重载当前会话</button>}</div>

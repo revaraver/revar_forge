@@ -39,7 +39,7 @@ test('只有公开包参与版本更新，包中提供客户端及更新模块�
   put(root,'package.json',JSON.stringify({name:'example',version:'1.0.0'}))
   put(root,'plugins/migrated-omp/resources.json','{"skills":[]}')
   const runtime=['client-update.cjs','update-server.cjs','update-win32-helper.cjs']
-  const local=['client-update.test.cjs','update-server.test.cjs','update-smoke.cjs','update-server.bak.cjs']
+  const local=['client-update.test.cjs','update-server.test.cjs','update-smoke.cjs','update-server.bak.cjs','private_notes.cjs']
   for(const file of [...runtime,...local])put(root,'backend/'+file,file)
   const channel=()=>JSON.parse(fs.readFileSync(path.join(stage,'package.json'),'utf8')).forgeChannel
   const copy=copier(root,stage)
@@ -141,6 +141,17 @@ test('开发包只合并显式技能名，移除清单后清空，发布包不�
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,file),'utf8')),manifest)
 })
 
+ test('发布依赖可以独立读取 YAML 1.1 文件并无损修改默认配置',t=>{
+   const stage=fixture(t),dir='node_modules/yaml'
+   copier(path.resolve(__dirname,'../..'),stage)(dir,dir,rel=>runtimeFile('yaml',rel))
+   const yaml=require(path.join(stage,dir))
+   assert.equal(yaml.parse('enabled: yes',{version:'1.1'}).enabled,true)
+   const doc=yaml.parseDocument('# 保留注释\ncompaction:\n  enabled: true\n')
+   doc.setIn(['compaction','thresholdPercent'],72)
+   assert.match(doc.toString(),/^# 保留注释/)
+   assert.deepEqual(yaml.parse(doc.toString()).compaction,{enabled:true,thresholdPercent:72})
+ })
+ 
 test('Windows 终端同时支持预编译和本地编译产物，不携带其它平台或编译记录',t=>{
   const root=fixture(t),stage=path.join(root,'stage')
   const runtime=['lib/windowsPtyAgent.js','prebuilds/win32-x64/conpty/OpenConsole.exe','build/Release/conpty.node']

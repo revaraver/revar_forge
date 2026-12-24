@@ -57,7 +57,7 @@ function application(root,stage,copy,release) {
   }
   for(const file of fs.readdirSync(path.join(root,'backend'))){
     if(!/\.(cjs|mjs|ts)$/.test(file)||/(?:smoke|\.test\.|^locations\.cjs$)/.test(file))continue
-    if(release&&(!/^[a-z][a-z0-9_-]*\.(cjs|mjs|ts)$/.test(file)||/(?:^|[-_])(?:test|spec|perf)[-_.]/.test(file)))continue
+    if(release&&(!/^[a-z][a-z0-9-]*\.(cjs|mjs|ts)$/.test(file)||/(?:^|-)(?:test|spec|perf)[-.]/.test(file)))continue
     copy('backend/'+file)
   }
   return pkg
@@ -130,6 +130,7 @@ function runtimeFile(pkg,rel) {
   if(/^(?:LICENSE(?:\.md|\.txt)?|package\.json)$/i.test(rel))return true
   if(rel.split('/').includes('node_modules'))return false
   if(pkg==='node-addon-api')return rel==='index.js'
+  if(pkg==='yaml')return /^dist(?:\/(?:[\w-]+|yaml-1\.1))*(?:\.js)?$/.test(rel)
   if(pkg==='diff')return /^libcjs(?:\/[\w-]+)*(?:\.js|\/package\.json)?$/.test(rel)
   if(pkg!=='node-pty')return false
   // node-pty can use the npm prebuild or the locally built Release binary.

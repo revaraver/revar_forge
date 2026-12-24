@@ -14,7 +14,7 @@ const defaults = [
   ['模型', '模型测试', { layout: 'code', autoFold: false, instructions: '固定输入和评估标准，分开报告实测数据、估算与缺失指标。' }],
 ].map(([key, name, config]) => ({ id: `builtin:${key}`, name, config, builtin: true }))
 
-const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const { record, readScopes: read } = require('./scope-store.mjs')
 const validKey = key => key && !['__proto__', 'constructor', 'prototype'].includes(key) && !/[\x00-\x1f]/.test(key)
 const string = max => value => typeof value === 'string' && value.length <= max && !value.includes('\0')
 const identifier = value => string(512)(value) && validKey(value) && value.trim() === value
@@ -45,6 +45,7 @@ const schema = {
   pluginDirs: { work: folder, image: folder, video: folder, audio: folder },
   plugins: { '*': { panel: bool, ai: bool, path: folder } }, mcp: flags, skills: flags, rules: flags, agents: flags,
 }
+const globalSchema = { ...schema, originalTurns: bool }
 
 function validate(patch, spec = schema, prefix = '') {
   if (!record(patch)) throw Error(`配置格式无效：${prefix || '需要 JSON 对象'}`)
@@ -56,7 +57,7 @@ function validate(patch, spec = schema, prefix = '') {
       if (!rule(value)) throw Error(`配置值无效：${prefix}${key}`)
     } else validate(value, rule, `${prefix}${key}.`)
   }
-  if (spec === schema && patch.model && (!patch.model.provider || !patch.model.id)) throw Error('请同时填写提供商和模型 ID')
+  if (!prefix && patch.model && (!patch.model.provider || !patch.model.id)) throw Error('请同时填写提供商和模型 ID')
 }
 
 // Null removes just this layer's override. Empty maps are pruned so that the UI
@@ -72,20 +73,6 @@ function merge(base, patch) {
     } else result[key] = value
   }
   return result
-}
-
-function read(dataDir) {
-  let text
-  try { text = fs.readFileSync(path.join(dataDir, 'scopes.json'), 'utf8') }
-  catch (error) {
-    if (error.code !== 'ENOENT') throw error
-    return { global: {}, projects: {}, sessions: {}, templates: [] }
-  }
-  const data = JSON.parse(text)
-  if (!record(data?.global) || !record(data.projects) || !record(data.sessions) || !Array.isArray(data.templates)) {
-    throw Error('scopes.json 结构异常，未改写设置')
-  }
-  return data
 }
 
 function atomic(file, text) {
@@ -231,7 +218,7 @@ function snapshot(store, target) {
 }
 function change(store, target) {
   const { scope, patch, id, cwd } = target
-  if (patch !== null) validate(patch)
+  if (patch !== null) validate(patch, scope === 'global' ? globalSchema : schema)
   const update = current => patch === null ? {} : merge(current, patch)
   if (scope === 'global') store.global = update(store.global)
   else {
@@ -408,7 +395,11 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
   }
 }
 
-module.exports.resolve = ({ dataDir, ...target }) => layers(read(dataDir), target).config
+module.exports.resolve = ({ dataDir, ...target }) => {
+  const { global, config } = layers(read(dataDir), target)
+  config.originalTurns = global.originalTurns === true
+  return config
+}
 module.exports.projectChain = (dataDir, target) => {
   const store = read(dataDir)
   return ancestry(store, membership(store, target)).reverse().map(n => n.id)
