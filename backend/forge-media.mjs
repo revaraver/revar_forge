@@ -70,9 +70,9 @@ function registerInputFiles(pi) {
 // OMP's @file route stores previews under fileMention, whereas the CLI also
 // uses custom messages. Only remove a matching grid if another extension has
 // actually supplied a native video for that file in this very request.
-export function registerMedia(pi) {
+export function registerMedia(pi,discover) {
   registerInputFiles(pi)
-  registerVideo(pi)
+  registerVideo(pi,discover)
   const previews = new Map()
   pi.on('context', ({ messages }, ctx) => {
     previews.clear()

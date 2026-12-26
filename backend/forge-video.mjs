@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { mediaKind } from '../src/attachmentPaths.mjs'
+import { astraVideo } from './responses-compat.mjs'
 
 const tool = 'forge_video_read'
-const codexAstra = model => model?.api === 'openai-responses' && model.id === 'codex/gpt-6.3-astra' && !model.compat?.supportsVideoRead
+const noAudio = '当前模型通道未声明支持音频输入，无法读取原声。请使用 frames 查看画面。'
 
 // Only grant access to videos in the current model context. Rebuild on every
 // request, including after branch changes, compaction and worker restarts.
@@ -31,7 +32,7 @@ function mediaBlock(type, url) {
   return {type, mimeType:url.slice(5,separator), data:url.slice(separator+8)}
 }
 
-export function registerVideo(pi) {
+export function registerVideo(pi,discover) {
   const z = pi.zod
   const dimensions = {width:z.number().int().positive(),height:z.number().int().positive()}
   const text = text => ({type:'text',text})
@@ -42,7 +43,7 @@ export function registerVideo(pi) {
       modalities:z.array(z.enum(['frames','audio'])).optional(),frames:z.object({fps:z.number().positive(),
         crop:z.object({x:z.number().int().nonnegative(),y:z.number().int().nonnegative(),...dimensions}).optional(),size:z.object(dimensions).optional()}).optional()}),
     async execute(_call, args, signal, _update, ctx) {
-      const path = codexAstra(ctx.model) && sources.get(ctx.sessionManager)?.get(args.video_id)
+      const path = astraVideo(ctx.model) && sources.get(ctx.sessionManager)?.get(args.video_id)
       if (!path) throw Error('未知 video_id。只能读取当前会话中已附加或用 read 打开的视频。')
       if (!existsSync(path)) throw Error('原视频已移动或删除，请重新拖入视频以更新路径。')
       const {probeVideoReadMetadata,executeVideoRead} = await import('@oh-my-pi/pi-coding-agent/utils/video-read')
@@ -52,7 +53,10 @@ export function registerVideo(pi) {
         if (typeof meta === 'string') throw Error(meta)
         return {content:[text(JSON.stringify(meta))],details}
       }
-      const {start_seconds:startSeconds,end_seconds:endSeconds,modalities=[],frames} = args
+      const {start_seconds:startSeconds,end_seconds:endSeconds,modalities:requested=[],frames} = args
+      const skipAudio = requested.includes('audio') && !ctx.model.input.includes('audio')
+      const modalities = skipAudio ? requested.filter(m=>m!=='audio') : requested
+      if (skipAudio && !modalities.length) return {content:[text(noAudio)],details:{...details,frameCount:0,hasAudio:false}}
       const interval = endSeconds-startSeconds
       if (interval > 120 || interval * (frames?.fps || 0) > 64) throw Error('请分段读取，每次最多 120 秒、64 帧。')
       if (frames?.size && frames.size.width*frames.size.height > 4096*2160) throw Error('请缩小输出尺寸，最大为 4K。')
@@ -61,15 +65,28 @@ export function registerVideo(pi) {
       const content = [text(`video_id=${args.video_id} ${startSeconds}–${endSeconds}s`)]
       for (const frame of result.frames || []) content.push(text(`${frame.timestamp_seconds}s`),mediaBlock('image',frame.image_url))
       if (result.audio) content.push(text(`Audio from ${result.audio.start_seconds}s`),mediaBlock('audio',result.audio.audio_url))
+      else if (skipAudio) content.push(text(noAudio))
       else if (modalities.includes('audio')) content.push(text('此视频没有音轨。'))
       return {content,details:{...details,frameCount:result.frames?.length || 0,hasAudio:!!result.audio}}
     }
   })
+  // Magpie writes only text/image to models.yml. Reuse the worker's cached
+  // catalog and remember the original input for manual catalog refreshes.
+  const inputs = new WeakMap()
   pi.on('before_agent_start', async (_event,ctx) => {
     if (ctx.agent.kind !== 'main') return
-    const enabled = codexAstra(ctx.model)
+    const model = ctx.model
+    const enabled = astraVideo(model)
+    if (enabled) {
+      if (!inputs.has(model)) inputs.set(model,model.input)
+      const declared = model.provider === 'magpie' && (await discover(ctx)).get(model.id)?.modalities?.input
+      const audio = Array.isArray(declared) ? declared.includes('audio') :
+        inputs.get(model).includes('audio') || model.id === 'codex/gpt-6.3-astra'
+      if (audio !== model.input.includes('audio')) {
+        model.input = audio ? [...model.input,'audio'] : model.input.filter(m=>m!=='audio')
+      }
+    }
     const active = pi.getActiveTools()
-    if (enabled && !ctx.model.input.includes('audio')) ctx.model.input = [...ctx.model.input,'audio']
     if (enabled !== active.includes(tool)) await pi.setActiveTools(enabled ? [...active,tool] : active.filter(name=>name!==tool))
   })
 }
@@ -77,11 +94,12 @@ export function registerVideo(pi) {
 export function videoContext(ctx) {
   const videos = new Map()
   sources.set(ctx.sessionManager,videos)
-  const fallback = codexAstra(ctx.model)
+  const fallback = astraVideo(ctx.model)
   function offer(id,path) {
     if (!id || !path || !isAbsolute(path) || mediaKind(path) !== 'video') return
     videos.set(id,path)
-    if (fallback) return `video_id=${id}. Use ${tool} to inspect timed frames and original audio together. The preview alone contains no sound.`
+    if (fallback) return `video_id=${id}. Use ${tool} to inspect timed frames. ` +
+      (ctx.model.input.includes('audio') ? 'Request audio for the original sound. The preview alone contains no sound.' : noAudio)
   }
   return message => {
     if (message.role === 'toolResult' && message.toolName === 'read' && !message.isError && message.details?.contentType?.startsWith('video/')) {

@@ -24,10 +24,17 @@ function probe(url){
 }
 async function test(native){
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-astra-')),cwd=path.join(base,'project'),dataDir=path.join(base,'data'),id=randomUUID()
-  const root=process.cwd(),model=native?'gpt-6.3-astra':'codex/gpt-6.3-astra',video=path.join(cwd,'测试 1.mp4')
+  const group=process.argv.includes('--group'),silent=process.argv.includes('--no-audio'),alias=process.argv.includes('--alias')
+  const relay=process.argv.includes('--relay')||silent||alias, gateway=relay||group
+  const model=native?'gpt-6.3-astra':group?'group/worker-6.3-astra-pay':alias?'relay/turbo':relay?'relay/gpt-6.3-astra':'codex/gpt-6.3-astra'
+  const root=process.cwd(),video=path.join(cwd,'测试 1.mp4')
   const second=path.join(cwd,'second.mp4')
   let bridge,failed,video_id,phase=0
   const server=http.createServer(async(req,res)=>{
+    if(gateway&&req.method==='GET'&&req.url==='/v1/models'){
+      const input=silent?['text','image']:['text','image','audio']
+      return res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({data:[{id:model,modalities:{input}}]}))
+    }
     if(req.method!=='POST')return res.writeHead(404).end()
     try{
       req.setEncoding('utf8');let raw='';for await(const chunk of req)raw+=chunk
@@ -35,6 +42,12 @@ async function test(native){
       const finish=()=>responses.respond(res,()=>{},{deltas:responses.parts.map(()=>({promise:Promise.resolve()})),end:{promise:Promise.resolve()}})
       if(!body.tools?.length)return await finish()
       assert.equal(body.model,model)
+      if(relay){
+        assert(!Object.hasOwn(body,'instructions'))
+        assert.equal(body.input[0].role,'developer')
+        const content=body.input[0].content
+        assert((typeof content==='string'?content:content[0].text).length>100)
+      }else if(group)assert(body.instructions?.length>100)
       const parts=body.input.flatMap(m=>Array.isArray(m.content)?m.content:[])
       const refs=parts.filter(p=>p.type==='input_video_reference')
       const ids=parts.flatMap(p=>Array.from((p.text||'').matchAll(/video_id=(vid_m_\w+)/g),m=>m[1]))
@@ -66,8 +79,13 @@ async function test(native){
         const audio=native?output.audio:parts.find(p=>p.type==='input_audio')
         assert.equal(frames?.length,2,JSON.stringify(output)?.slice(0,150))
         assert.deepEqual(probe(frames[0].image_url),{codec_name:'mjpeg',width:64,height:48})
-        assert(audio?.audio_url,'no input_audio in request')
-        assert.equal(probe(audio.audio_url).sample_rate,'24000')
+        if(silent){
+          assert.equal(audio,undefined)
+          assert.match(JSON.stringify(output),/未声明支持音频输入/)
+        }else{
+          assert(audio?.audio_url,'no input_audio in request')
+          assert.equal(probe(audio.audio_url).sample_rate,'24000')
+        }
         if(native)assert.deepEqual(frames.map(f=>f.timestamp_seconds),[0.5,1])
         else assert.match(JSON.stringify(output),/0\.5s/)
         return await finish()
@@ -93,7 +111,14 @@ async function test(native){
     process.env.OMP_DAEMON_DIR=path.join(base,'daemon')
     const agent=process.env.PI_CODING_AGENT_DIR,config=path.join(agent,'models.yml'),catalog=JSON.parse(fs.readFileSync(config))
     const provider=catalog.providers['demo-local']
-    provider.models.push({...provider.models[0],id:model,name:model,api:'openai-responses',input:['text','image'],...(native?{compat:{supportsVideoRead:true}}:{})})
+    const selected={...provider.models[0],id:model,name:model,api:'openai-responses',input:['text','image'],...(native?{compat:{supportsVideoRead:true}}:{})}
+    if(group){
+      const {connect}=require('./magpie-agent.mjs')
+      const patch=connect({gateway:{v1:provider.baseUrl,key:'offline'},models:[{id:model,modalities:{input:['text','image','audio']},context:128000,output:32768}]})
+      catalog.providers.magpie={...provider,models:patch['providers.magpie.models']}
+    }else if(gateway)catalog.providers.magpie={...provider,models:[selected]}
+    else provider.models.push(selected)
+    if(alias)fs.writeFileSync(path.join(base,'magpie-model-compat.json'),JSON.stringify({aliases:{[model]:'gpt-6.3-astra'}}))
     fs.writeFileSync(config,JSON.stringify(catalog))
     execFileSync('ffmpeg',['-nostdin','-v','error','-f','lavfi','-i','testsrc2=size=128x96:duration=3:rate=6','-f','lavfi','-i','sine=frequency=440:duration=3','-c:v','libx264','-c:a','aac',video],{windowsHide:true,timeout:8000})
     fs.linkSync(video,second)
@@ -111,13 +136,13 @@ async function test(native){
       assert.deepEqual(fs.readdirSync(base,{recursive:true}).filter(p=>/\.mp4$/i.test(p)&&!p.startsWith('project'+path.sep)),[])
     }
     await bridge.connect({id,cwd})
-    await rpc('set_model',{provider:'demo-local',modelId:model})
+    await rpc('set_model',{provider:gateway?'magpie':'demo-local',modelId:model})
     await ask(`Inspect video\n\n${videoHeader}\n${video}`,3)
     await bridge.release({id});await bridge.connect({id,cwd,sid:id})
     await ask('Check other source',6)
     fs.unlinkSync(video)
     await ask('Check original again',8)
-    console.log(model,'PASS metadata, cropped frames, audio, restore, unknown ID, read, missing source, no MP4 copies')
+    console.log(model,'PASS metadata, cropped frames,',silent?'audio skipped':'audio',', restore, unknown ID, read, missing source, no MP4 copies')
   }finally{
     try{await bridge?.release({id,interrupt:true})}finally{server.close();server.closeAllConnections();process.chdir(root);fs.rmSync(base,{recursive:true,force:true,maxRetries:6})}
   }

@@ -85,6 +85,16 @@ test('固定命名保留默认关闭，自动档交给提供商，具体档位�
   await assert.rejects(run({thinkingLevel:'max'},assert.fail),/命名模型.*不支持.*max/)
 })
 
+test('中转站标题在默认及显式档位均保留系统指令',async()=>{
+  const run=titleRequest({provider:'relay',id:'gpt-6.3-astra',api:'openai-responses',reasoning:true,thinking:{efforts:['high']}})
+  for(const thinkingLevel of [undefined,'auto','high'])await run({thinkingLevel},options=>{
+    const request=options.onPayload({instructions:'生成标题',input:'资料'})
+    assert(!('instructions' in request))
+    assert.equal(request.input[0].content[0].text,'生成标题')
+    assert.equal(request.reasoning?.effort,thinkingLevel==='high'?'high':undefined)
+  })
+})
+
 test('跟随当前模型忽略保留的固定档，网关扩展档只写入请求体，目录变更后阻止发送',async()=>{
   const run=titleRequest({provider:'magpie',id:'live',api:'openai-responses',reasoning:true,thinking:{efforts:['high']}})
   const row={reasoning_levels:['high','persistent','ultra']}

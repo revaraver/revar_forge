@@ -4,9 +4,10 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const http = require('node:http'), assert = require('node:assert/strict')
 const {randomUUID} = require('node:crypto'), {once} = require('node:events')
 const {setTimeout:delay} = require('node:timers/promises')
-const ompPath = process.env.FORGE_OMP = path.resolve(__dirname,'../.forge-runtime-standalone/runtime/omp/fomp.exe')
+const ompPath = process.env.FORGE_OMP ||= path.resolve(__dirname,'../revar_forge/runtime/omp/fomp.exe')
 const {profile} = require('./fuse-smoke.cjs')
-const model = 'group/child-probe', efforts = ['low','medium','high','xhigh','max']
+const relay = process.argv.includes('--relay')
+const model = relay ? 'relay/gpt-6.2-sol' : 'group/child-probe', efforts = ['low','medium','high','xhigh','max']
 
 function setup(base,cwd,dataDir,port) {
   for(const key of Object.keys(process.env)) {
@@ -92,8 +93,13 @@ async function run() {
       let raw = ''; for await(const chunk of req) raw += chunk
       const body = JSON.parse(raw)
       assert.equal(body.model,model)
+      if(relay){
+        assert(!Object.hasOwn(body,'instructions'),'relay received top-level instructions')
+        assert.equal(body.input[0].role,'developer','relay did not receive developer instructions')
+      }
       if(round===rejection) {
-        rejection.attempts.push(body.reasoning?.effort)
+        const update=body.input.findLast(m=>m.type==='configuration_update'&&m.reasoning?.effort)
+        rejection.attempts.push(update?.reasoning.effort??body.reasoning?.effort)
         assert.equal(body.stream,true)
         assert(body.input.some(m=>m.role==='user' && JSON.stringify(m.content).includes(rejection.prompt)))
         assert.deepEqual(rejection.attempts,['max'],'Unexpected effort or retry after HTTP 400')

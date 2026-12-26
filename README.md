@@ -55,7 +55,11 @@ Stable 和 Nightly 均不捆绑外部插件。在「设置 → 配置与插件 �
 2. 添加或刷新仓库后，在所需插件旁点击「导入」。也可直接用「导入目录」选择包含 `plugin.json` 的文件夹。添加、刷新仓库都不会自动安装或启用插件。
 3. 「引用原目录」直接使用来源文件，「安装独立副本」将文件复制到用户数据目录。确认来源可信后，按需启用面板和 AI 工具。移除仓库记录会保留文件和已安装的插件。
 
-在「OMP 扩展与技能」查看已安装的扩展和技能。新装的扩展在下次启动会话进程时加载。Magpie 插件单独安装和更新，可在「设置 → Magpie」查看登记状态。
+在「OMP 扩展与技能」查看已安装的扩展和技能。新装的扩展在下次启动会话进程时加载。
+
+Forge 内置第三方 Responses 接口的 GPT-6.2 至 GPT-9 系列提示词兼容。GPT-6.3 Astra 可按需读取本机视频片段。网关未声明音频输入时，中转通道只回传画面。若 Magpie 使用自定义模型名，可在 `revar_forge-data/magpie-model-compat.json` 写入 `{"aliases":{"relay/turbo":"gpt-6.3-astra"}}`，用实际模型 ID 替换 `relay/turbo`，重启会话进程后生效。动态路由组的最终上游由网关决定，需按每次路由转换提示词时可在网关使用 `magpie-model-compat`。
+
+仅在需要通过 Magpie 的 Agents 管理本机 Forge 模型时，才需在「设置 → Magpie」安装 Forge Agent。旧版本登记路径失效时，点击「修复 Forge Agent」。适配器保存在 `revar_forge-data/magpie-plugins/`，更新程序时保留，修复后仍沿用原有启停设置。
 
 ### 可选的 forge.local.json
 

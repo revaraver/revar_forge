@@ -7,6 +7,7 @@ import { applyAuxiliaryEffort, checkLevel, gatewayDepths, managedDepths, nativeD
 import { childQueue } from './forge-child-queue.ts'
 import { registerChat, receiveContact, receiveContactReply } from './forge-chat.ts'
 import { registerMedia } from './forge-media.mjs'
+import { adaptResponses, relayInstructions } from './responses-compat.mjs'
 import { registerCompactionCapture } from './compaction-capture.mjs'
 import { generateTitle, titleSuggestionInput } from './forge-title.ts'
 
@@ -16,11 +17,15 @@ delete process.env.FORGE_JOB_PIPE
 
 export default function (pi) {
   let socket, timer, serial = 0, compacting
+  pi.on('before_provider_request',({payload},ctx)=>{
+    const adapted = adaptResponses(payload,ctx.model)
+    if (adapted !== payload) return adapted
+  })
   const effort = registerEffort(pi,(id,selection)=>{
     if (socket?.writable) socket.write(JSON.stringify({type:'childEffort',id,selection})+'\n')
   })
   if (!endpoint) return
-  registerMedia(pi)
+  registerMedia(pi,effort.discover)
   registerCompactionCapture(pi, () => socket)
   // Each Forge worker has its own FOMP registry. Only project the summary
   // target onto the active model. Never set the chat model or write models.yml.
@@ -51,15 +56,15 @@ export default function (pi) {
     const {model,level,ui} = operation.summary
     // The custom API dispatch already holds the configured provider slot.
     // Reacquiring the same slot would deadlock a single-request provider.
-    const request = {...options,maxInFlightRequests:{}}
+    const request = {...options,maxInFlightRequests:{},onPayload:payload=>adaptResponses(payload,model)}
     // Keep FOMP's disableReasoning on the 512-token display summary. Only the
     // full summary and split-turn prefix should use the chosen effort.
-    if (options.disableReasoning) return ai.streamSimple(model,context,request)
+    if (options.disableReasoning || !level) return ai.streamSimple(model,context,request)
     const off = level === 'off'
     const managed = model.provider === 'magpie' && managedDepths.includes(level)
     request.reasoning = off || managed || level === 'auto' ? undefined : level
     request.disableReasoning = request.forceReasoningOff = off
-    request.onPayload = payload=>applyAuxiliaryEffort(payload,model,level)
+    request.onPayload = payload=>applyAuxiliaryEffort(adaptResponses(payload,model),model,level)
     const stream = ai.streamSimple(model,context,request)
     const fail = () => {
       if (compacting === operation && !operation.signal.aborted) {
@@ -75,12 +80,12 @@ export default function (pi) {
     const registry = ctx.modelRegistry
     const target = route === 'parent' ? ctx.model : registry.getAvailable().find(m=>routeOf(m)===route)
     if (!target) throw Error(`压缩模型不可用：${route}，请在模型与上下文中重新选择`)
-    const level = route === 'parent' ? effort.selection(ctx) : fixedLevel
-    // The native summarizer already inherits the active session's native level.
-    // A managed Magpie level only exists in the Forge journal, however.
-    if (!level || route === 'parent' && !managedDepths.includes(level)) return
-    const model = target.provider === 'magpie' ? withDepths(target,(await effort.discover(ctx)).get(target.id)) : target
-    checkLevel(model,level)
+    const inherited = route === 'parent' && effort.selection(ctx)
+    // Keep the summarizer's native level when only its instructions need adapting.
+    const level = route === 'parent' ? (managedDepths.includes(inherited) ? inherited : undefined) : fixedLevel
+    if (!level && !relayInstructions(target)) return
+    const model = level && target.provider === 'magpie' ? withDepths(target,(await effort.discover(ctx)).get(target.id)) : target
+    if (level) checkLevel(model,level)
     if (level === 'off' && model.thinking?.requiresEffort && !model.thinking.suppressWhenOff) {
       throw Error(`压缩模型 ${routeOf(model)} 不支持关闭思考，请重新选择档位`)
     }

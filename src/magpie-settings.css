@@ -3,7 +3,10 @@
 .pf-magpie strong{font-weight:550}
 .pf-magpie header span{color:var(--muted);font-size:var(--compact-size);margin-right:auto}
 .pf-magpie article{margin:12px 0;padding:12px 15px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.pf-magpie article:first-child{margin:0 0 18px}
 .pf-magpie article header{margin-bottom:6px}
+.pf-magpie article h3{margin:10px 0 4px;color:var(--text)}
+.pf-magpie article p:last-child{margin-bottom:0}
 .pf-magpie button{display:inline-flex;align-items:center;gap:5px;padding:6px 10px;font-size:var(--compact-size)}
 .pf-magpie code{user-select:text;color:var(--text);font:var(--compact-size)/1.5 var(--mono)}
 .pf-magpie [data-status=current]{color:var(--good)}

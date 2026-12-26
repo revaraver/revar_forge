@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { adaptResponses } from './responses-compat.mjs'
 import { applyAuxiliaryEffort, checkLevel, managedDepths, withDepths } from './effort.mjs'
 
 // Use the same pinned OMP registry as the conversation. Only the user's typed
@@ -69,7 +70,7 @@ export async function generateTitle(ctx,{model:key,text,preview,thinkingLevel,cu
     maxTokens:disabled?256:Math.min(4096,model.maxTokens||4096),temperature:disabled?0:undefined,
     disableReasoning:disabled||undefined,forceReasoningOff:disabled||undefined,
     reasoning:explicit&&!disabled&&!managed?level:undefined,
-    onPayload:explicit?payload=>applyAuxiliaryEffort(payload,model,level):undefined}
+    onPayload:payload=>applyAuxiliaryEffort(adaptResponses(payload,model),model,level)}
   const response=await complete(model,{systemPrompt,messages:[{role:'user',content:input,timestamp:Date.now()}]},options)
   account(response)
   if(!valid())return ''
