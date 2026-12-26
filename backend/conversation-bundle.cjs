@@ -30,7 +30,11 @@ function capture(dir, id, blobDir) {
   return captureJournal(path.join(dir,main),id,blobDir)
 }
 const stamp = stat => JSON.stringify([stat.size,stat.mtimeMs,stat.ctimeMs])
-function captureJournal(file,id,blobDir,previous=new Map()) {
+function imageRefs(bytes) {
+  if(!bytes.includes('blob:sha256:'))return []
+  return Array.from(bytes.toString('utf8').matchAll(/"data"\s*:\s*"(?:data:[^;,]+;base64,)?blob:sha256:([0-9a-f]{64})"/g),m=>m[1])
+}
+function captureJournal(file,id,blobDir,previous=new Map(),fork) {
   const dir=path.dirname(file),main=path.basename(file),stem=main.slice(0,-6)
   const entries = [], refs = new Set(), seen = new Set()
   function remember(sid) {
@@ -59,21 +63,24 @@ function captureJournal(file,id,blobDir,previous=new Map()) {
     }
     const key='files/'+name
     if (reuse(key,stat)) return
-    const bytes = readClosed(full), images=[]
+    const bytes = fork && ledger ? fork.readLedger(full) : readClosed(full)
     if (previous.get(key)?.size===bytes.length && reuse(key,stat,hash(bytes))) return
     const journal = ledger ? inspectJournal(bytes) : null
     if (journal) {
       const advisor=/^__advisor(?:\..+)?\.jsonl$/.test(path.basename(name))
       if (entries.length && journal.kind!=='task' && !advisor) throw Error('非任务会话不能作为子代理归档')
       remember(journal.id)
-      if (bytes.includes('blob:sha256:')) {
-        for (const match of bytes.toString('utf8').matchAll(/"data"\s*:\s*"(?:data:[^;,]+;base64,)?blob:sha256:([0-9a-f]{64})"/g)) images.push(match[1])
-      }
-      for (const digest of images) refs.add(digest)
     }
+    const images=journal?imageRefs(bytes):[]
+    for (const digest of images) refs.add(digest)
     entries.push({name:key,bytes,journal,stamp:stamp(stat),refs:images})
   }
-  visit(main,true)
+  if(fork) {
+    remember(fork.journal.id)
+    const images=imageRefs(fork.bytes)
+    for(const digest of images)refs.add(digest)
+    entries.push({bytes:fork.bytes,journal:fork.journal,refs:images})
+  } else visit(main,true)
   if (uuid(entries[0]?.journal?.id??entries[0]?.prior?.sid)!==uuid(id)) throw Error('主日志 UUID 不符')
   // Only direct <agent>.jsonl siblings are task journals. Other subdirectories
   // contain ordinary attachments, possibly also named *.jsonl.
@@ -123,4 +130,4 @@ function materialize(entries, stage, overrideCwd) {
     fs.writeFileSync(file,main && overrideCwd ? rebaseHeader(bytes,overrideCwd) : bytes,{flag:'wx',flush:true,mode:0o600})
   }
 }
-module.exports = {capture,captureJournal,materialize,hash,uuid,stamp,safeName,readClosed}
+module.exports = {capture,captureJournal,materialize,hash,uuid,stamp,safeName,readClosed,imageRefs}

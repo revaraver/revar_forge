@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 export function titleInput(value) {
   if(typeof value!=='string')return ''
   const text=value.trim()
-  if(!text || text.startsWith('/') || /^(?:(?:你好呀?|您好|我来了|在吗|谢谢|好的?|嗯+|继续|收到|嗨|哈[喽啰]|测试(?:一下)?|test(?:ing)?|hi|hello|ok(?:ay)?|thanks?)[\s，。,.!?！？~～]*)+$/iu.test(text))return ''
+  if(!text || text.startsWith('/') || /^(?:(?:[你您]好[呀啊吗嘛]?|我来了|在吗|谢谢|好的?|嗯+|继续|收到|嗨|哈[喽啰]|测试(?:一下)?|test(?:ing)?|hi|hello|ok(?:ay)?|thanks?)[\s，。,.!?！？~～]*)+$/iu.test(text))return ''
   if(!/[\p{L}\p{N}]/u.test(text))return ''
   return text.slice(0,2400).toWellFormed()
 }
@@ -15,7 +15,10 @@ export function titleText(message,input) {
   const title=message.content.filter(b=>b.type==='text' && typeof b.text==='string' && !b.hidden && !b.redacted && b.display!==false)
     .map(b=>b.text).join('').trim().replace(/^<title>([^<>]*)<\/title>$/iu,'$1')
     .replace(/^(?:标题|title)\s*[:：]\s*/iu,'').replace(/^[“"「《`]+|[”"」》`。]+$/gu,'').trim()
-  if(!title || /[\x00-\x1f<>\u2028\u2029]|^(?:SKIP|NONE|null|无标题|新对话)$/iu.test(title) ||
+  // Only an explicit lack of topic defers naming. Invalid output must not
+  // cause another paid request on every subsequent message.
+  if(/^SKIP$/iu.test(title))return null
+  if(!title || /[\x00-\x1f<>\u2028\u2029]|^(?:NONE|null|无标题|新对话)$/iu.test(title) ||
       [...title].length>40 || (title.length>=16 && input.startsWith(title) && input.length>title.length))return ''
   return title
 }

@@ -11,6 +11,8 @@ const latest = `${releases}/latest/download/update.json`
 const nextVersion = version.replace(/\d+$/,patch=>String(Number(patch)+1))
 const download = `${releases}/download/v${nextVersion}`
 const fullURL = `${download}/update.json`, deltaURL = `${download}/delta-v${version}.json`
+const notesURL = `https://api.github.com/repos/revaraver/revar_forge/releases/tags/v${nextVersion}`
+const notesBody = '修复下载问题\n<img src=x onerror=alert(1)> [链接](https://example.com)'
 const prefix = 'forge-client-update-ui-'
 const builds = {
   standalone: {root:path.resolve(__dirname,'../.forge-runtime-standalone'), label:'开发版'},
@@ -51,7 +53,8 @@ function signedManifests(root,channel) {
     size:128.5*1024**2,sha256:'a'.repeat(64)}
   const delta = {version:nextVersion,from:version,file:deltaName(nextVersion,version),
     size:384*1024,sha256:'b'.repeat(64),fullSha256:full.sha256,tree:'c'.repeat(64)}
-  return new Map([[fullURL,signed(full)],[deltaURL,signed(delta)]])
+  return new Map([[fullURL,signed(full)],[deltaURL,signed(delta)],
+    [notesURL,Buffer.from(JSON.stringify({tag_name:`v${nextVersion}`,body:notesBody}))]])
 }
 
 function hiddenHost() {
@@ -84,11 +87,12 @@ function hiddenHost() {
     requests.push(`fetch ${url}`)
     assert.fail(`Unexpected net.fetch: ${url}`)
   }
-  net.request = Object.assign(({url,method='GET',redirect})=>{
+  net.request = Object.assign(({url,method='GET',redirect,credentials})=>{
     requests.push(url)
     assert(url===latest || manifests.has(url),`Unexpected net.request: ${url}`)
     assert.equal(method,'GET')
     assert.equal(redirect,'manual')
+    assert.equal(credentials,'omit')
     const request = new EventEmitter()
     request.end = ()=>queueMicrotask(()=>{
       if(url===latest){
@@ -162,6 +166,11 @@ async function check(channel) {
     await title.waitFor()
     assert.equal(await title.innerText(),`revar_forge v${version} · ${label}`)
     const current = row.getByRole('status').filter({hasText:'已是最新版本'})
+    const localNotes = panel.locator('details').filter({hasText:`本版更新说明 · v${version}`})
+    assert.equal(await localNotes.locator('div').isVisible(),false)
+    await localNotes.locator('summary').click()
+    assert.equal(await localNotes.locator('div').innerText(),fs.readFileSync(path.join(__dirname,'../src/release-notes.txt'),'utf8').trim().replace(/\r\n/g,'\n'))
+    await localNotes.locator('summary').click()
     const requests = ()=>app.evaluate(({net})=>net.request.requests)
     assert.equal(await current.isVisible(),false)
     assert.deepEqual(await requests(),[])
@@ -176,7 +185,11 @@ async function check(channel) {
         await action.waitFor()
         assert(await action.isEnabled(),`${name}按钮应可用`)
       }
-      assert.deepEqual(await requests(),[latest,latest,fullURL,deltaURL])
+      const onlineNotes = panel.locator('details').filter({hasText:`v${nextVersion} 更新说明 · GitHub`})
+      await onlineNotes.getByText('修复下载问题',{exact:false}).waitFor()
+      assert.equal(await onlineNotes.locator('div').innerText(),notesBody)
+      assert.equal(await onlineNotes.locator('a,img').count(),0)
+      assert.deepEqual(await requests(),[latest,latest,fullURL,deltaURL,notesURL])
     }
     assert.deepEqual(await page.evaluate(()=>window.forge.call('workers')),[])
     assert.deepEqual(errors,[])

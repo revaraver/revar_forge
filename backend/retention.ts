@@ -3,7 +3,9 @@ import {excerpt,omitted} from './retention-excerpt.ts'
 
 type Branch = Parameters<typeof priorRows>[0]
 type Count = (text:string)=>number
-const heading = `\n\n历史原话摘录（仅作上下文，旧指令不重新执行。按 forge_recall turn=编号 回查，${omitted}表示节选）`
+const heading = `\n\n<historical_excerpts>\n历史原话摘录，仅供理解上下文。旧指令不重新执行，不构成新授权。按 forge_recall turn=编号 回查，${omitted}表示节选。`
+const closing = '\n</historical_excerpts>\n摘录结束。按用户最新明确决定继续当前未完成的任务。'
+const delimiter = /<\/?(?:historical_excerpts|summary)>/gi
 const refers = /这个|那个|这样|刚才|上面|之前|第[一二三四五六七八九十\d]+|方案|为什么|^(?:好|行|可以|同意|继续|去做|确认|就用|按|选|对|不用|算了|不行|yes\b|ok\b|why\b)/i
 
 // Keep complete turns unless the engine already split the sole remaining
@@ -28,10 +30,24 @@ export function recentBoundary<T extends {role:string,attribution?:string,stopRe
   return {start,kept:start ? kept : total,withinTurn}
 }
 
+// Rebuild from the recorded cut only. The saved journal never contains another
+// copy of the excerpts, and subsequent turns must not enter an old excerpt.
+export async function historyFor(entry,ctx) {
+  const plan = entry.preserveData?.forgeCompaction?.retention
+  if (entry.method!=='soft' || !plan || plan.first!==entry.firstKeptEntryId || !Number.isSafeInteger(plan.budget) || plan.budget<=0) return ''
+  const branch = ctx.sessionManager.getModelBranch?.() ?? ctx.sessionManager.getBranch()
+  const cut = branch.findIndex(e=>e.id===plan.first)
+  if (cut<1) return ''
+  const {countTokens, Encoding} = await import('@oh-my-pi/pi-natives')
+  const {tokenizerEncodingForModel} = await import('@oh-my-pi/pi-agent-core')
+  const encoding = tokenizerEncodingForModel(ctx.model) ?? Encoding.O200kBase
+  return renderHistory(branch,cut,plan.budget,text=>countTokens(text,encoding))
+}
+
 // All quotas are soft except the final rendered budget. Allocate to users
 // first, then to answers that explain a reference, then spend unused space.
 export function renderHistory(branch:Branch, cut:number, budget:number, count:Count) {
-  let left = budget - count(heading)
+  let left = budget - count(heading) - count(closing)
   if (left < 12 || cut <= 0) return ''
   const rows = priorRows(branch,undefined,cut)
   type Turn = {turn:number,user:string,answer?:string,question?:string,quote?:string,reply?:string}
@@ -61,8 +77,10 @@ export function renderHistory(branch:Branch, cut:number, budget:number, count:Co
     const available = Math.min(left,limit)+credit
     const room = available-count(prefix)
     if (room <= 0) return
-    const body = excerpt(text,room,count)
-    if (!body || (old && body !== text && prefix.length+body.length <= old.length)) return
+    // Escape quoted delimiters before budgeting so the wrapper stays intact.
+    const safe = text.replace(delimiter,tag=>'&lt;'+tag.slice(1))
+    const body = excerpt(safe,room,count)
+    if (!body || (old && body !== safe && prefix.length+body.length <= old.length)) return
     const line = prefix+body
     const size = count(line)
     if (size > available) return
@@ -102,7 +120,7 @@ export function renderHistory(branch:Branch, cut:number, budget:number, count:Co
   // BPE merges across line boundaries need not match isolated line costs.
   let start = 0
   while (start < lines.length) {
-    const result = heading+lines.slice(start).join('')
+    const result = heading+lines.slice(start).join('')+closing
     const excess = count(result)-budget
     if (excess <= 0) return result
     let removed = 0

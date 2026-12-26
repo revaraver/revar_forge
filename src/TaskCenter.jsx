@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, ArrowUpRight, Bot, CheckCircle2, ChevronDown, CircleAlert, CircleDot, Clock3, Inbox, ListChecks, LoaderCircle, MessageCircle, RefreshCw, Search, Server, Square, SquareTerminal, Terminal, X } from 'lucide-react'
 import { running, useAgents, useJobs } from './ProgressShelf.jsx'
 import { useResource } from './PanelTools.jsx'
-import { acknowledged, inboxState, inboxRecord, emptyActivity, recovered, taskResult, visibleActivity, workerUpdate } from './activityState.js'
+import { acknowledged, inboxState, inboxRecord, emptyActivity, recovered, taskResult, visibleActivity, workerFailureKind, workerUpdate } from './activityState.js'
 import { createReplyTracker } from '../backend/reply-completion.mjs'
 import './task-center.css'
 
@@ -120,8 +120,9 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
       if (e.type === 'worker') {
         if (e.closed) {
           dialogs.delete(id)
+          const failureKind = e.error && workerFailureKind(data.current[id], e)
           patch(id, { waiting: false, busy: false, request: '', action: '' })
-          if (e.error) fail(id, e.error, true, e.failureKind || 'execution')
+          if (failureKind) fail(id, e.error, true, failureKind)
         } else {
           if (e.pending) dialogs.set(id, new Set(e.pending))
           syncWorker(e)
@@ -205,9 +206,9 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
   }, [patch, syncWorker, replies])
   useEffect(() => {
     if (!active || visit?.id !== active || loaded?.id !== active) return
-    const update = acknowledged(data.current[active],true)
+    const update = acknowledged(data.current[active],true,loaded.lastReplyAt)
     if (update) patch(active,update)
-  }, [active, visit, loaded?.id, patch])
+  }, [active, visit, loaded?.id, loaded?.lastReplyAt, patch])
   useEffect(() => {
     replies.snapshot(workers)
     for (const worker of workers) syncWorker(worker)

@@ -101,7 +101,7 @@ export function project(store, cards, live, overrides) {
       turns.push(turn)
     }
     if (boundaries.has(i)) {
-      if (i < before) turn.priorCard = boundaries.get(i).at(-1)
+      if (i < before && (store.history.gaps?.some(gap => gap.from <= i && i < gap.to) ?? true)) turn.priorCard = boundaries.get(i).at(-1)
       else turn.parts.push(...boundaries.get(i))
     }
     if (turn.failure) {

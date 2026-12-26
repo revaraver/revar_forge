@@ -93,6 +93,15 @@
 .forge-nav .on-open:has(.os-unread):not(:has(.os-busy,.os-failed,.os-waiting)) time { color: var(--accent); }
 .forge-nav .os-busy { animation: os-pulse 1.7s ease-in-out infinite; }
 @keyframes os-pulse { 50% { opacity: .45; } }
+/* On software surfaces one dirty rectangle spans the sidebar and chat.
+   Quantize only the 7px dot's eased opacity, keeping both endpoints and
+   timing. Repeated levels skip repainting the entire space between them. */
+@property --os-pulse-step { syntax: '<integer>'; inherits: false; initial-value: 0; }
+:root[data-software-rendering] .forge-nav .os-busy {
+  animation-name: os-software-pulse;
+  opacity: calc(1 - var(--os-pulse-step) * .55 / 25);
+}
+@keyframes os-software-pulse { 50% { --os-pulse-step: 25; } }
 @container (max-width: 510px) {
   .os-field { flex-direction: column; align-items: stretch; gap: 6px; }
   .os-control { flex-basis: auto; }

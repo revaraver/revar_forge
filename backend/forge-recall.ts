@@ -21,6 +21,26 @@ type Message = Visibility & {role: string, attribution?: string, content?: strin
 type Entry = Visibility & {type: string, message?: Message, timestamp?: string}
 const visible = (v: Visibility) => !v.hidden && !v.redacted && !v.synthetic && v.display !== false
 
+function visibleText(m:Message) {
+  return typeof m.content === 'string' ? m.content : Array.isArray(m.content)
+    ? m.content.filter(b=>b?.type==='text' && visible(b) && typeof b.text === 'string').map(b=>b.text).join('\n') : ''
+}
+
+// An image-only turn advances the recall index. Runtime notices never do.
+export function userTurn(entry:Entry):string | undefined {
+  const m = entry.message
+  if (entry.type!=='message' || m?.role!=='user' || m.attribution==='agent' || !visible(entry) || !visible(m)) return
+  const clean = visibleText(m).replace(/<(system-reminder|system-notice)\b[^>]*>[\s\S]*?<\/\1>/g,'').trim()
+  if (clean || (Array.isArray(m.content) && m.content.some(b=>b?.type==='image' && visible(b)))) return clean
+}
+
+export function finalAnswer(entry:Entry) {
+  const m = entry.message
+  if (entry.type!=='message' || m?.role!=='assistant' || !visible(entry) || !visible(m) || m.phase==='commentary' ||
+    (m.stopReason && m.stopReason!=='stop') || (Array.isArray(m.content) && m.content.some(b=>b?.type==='toolCall'))) return ''
+  return visibleText(m)
+}
+
 // A retention cut is exclusive and can fall inside a turn. Keep the same
 // numbering as recall even across resets, but never replay pre-reset text.
 export function priorRows(branch: Entry[], signal?: AbortSignal, cut?: number): Row[] {
@@ -33,18 +53,9 @@ export function priorRows(branch: Entry[], signal?: AbortSignal, cut?: number): 
     if (entry.type !== 'message' || !visible(entry)) continue
     const m = entry.message
     if (!m || !visible(m) || (m.role !== 'user' && m.role !== 'assistant')) continue
-    if (m.role === 'user' && m.attribution === 'agent') continue
-    if (cut !== undefined && m.role === 'assistant' && (m.phase === 'commentary' ||
-      (m.stopReason && m.stopReason !== 'stop') ||
-      (Array.isArray(m.content) && m.content.some(b=>b?.type === 'toolCall')))) continue
-    let text = typeof m.content === 'string' ? m.content : Array.isArray(m.content)
-      ? m.content.filter(b=>b?.type === 'text' && visible(b) && typeof b.text === 'string').map(b=>b.text).join('\n') : ''
+    const text = m.role==='user' ? userTurn(entry) : cut!==undefined ? finalAnswer(entry) : visibleText(m)
+    if (text===undefined) continue
     if (m.role === 'user') {
-      // Runtime reminders are not user statements. An image-only user turn
-      // still advances the turn number, without exposing the image payload.
-      const clean = text.replace(/<(system-reminder|system-notice)\b[^>]*>[\s\S]*?<\/\1>/g,'').trim()
-      if (!clean && !(Array.isArray(m.content) && m.content.some(b=>b?.type==='image' && visible(b)))) continue
-      text = clean
       currentStart = rows.length
       turn++
     }

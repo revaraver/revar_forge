@@ -1,6 +1,6 @@
 {
   "name": "local-comfyui",
   "displayName": "Local ComfyUI",
-  "version": "3.0.0",
-  "description": "ComfyUI Monitor 显示显卡、任务、日志、历史和媒体画廊。内置图像、视频、音频模板，提供依赖校验、显存协调状态和会话产物收取。"
+  "version": "3.1.0",
+  "description": "ComfyUI 工作流与监控，支持 Tela MiniMax H3、SD.cpp LTX/Wan、Anime4K CUDA、独立 Qwen3 音色设计、原生缓存管理和会话产物收取。"
 }

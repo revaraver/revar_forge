@@ -104,7 +104,11 @@ module.exports = function changeStore(dataDir) {
     if (after.hash && tool !== '恢复') artifact(context, file, after.size, tool)
     return true
   }
-  return { policy, setPolicy, usage, prune, transaction, record, latest, ...reader(db), artifact, trimArtifacts, artifacts,
+  function forkPolicy(project,sid,next) {
+    const result=sql('INSERT INTO scopes SELECT project,?,value FROM scopes WHERE project=? AND sid=?').run(next,project,sid)
+    if(result.changes)return ()=>sql('DELETE FROM scopes WHERE project=? AND sid=?').run(project,next)
+  }
+  return { policy, setPolicy, forkPolicy, usage, prune, transaction, record, latest, ...reader(db), artifact, trimArtifacts, artifacts,
     item: id => sql('SELECT * FROM artifacts WHERE id=?').get(id),
     expire() { for (const { project } of sql('SELECT DISTINCT project FROM revisions').all()) transaction(() => prune(project)) },
     close() { db.close() } }

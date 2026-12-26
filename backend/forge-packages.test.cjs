@@ -405,14 +405,14 @@ test('Forge independent packages', async t => {
       assert.equal(flow.inherited, undefined)
     }
     const [chrome] = run('chrome-devtools', [init], { ...privateEnv, FORGE_CHROME_DEVTOOLS_ENTRY: probe })
-    assert.deepEqual(chrome.argv, [probe, '--isolated', '--no-usage-statistics', '--no-performance-crux'])
+    assert.deepEqual(chrome.argv, [probe, '--isolated', '--headless', '--no-usage-statistics', '--no-performance-crux'])
     const npm = join(root, 'npm'), bin = process.platform === 'win32' ? npm : join(npm, 'bin')
     const pkg = join(npm, process.platform === 'win32' ? '' : 'lib', 'node_modules', 'chrome-devtools-mcp')
     fs.mkdirSync(pkg, { recursive: true })
     fs.writeFileSync(join(pkg, 'package.json'), JSON.stringify({ bin: { 'chrome-devtools-mcp': './cli.mjs' } }))
     fs.copyFileSync(probe, join(pkg, 'cli.mjs'))
     const [auto] = run('chrome-devtools', [init], { PATH: bin })
-    assert.equal(auto.argv[0], join(pkg, 'cli.mjs'))
+    assert.deepEqual(auto.argv, [join(pkg, 'cli.mjs'), ...chrome.argv.slice(1)])
   })
 
   await t.test('WT Bridge runs only an explicit Python entry and preserves its imports', t => {

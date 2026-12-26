@@ -325,8 +325,10 @@ test('用户图片渲染在文本气泡上方，且流式渐隐仅作用于实�
   const assistantMsg = { role: 'assistant', content: [{ type: 'text', text: '你好世界 hello world' }] }
   const staticHtml = renderToStaticMarkup(createElement(ChatMessage, { message: assistantMsg, animate: false }))
   assert.doesNotMatch(staticHtml, /oc-fade-in/)
+  assert.match(staticHtml, /<p>你好世界 hello world<\/p>/)
   const liveHtml = renderToStaticMarkup(createElement(ChatMessage, { message: assistantMsg, animate: true }))
-  assert.match(liveHtml, /oc-fade-in 0\.2s ease-out \d+ms both/)
+  assert.match(liveHtml, /<span [^>]*oc-fade-in[^>]*>hello <\/span><span [^>]*oc-fade-in[^>]*>world<\/span>/)
+  assert.doesNotMatch(liveHtml, /oc-fade-in[^"]*\b(?:both|forwards)\b/)
 })
 
 test('read 路径中的行号后缀拆分、工具 intent 标题优先及总耗时格式化', () => {

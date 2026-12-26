@@ -58,7 +58,9 @@ function release(){
     'v8_context_snapshot.bin':'v8','locales/en-US.pak':'locale','node_modules/diff/libcjs/index.js':'diff',
     'node_modules/diff/package.json':'{}','node_modules/node-pty/package.json':'{}',
     'node_modules/node-pty/lib/index.js':'pty','node_modules/node-pty/prebuilds/win32-x64/conpty.node':'conpty',
-    'plugins/local-comfyui/templates/voices.json':'[]'
+    'plugins/local-comfyui/templates/voices.json':'[]',
+    'plugins/desktop-context/sidecars/context/sidecar.json':'{"has_web_ui":true}',
+    'plugins/project-archive/sidecars/projects/index.html':'<main>Projects</main>'
   }
   const engine=(name,value)=>{
     files['runtime/'+name]=value
@@ -106,7 +108,9 @@ test('在写入首个文件前拒绝危险条目与用户数据',windows,async t
     ['独立数据',['revar_forge/revar_forge-data/data/a']],
     ['内嵌会话',['revar_forge/runtime/sessions/a']],['用户配置',['revar_forge/plugins/tool/.env']],
     ['插件本地配置',['revar_forge/plugins/tool/local.json']],['引擎本地配置',['revar_forge/runtime/node/config.json']],
-    ['数据库日志',['revar_forge/plugins/tool/agent.db-wal']]
+    ['数据库日志',['revar_forge/plugins/tool/agent.db-wal']],
+    ['面板目录丢失插件前缀',['revar_forge/sidecars/context/sidecar.json']],
+    ['面板内的私有会话',['revar_forge/plugins/tool/sidecars/p1/data/sessions/item']]
   ]
   await Promise.all(cases.map(([label,...extra])=>t.test(label,async sub=>{
     const args=fixture(sub,release(),extra)

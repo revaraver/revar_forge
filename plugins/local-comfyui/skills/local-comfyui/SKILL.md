@@ -18,6 +18,14 @@ description: 使用 Forge 本地 ComfyUI 画图、重绘、编辑、抠图、生
 
 首次使用或切换模型时，给对应高级工具传 `dry_run=true`。例如 `comfy_txt2img` 参数 `{"engine":"moss","prompt":"雨中的神社","dry_run":true}`。核对 `valid`、`issues`、`weights`、尺寸、种子和批量。缺少依赖时报告具体文件或节点，不能擅自改用其他引擎、下载权重或切换远程服务。用户指定固定种子时保持不变。确认后以相同参数和种子移除 `dry_run` 提交。仅用户确需自定义工作流时，用 `comfy_validate` 预检已审核的 API JSON，然后用 `comfy_run_raw_workflow`。预检不能代替节点执行。
 
+## 本机原生引擎
+
+仅在工具列表包含 `comfy_native_cache` 且 `guard.route=guard`、守卫在线时使用。默认工作流仍交给 ComfyUI。明确选择原生后端时，`online=false` 仅表示 ComfyUI 服务未连接，先核对原生工具的 `dry_run` 和 `comfy_native_cache` 的 `guard_online`。原生任务使用便携版 Python 和本机配置，输入可用授权工作或媒体目录下的绝对路径，也可用 ComfyUI input 中的相对文件名。
+
+- `comfy_minimax_image` 和 `comfy_minimax_video` 传 `backend=tela`。视频选 `i2v_turbo` 或 `fl2va`，24 fps，帧数向下对齐到 4n+1，最少 5 帧。检查预检返回的 `frames`。默认启用 RAM 缓存，`cache=false` 单次运行。锁音轨时自动走 Tela 命令行。
+- `comfy_sdcpp_video` 的 `mode` 选 `ltx25_i2v`（8n+1 帧，默认缓存）或 `wan22_i2v`（4n+1 帧，上限 97，单次运行）。宽高均为 32 的倍数。
+- `comfy_anime4k` 接受图片或视频 `input`。`comfy_voice_design` 传 `backend=qwen3` 使用 Forge 随附的独立声音设计脚本。
+- 原生任务按 `prompt_id` 用 `comfy_wait` 或 `comfy_collect` 收取，文件已由工作进程写入。查询 RAM 缓存用 `comfy_native_cache`。释放空闲缓存时传 `action=release` 和明确的 `slot`，可选 `minimax_image`、`minimax_video`、`ltx25_video`。只在需要释放全部空闲缓存时用 `all`。
 ## 运行和收取
 
 `FORGE_COMFY_PORT` 指定本机端口。监控面板通过 `FORGE_COMFY_ROOT` 指定 Windows 便携版安装目录的绝对路径。默认端口下可自动识别与 Forge 同级、含 `ComfyUI/main.py` 的 `ComfyUI_windows_portable`。没有本地安装目录时仍可连接已启动的服务。精简监控面板的「全部」视图没有已登记图库时，可用 `FORGE_COMFY_OUTPUT_DIR` 指定额外的本机图库目录。

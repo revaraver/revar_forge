@@ -1,153 +1,183 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
-import { blocks, messageText, thinkingText, toolText } from './ompMessage.js'
-import { displayed } from './timelineModel.js'
-import { toolArgumentText } from './toolSummary.js'
+import { historyLookup, hitAt, matchAt, nextRange, revealMatch, searchPattern, searchSince, selection, timelineScanner } from './timelineSearchModel.mjs'
 
-// A hit references the original block, not the mounted DOM. Keep offsets grouped
-// by field so stepping through a large log never needs to mount previous pages.
-function findFields(row, store, model, cards, pattern) {
-  const fields = []
-  function scan(text, block, selector, ordinal = 0, child) {
-    if (typeof text !== 'string' || !text) return
-    const offsets = []
-    for (const hit of text.matchAll(pattern)) offsets.push(hit.index)
-    if (offsets.length) fields.push({ text, block, selector, ordinal, child, offsets })
-  }
-  if (row.card != null) {
-    const card = cards[row.card]
-    scan(card.summary, 0)
-    scan(card.error, 0)
-  } else {
-    const m = displayed(store.messages[row.index], row.split)
-    if (m.role === 'toolResult') {
-      scan(m.toolName, 0, '.oc-tool-line b')
-      scan(messageText(m), 0, '.oc-tool-detail > div > pre')
-    } else {
-      let text = 0, tool = 0, thinking = 0
-      blocks(m).forEach((b, i) => {
-        if (b.type === 'text' && b.text) scan(b.text, i, '.oc-body > .oc-markdown, .oc-body > .oc-plain', text++)
-        const thought = thinkingText(m, b)
-        if (thought) scan(thought, i, '.oc-thinking > div', thinking++)
-        if (b.type !== 'toolCall') return
-        const execution = store.tools.get(b.id)
-        const result = model.results.get(b.id)
-        const args = toolArgumentText(b, execution, row.live)
-        scan(b.name || result?.toolName || execution?.toolName, i, '.oc-tool', tool, '.oc-tool-line b')
-        scan(args, i, '.oc-tool', tool, '.oc-tool-detail > pre')
-        scan(toolText(execution, result), i, '.oc-tool', tool, '.oc-tool-detail > div > pre')
-        tool++
-      })
-      scan(m.errorMessage, -1, '.oc-body > .oc-error')
-    }
-  }
-  return fields
+const settingsKey = 'forge.timelineSearch'
+const fields = { summary: '压缩摘要', tools: '工具名称、参数和结果', thinking: '公开思考与思考摘要' }
+const defaults = { all: false, summary: false, tools: false, thinking: false }
+function readOptions() {
+  let saved
+  try { saved = JSON.parse(localStorage.getItem(settingsKey)) } catch { return defaults }
+  return Object.fromEntries(Object.keys(defaults).map(key => [key, saved?.[key] === true]))
 }
 
-const none = { count: 0, rows: new Map(), query: '' }
+const none = { count: 0, rows: new Map(), matches: [], query: '' }
+
 export function useSearch({ model, store, compactions, version, show }) {
-  const [value, setValue] = useState('')
-  const [results, setResults] = useState(none)
-  const [position, setPosition] = useState(0)
   const input = useRef(null)
-  const query = value.trim()
-  const request = useRef(null)
-  const before = !!store.history?.before
-  const historyError = store.history?.error
-  const latest = useRef()
-  latest.current = { model, compactions }
+  const [options, setOptions] = useState(readOptions)
+  const [request, setRequest] = useState({ value: '' })
+  const [state, setState] = useState(null)
+  const setValue = useCallback(value => setRequest({ value }), [])
+  const openHit = useCallback(({ searchText, index }) => setRequest({ value: searchText, index, days: 0 }), [])
+  const days = request.days ?? (options.all ? 0 : 2)
+  const query = request.value.trim()
+  const history = store.history
+  const latest = useRef(null), controller = useRef(null)
+  latest.current = { model, store, compactions, show, structure: store.structure, before: history?.before }
   useEffect(() => {
-    setPosition(0)
-    setResults(none)
-    if (!query) return
-    // Never publish a partial hit count or a false negative for unloaded rows.
-    if (before) {
-      if (!historyError) {
-        const load = setTimeout(()=>store.history.ensure(0).catch(()=>{}),100)
-        return () => clearTimeout(load)
-      }
-      return
+    const sync = e => { if (!e.key || e.key === settingsKey) setOptions(readOptions()) }
+    window.addEventListener(settingsKey, sync)
+    window.addEventListener('storage', sync)
+    return () => { window.removeEventListener(settingsKey, sync); window.removeEventListener('storage', sync) }
+  }, [])
+  function change(key, value) {
+    localStorage.setItem(settingsKey, JSON.stringify({ ...options, [key]: value }))
+    window.dispatchEvent(new Event(settingsKey))
+    if (key === 'all') setValue(request.value)
+  }
+
+  // One job per input/range. Page arrivals while locating a match only mark
+  // the job dirty. They neither restart the IPC query nor scan partial pages.
+  const job = useMemo(() => ({ request, options, history, store }), [request, options, history, store])
+  useEffect(() => {
+    if (!query) { setState(null); return }
+    const lookup = historyLookup(store, query, options)
+    const scan = timelineScanner(query, options)
+    let timer, cancelled = false, running = false, dirty = false
+    let results = none, current = 0, error = '', deferred = []
+    function publish() {
+      const pending = matchAt(results, current)?.pending
+      setState({ job, results, current, error, loading: !!pending && !error })
+      if (pending && !error) schedule(0)
     }
-    const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
-    const index = new WeakMap()
-    let timer, dirty = false, scheduled = true
-    function search() {
+    function schedule(delay = 150) {
+      if (running) { dirty = true; return }
+      if (timer != null && delay) return
+      clearTimeout(timer)
+      timer = setTimeout(run, delay)
+    }
+    async function run() {
+      timer = undefined
+      running = true
       dirty = false
-      const { model: scannedModel, compactions: scannedCards } = latest.current
-      const rows = new Map()
-      let count = 0, cursor = 0
-      function chunk() {
-        const until = performance.now() + 7
-        while (cursor < scannedModel.rows.length) {
-          const row = scannedModel.rows[cursor++]
-          if (row.header) continue
-          const message = store.messages[row.index]
-          const source = row.card != null || row.split ? row : message
-          let entry = index.get(source)
-          const changed = row.calls?.some((id, i) => entry?.tools[i] !== store.tools.get(id) || entry?.results[i] !== scannedModel.results.get(id))
-          if (!entry || entry.message !== message || changed || row.card != null) {
-            const fields = findFields(row, store, scannedModel, scannedCards, pattern)
-            entry = { message, fields, tools: row.calls?.map(id => store.tools.get(id)), results: row.calls?.map(id => scannedModel.results.get(id)) }
-            index.set(source, entry)
-          }
-          if (entry.fields.length) {
-            const first = count
-            for (const field of entry.fields) count += field.offsets.length
-            rows.set(row.key, { fields: entry.fields, first, end: count })
-          }
-          if ((cursor & 15) === 0 && performance.now() >= until) {
-            timer = setTimeout(chunk, 0)
-            return
-          }
+      const selected = matchAt(results, current)
+      if (selected?.pending && !error && (selected.card ? selected.index < history.before : store.messages[selected.index]?.deferred)) {
+        try {
+          await revealMatch(history, selected)
+          if (store.messages[selected.index]?.deferred && !selected.card) throw Error('未能读取目标消息，请重试')
+        } catch (e) {
+          if (cancelled) return
+          error = e.message || '读取历史失败'
+          running = false
+          publish()
+          return
         }
-        setResults({ rows, count, query })
-        scheduled = false
-        if (dirty) request.current()
+        if (cancelled) return
+      }
+      const since = searchSince(store.messages, days)
+      if (!error) try {
+        deferred = await lookup(since)
+      } catch (e) {
+        error = e.message || '读取历史失败'
+      }
+      if (cancelled) return
+      const snapshot = latest.current
+      dirty = false
+      // Page data may already have replaced the placeholders before React has
+      // committed the corresponding rows. Wait for that projection, or the
+      // selected message could disappear from both halves of the result.
+      const iterator = scan(snapshot, since, deferred)
+      function chunk() {
+        if (snapshot.structure !== store.structure || snapshot.before !== history?.before) {
+          running = false
+          if (snapshot.model !== latest.current.model) schedule(0)
+          return
+        }
+        const until = performance.now() + 6
+        do {
+          const step = iterator.next()
+          if (!step.done) continue
+          const previous = { results, current }
+          results = step.value
+          current = selection(results, snapshot.model, request.index, previous)
+          running = false
+          publish()
+          if (dirty) schedule()
+          return
+        } while (performance.now() < until)
+        timer = setTimeout(chunk, 0)
       }
       chunk()
     }
-    request.current = () => {
-      dirty = true
-      if (scheduled) return
-      scheduled = true
-      timer = setTimeout(search, 200)
-    }
-    timer = setTimeout(search, 100)
-    return () => { clearTimeout(timer); request.current = null }
-  }, [query, store, before, historyError])
-  const cards = query && compactions.map(c => `${c.id}/${c.status}/${c.summary?.length}/${c.error}`).join('|')
-  useEffect(() => { request.current?.() }, [model, version, cards])
-  const current = Math.min(position, Math.max(0, results.count - 1))
-  const hit = useMemo(() => {
-    for (const [key, row] of results.rows) {
-      if (current >= row.end) continue
-      let offset = current - row.first
-      for (const field of row.fields) {
-        if (offset < field.offsets.length) return { key, field, offset, query: results.query }
-        offset -= field.offsets.length
+    controller.current = {
+      schedule,
+      step(delta) {
+        if (!results.count) return
+        if (results.count === 1 && !results.matches[0].pending) return latest.current.show({ key: results.matches[0].key, search: true })
+        current = (current + delta + results.count) % results.count
+        publish()
+      },
+      retry() {
+        error = ''
+        setState({ job, results, current, error, loading: true })
+        schedule(0)
       }
     }
-  }, [results, current])
-  const hitId = hit && query === results.query && `${hit.key}/${hit.field.block}/${hit.field.selector}/${hit.field.child}/${hit.field.offsets[hit.offset]}/${current}/${query}`
-  useLayoutEffect(() => { if (hitId) show({ key: hit.key, search: true }) }, [hitId, show])
-  const step = delta => {
-    if (results.count === 1) show({ key: hit.key, search: true })
-    else if (results.count) setPosition((current + delta + results.count) % results.count)
-  }
-  return { input, value, setValue, results, current, hit, step, loading: query !== results.query,
-    incomplete: !!(query && before && historyError), retry: () => store.history.ensure(0).catch(()=>{}) }
+    schedule(request.index == null ? 90 : 0)
+    return () => { cancelled = true; clearTimeout(timer); controller.current = null }
+  }, [job])
+  const cards = query && options.summary && compactions.map(c => `${c.id}/${c.status}/${c.summary?.length}/${c.error}`).join('|')
+  useEffect(() => { controller.current?.schedule() }, [model, version, cards, history?.before])
+  const active = state?.job === job ? state : null
+  const results = active?.results ?? none, current = active?.current ?? 0
+  const hit = useMemo(() => hitAt(results, current), [results, current])
+  const hitId = hit && `${hit.key}/${hit.field.block}/${hit.field.selector}/${hit.field.ordinal}/${hit.field.child}/${hit.field.offsets[hit.offset]}/${query}`
+  useLayoutEffect(() => { if (hitId) latest.current.show({ key: hit.key, search: true }) }, [hitId])
+  return { input, value: request.value, setValue, openHit, results, current, hit, options, change, days,
+    more: () => setRequest({ value: request.value, days: nextRange[days] }),
+    step: delta => controller.current?.step(delta), loading: !!query && (!active || active.loading),
+    error: active?.error, retry: () => controller.current?.retry() }
 }
 
+const rangeLabel = days => days ? `近 ${days} 天` : '全部'
 export function FindBar({ search, close }) {
-  const { input, value, setValue, results, current, step, loading } = search
-  return <div className="ot-find" role="search">
-    <Search/><input aria-label="查找当前对话" placeholder="查找当前对话" ref={input} value={value} onChange={e => setValue(e.target.value)}
+  const { input, value, setValue, results, current, step, loading, days, options, change } = search
+  const [menu, setMenu] = useState(false)
+  const panel = useRef(null)
+  const group = useId()
+  useEffect(() => {
+    if (!menu) return
+    const dismiss = e => { if (!panel.current?.contains(e.target)) setMenu(false) }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('focusin', dismiss) }
+  }, [menu])
+  return <div className="ot-find" role="search" onKeyDown={e => {
+    if (menu && e.key === 'Escape') { e.stopPropagation(); setMenu(false); input.current?.focus() }
+  }}>
+    <div ref={panel}>
+      <button className="icon ot-find-options" aria-label="查找选项" title="查找选项" aria-expanded={menu} onClick={() => setMenu(!menu)}><Search/></button>
+      {menu && <div className="ot-find-menu" role="group" aria-label="查找选项">
+        <strong>默认查找范围</strong>
+        <label><input type="radio" name={group} value="progressive" checked={!options.all} onChange={() => change('all', false)}/>渐进查找（近 2 天起）</label>
+        <label><input type="radio" name={group} value="all" checked={options.all} onChange={() => change('all', true)}/>默认查找全部</label>
+        <strong>除用户和助手正文外，还查找</strong>
+        {Object.entries(fields).map(([key, title]) => <label key={key}><input type="checkbox" name={key} checked={options[key]} onChange={e => change(key, e.target.checked)}/>{title}</label>)}
+      </div>}
+    </div>
+    <input aria-label="查找当前对话" placeholder="查找当前对话" ref={input} value={value} onChange={e => setValue(e.target.value)}
       onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); step(e.shiftKey ? -1 : 1) } }}/>
-    {search.incomplete ? <button onClick={search.retry}>历史未读全，重试</button> :
-      <span aria-live="polite">{loading ? '查找中' : results.count ? `${current + 1} / ${results.count}` : value.trim() ? '无匹配' : ''}</span>}
+    <span aria-live="polite">{results.count ? `${current + 1} / ${results.count}` : loading ? '查找中' : search.error ? '未查完' : value.trim() ? '无匹配' : ''}</span>
     <button className="icon" title="上一处 · Shift + Enter" disabled={!results.count} onClick={() => step(-1)}><ChevronUp/></button>
     <button className="icon" title="下一处 · Enter" disabled={!results.count} onClick={() => step(1)}><ChevronDown/></button>
     <button className="icon" title="关闭查找 · Esc" onClick={close}><X/></button>
+    <div className="ot-find-scope">
+      <span className="ot-find-range" title="按对话最后一条有效消息的时间计算">{rangeLabel(days)}</span>
+      {days > 0 && <button className="ot-find-more" disabled={!value.trim()} onClick={search.more}>搜索更多 · {rangeLabel(nextRange[days])}</button>}
+      {search.error ? <button className="ot-find-retry" title={search.error} onClick={search.retry}>历史未读全，重试</button> :
+        loading && !!results.count && <span>正在定位…</span>}
+    </div>
   </div>
 }
 
@@ -169,7 +199,7 @@ function rangesIn(root, field, query) {
     while (part + 1 < pieces.length && pieces[part + 1].offset <= offset) part++
     return [pieces[part].node, offset - pieces[part].offset]
   }
-  for (const hit of text.matchAll(new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu'))) {
+  for (const hit of text.matchAll(searchPattern(query))) {
     const range = new Range()
     range.setStart(...locate(hit.index))
     const [last, offset] = locate(hit.index + hit[0].length - 1)
@@ -212,7 +242,7 @@ export function MarkedContent({ matches, query, hit, children }) {
     const observer = new MutationObserver(paint)
     observer.observe(node, { subtree: true, characterData: true, childList: true })
     return () => { observer.disconnect(); clear() }
-  }, [matches, hit, query])
+  }, [matches?.fields, hit, query])
   const at = hit?.field.offsets[hit.offset], text = hit?.field.text
   return <>
     <div className="ot-content" ref={root}>{children}</div>

@@ -80,3 +80,28 @@ test('历史打开失败与执行失败分别保存，只有显式打开成功�
   }
   assert.equal(acknowledged(legacy,true).error,'')
 })
+
+test('系统终止空闲进程不覆盖已完成回复，执行或等待中断不能靠重开历史清除',()=>{
+  const {acknowledged,inboxRecord,inboxState,workerFailureKind}=require('../src/activityState.js')
+  const event={error:'OMP 进程已退出 (1073807364)',failureKind:'execution'}
+  assert.equal(workerFailureKind({...emptyActivity,completed:true},event),undefined)
+  for(const state of [{busy:true},{waiting:true},undefined]){
+    const failureKind=workerFailureKind(state,event)
+    const [,restored]=inboxState(inboxRecord(['a',{...emptyActivity,updated:200,error:event.error,failureKind}]))
+    assert.equal(restored.failureKind,'interrupted')
+    assert.equal(acknowledged(restored,true,100),undefined)
+  }
+  assert.equal(workerFailureKind({completed:true},{...event,error:'OMP 进程已退出 (1)'}),'execution')
+  assert.equal(workerFailureKind({completed:true},{...event,failureKind:'interrupted'}),'interrupted')
+})
+
+test('旧版系统退出误报仅在显式打开且当前分支已正常回复后清除',()=>{
+  const {acknowledged,inboxState}=require('../src/activityState.js')
+  const [,saved]=inboxState(['a',200,false,true,false,'OMP 进程已退出 (1073807364)','execution'])
+  assert.equal(acknowledged(saved,false,100),undefined)
+  assert.equal(acknowledged(saved,true),undefined)
+  assert.equal(acknowledged(saved,true,300),undefined)
+  assert.equal(acknowledged({...saved,busy:true},true,100),undefined)
+  assert.equal(acknowledged({...saved,error:'OMP 进程已退出 (1)'},true,100),undefined)
+  assert.deepEqual(acknowledged(saved,true,100),{error:'',failureKind:'',unread:false})
+})

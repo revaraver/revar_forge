@@ -30,7 +30,7 @@ async function launch() {
     const [code,signal] = await once(child,'exit')
     assert.equal(code,0,`Offscreen renderer exited with ${code ?? signal}`)
     assert(fs.existsSync(path.join(base,'passed')),'Renderer exited before completing the checks')
-    console.log('Rewind UI passed. Interrupted twice, cancelled, rejected, retried once, restored one text/image draft and kept the earlier turns.')
+    console.log('Rewind UI passed. Forked a busy turn into an offline text/image draft, interrupted twice, cancelled, rejected and retried. History stayed visible through retry and edit.')
   } finally {
     process.chdir(original)
     await fs.promises.rm(base,{recursive:true,force:true,maxRetries:8,retryDelay:180})
@@ -46,7 +46,7 @@ function fixture(wc,base,fail) {
   const image = {type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}
   const lines = ['相同的提问','保留第二行和图片'], text = lines.join('\n')
   const rows = [], start = Date.now()-3000000, payload = 'x'.repeat(65*1024)
-  const add = (role,content) => rows.push({role,content,timestamp:start+rows.length*1000})
+  const add = (role,content) => rows.push({role,content,timestamp:start+rows.length*1000,...(role==='assistant' && {stopReason:'stop'})})
   for(let turn=0;turn<1100;turn++) {
     add('user',`历史提问 ${turn}`)
     add('assistant',turn<1024 ? [{type:'text',text:`历史回答 ${turn}`},{type:'thinking',hidden:true,thinking:payload}] : `历史回答 ${turn}`)
@@ -56,7 +56,18 @@ function fixture(wc,base,fail) {
   add('assistant','应保留的上一条回答')
   const index = rows.length
   const partial = ['第一次尚未完成','重试尚未完成']
-  let busy = false, token, generation = 0
+  let busy = false, branch, generation = 0
+  const pages = new Map()
+  function snapshot(sid,state,busy,end) {
+    const token = randomUUID(), before = end-96
+    pages.set(token,before)
+    const messages = Array.from({length:end},(_,i)=>{
+      const m = rows[i]
+      return i>=before ? m : {role:m.role,timestamp:m.timestamp,hidden:true,deferred:true,
+        turn:m.role==='user',content:typeof m.content==='string'?m.content:m.content[0].text}
+    })
+    return {sid,busy,state,messages,historyPage:{token,before}}
+  }
   function begin() {
     const timestamp = start+(index+generation*2)*1000
     rows.push({role:'user',timestamp,content:[{type:'text',text:lines[0]},image,{type:'text',text:lines[1]}]},
@@ -65,7 +76,14 @@ function fixture(wc,base,fail) {
   }
   begin()
   const state = () => ({sessionId:sid,sessionName:session.title,isStreaming:busy,isSettled:!busy})
-  const expected = ['connect','abort','cancel','reject','retry','prompt','reload','connect','abort','edit','reload','connect','file-confirm']
+  const expected = ['connect','fork','offline','abort','cancel','reject','retry','prompt','reload','connect',
+    'abort','edit','reload','connect','recover','reconnect','file-confirm']
+  // Keep each IPC outstanding across paints, including the gap between the
+  // reload broadcast and the replacement snapshot. No wall-clock race.
+  async function during(stage,result) {
+    await wc.executeJavaScript(`(${checkPending})(${JSON.stringify(stage)},${index})`).catch(fail)
+    return result
+  }
   const step = name => assert.equal(name,expected.shift(),`Unexpected or duplicate ${name}`)
   const frame = value => wc.send('forge-event',{type:'rpc',id,frame:value})
   function rpc(p) {
@@ -98,20 +116,21 @@ function fixture(wc,base,fail) {
         if(action==='cancel') return {cancelled:true,sessionId:sid}
         if(action==='reject') return Promise.reject(Error('模拟定位失败'))
         rows.length = index
-        if (!retry) return {sessionId:sid}
+        if (!retry) return during('edit',{sessionId:sid})
         wc.send('forge-event',{type:'worker',id,sid,busy:true})
         step('prompt')
         generation++
         begin()
-        return {sessionId:sid,editorText:text,resubmitted:true}
+        return during('retry',{sessionId:sid,editorText:text,resubmitted:true})
       }
       default: throw Error(`Forbidden RPC ${cmd.type}. Rebuild the UI if it still requests get_entries.`)
     }
   }
   ipcMain.on('forge-broadcast',(event,value)=>{
     assert.equal(event.sender,wc)
-    assert.deepEqual(value,{type:'reload',id,rewind:true})
-    step('reload')
+    const recover = expected[0]==='recover'
+    assert.deepEqual(value,{type:'reload',id,...(!recover && {rewind:true})})
+    step(recover ? 'recover' : 'reload')
     wc.send('forge-event',value)
   })
   ipcMain.handle('forge-call',(event,method,p)=>{
@@ -127,28 +146,44 @@ function fixture(wc,base,fail) {
         case 'legacyList': case 'restoreCatalog': return []
         case 'modelCatalog': return {models:[]}
         case 'scopeGet': return {config:{},templates:[],global:{approvalMode:'yolo'}}
-        case 'history': return [session]
+        case 'history': return branch ? [branch,session] : [session]
+        case 'forkConversation': {
+          step('fork')
+          assert(busy)
+          assert.deepEqual(p.target,{role:'user',timestamp:rows[index].timestamp,text})
+          assert.equal(p.id,id)
+          assert.equal(p.sid,sid)
+          assert(p.title.trim())
+          const child = randomUUID()
+          branch = {id:child,sid:child,cwd,file:path.join(path.dirname(session.file),`${child}.jsonl`),
+            title:p.title,source:'omp',updated:Date.now(),parent:id}
+          return during('fork',branch)
+        }
+        case 'offlineHistory':
+          step('offline')
+          assert(busy)
+          assert.deepEqual(p,{sid:branch.sid,file:branch.file})
+          return snapshot(branch.sid,{sessionId:branch.sid,isSettled:true},false,index)
         case 'promptTimes': return {[sid]:rows.at(-2).timestamp}
         case 'workers': case 'nativeModes': case 'agyList': case 'plugins':
         case 'jobs': case 'sidecars': case 'fuseLinks': case 'probeReferences': return []
         case 'compactions': return {rows:[],native:[]}
         case 'fuseState': return {groups:[]}
         case 'connect': {
-          step('connect')
-          assert.deepEqual(p,{id,cwd,sid,pageHistory:true,...(!generation && {existingOnly:true})})
-          token = randomUUID()
-          const before = rows.length-96
-          const messages = rows.map((m,i)=>i>=before ? m : {role:m.role,timestamp:m.timestamp,
-            hidden:true,deferred:true,turn:m.role==='user',content:typeof m.content==='string'?m.content:m.content[0].text})
-          return {sid,busy,state:state(),messages,historyPage:{token,before}}
+          const reconnect = expected[0]==='reconnect'
+          step(reconnect ? 'reconnect' : 'connect')
+          assert.deepEqual(p,{id,cwd,sid,pageHistory:true,...(!reconnect && {existingOnly:true})})
+          // The edit has already committed. Fail only its first history read.
+          if (expected[0]==='recover') return during('refresh').then(()=>{throw Error('模拟历史同步失败')})
+          const current = snapshot(sid,state(),busy,rows.length)
+          return generation ? during('refresh',current) : current
         }
         case 'historyPage': {
-          assert.equal(p.token,token)
-          assert(Number.isInteger(p.before) && p.before>0 && p.before<=index)
+          assert(Number.isInteger(p.before) && p.before>0 && p.before<=pages.get(p.token))
           const from = Math.max(0,p.before-96)
           return {from,messages:rows.slice(from,p.before)}
         }
-        case 'releaseHistory': return
+        case 'releaseHistory': pages.delete(p.token); return
         case 'ui':
           step('file-confirm')
           assert.deepEqual(p,{id,response:{type:'extension_ui_response',id:'delete-probe',confirmed:true}})
@@ -158,13 +193,41 @@ function fixture(wc,base,fail) {
       }
     } catch(error) { fail(error) }
   })
-  return {args:{index,partial,text,src:`data:${image.mimeType};base64,${image.data}`},
+  return {args:{index,partial,text,title:session.title,src:`data:${image.mimeType};base64,${image.data}`},
     filePrompt(){frame({type:'extension_ui_request',id:'delete-probe',method:'confirm',title:'revar_forge 文件保护',message:'将删除或移动文件\nfixture.txt\n确认允许本次操作？'})},
     finish(){assert.deepEqual(expected,[]);assert.equal(rows.length,index)}}
 }
 
 // Run in the renderer. Drive only the visible chat's controls and inspect its DOM.
-async function exercise({index,partial,text,src}) {
+async function checkPending(stage,index) {
+  const frame = () => new Promise(resolve=>requestAnimationFrame(resolve))
+  const end = performance.now()+4000
+  let ready = false
+  while (performance.now()<end) {
+    await frame()
+    const pane = document.querySelector('.primary-view')
+    const kept = pane?.querySelector(`[data-unit="m:${index-1}"] .oc-body`)
+    if (!kept?.checkVisibility({visibilityProperty:true,opacityProperty:true}) || !kept.innerText.includes('应保留的上一条回答')) {
+      throw Error(`${stage} hid the previous answer`)
+    }
+    const user = pane.querySelector(`[data-unit="m:${index}"]`)
+    let pending
+    if (stage==='fork') {
+      if (!pane.querySelector('.oc-stop:enabled')) throw Error('Fork blocked the running task')
+      pending = user?.querySelector('button[title="从此处创建分支"]:disabled')
+    } else {
+      const locked = stage==='refresh' ? user?.closest('[inert]') : user?.querySelector('.ot-undo:disabled')
+      const status = [...pane.querySelectorAll('[role="status"], .oc-status')].some(el=>
+        el.checkVisibility({visibilityProperty:true,opacityProperty:true}) && /回退|生成|发送|更新|同步|加载|读取|刷新|连接/.test(el.innerText))
+      pending = locked && status
+    }
+    if (ready && pending) return
+    ready = !!pending
+  }
+  throw Error(`${stage} did not show an in-place pending action`)
+}
+
+async function exercise({index,partial,text,title,src}) {
   const find = selector => document.querySelector(selector)
   const chat = selector => find('.primary-view .oc-chat '+selector)
   const row = i => chat(`[data-unit="m:${i}"]`)
@@ -182,10 +245,23 @@ async function exercise({index,partial,text,src}) {
   const check = (value,label) => { if(!value) throw Error(label) }
   const noDraft = () => editor()?.value==='' && !chat('.oc-attachments')
   const stopped = () => row(index+1)?.textContent.includes('已停止') && row(index)?.querySelector('.ot-undo:enabled')
-  async function interrupt(n) {
+  async function streaming(n) {
     const stop = await wait('streaming snapshot',()=>row(index+1)?.textContent.includes(partial[n]) && noDraft() && chat('.oc-stop:enabled'))
+    const fork = 'button[title="从此处创建分支"]:enabled'
     check(row(index)?.querySelector('.ot-undo:disabled'),'Rewind enabled while busy')
     check(row(index)?.querySelector('.oc-user img')?.src===src,'Missing original image')
+    check(row(index)?.querySelector(fork) && row(index-1)?.querySelector(fork),'Cannot fork a saved turn while busy')
+    check(!row(index+1)?.querySelector(fork),'Fork enabled on a partial reply')
+    if (n) check(!row(index+1).textContent.includes(partial[0]) && !row(index+2),'Retry left the old reply in the conversation')
+    return stop
+  }
+  async function checkDraft() {
+    await wait('restored text and image',()=>editor()?.value===text && chat('.oc-send:enabled') && chat('.oc-attachments img')?.naturalWidth)
+    check(chat('.oc-attachments').children.length===1 && chat('.oc-attachments img').src===src,'Image changed or duplicated')
+    check(row(index-1)?.textContent.includes('应保留的上一条回答') && !row(index) && !row(index+1),'Wrong history above the draft')
+  }
+  async function interrupt(n) {
+    const stop = await streaming(n)
     stop.click()
     await wait('interrupted turn',stopped)
   }
@@ -213,6 +289,11 @@ async function exercise({index,partial,text,src}) {
   }
   const recent = await wait('recent session',()=>find('.welcome .rec'))
   recent.click()
+  await streaming(0)
+  row(index).querySelector('button[title="从此处创建分支"]').click()
+  await checkDraft()
+  const original = await wait('source session',()=>[...document.querySelectorAll('.on-session .on-open')].find(b=>b.title.split('\n')[0]===title && !b.hasAttribute('aria-current')))
+  original.click()
   await interrupt(0)
   const dialog = await open(index)
   dialog.querySelector('button[title="取消"]').click()
@@ -224,15 +305,20 @@ async function exercise({index,partial,text,src}) {
   await choose(true)
   await interrupt(1)
   await choose(false)
-  await wait('restored text and image',()=>editor()?.value===text && chat('.oc-send:enabled') && chat('.oc-attachments img')?.naturalWidth)
+  const reconnect = await wait('read failure with recovery',()=>{
+    const alert = find('.primary-view [role="alert"]')
+    return alert?.innerText.includes('模拟历史同步失败') && alert.querySelector('button:enabled')
+  })
+  check(row(index+1)?.innerText.includes(partial[1]) && row(index)?.closest('[inert]'),'Stale snapshot disappeared or became editable')
+  reconnect.click()
+  await checkDraft()
+  check(document.activeElement===editor(),'Recovered draft is not ready for typing')
   const history = await open(index-2)
   check(history.querySelector('select').options.length===index/2,'Earlier questions lost or duplicated')
   history.querySelector('button[title="取消"]').click()
   await wait('return to draft',()=>!history.open && editor())
   await frame()
-  check(editor().value===text,'Text changed or duplicated')
-  check(chat('.oc-attachments').children.length===1 && chat('.oc-attachments img').src===src,'Image changed or duplicated')
-  check(row(index-1)?.textContent.includes('应保留的上一条回答') && !row(index) && !row(index+1),'Wrong history after edit')
+  await checkDraft()
 }
 
 async function run() {

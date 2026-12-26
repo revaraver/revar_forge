@@ -37,6 +37,17 @@ function fixture(t, fuseParent) {
   return { api, ref, emit, request, dataDir }
 }
 
+test('独立分支保留只读与路径保护，失败回滚不影响源设置', t=>{
+  const {api,ref}=fixture(t)
+  const policy=api.saveChangeScope({...ref,scope:'session',value:{readOnly:true,protected:[ref.cwd],allowed:[]}})
+  const next={id:'fork',sid:'fork',cwd:ref.cwd}
+  const rollback=api.forkPolicy(ref.cwd,ref.sid,next.sid)
+  assert.deepEqual(api.changes(next).conversation,policy)
+  rollback()
+  assert.equal(api.changes(next).conversation.readOnly,false)
+  assert.deepEqual(api.changes(ref).conversation,policy)
+})
+
 test('Fuse 三级继承一级文件保护，同一文件并发写入互斥，取消后释放', async t => {
   const { api, ref, request } = fixture(t, sid => ['alpha','beta'].includes(sid) ? 'synthetic' : undefined)
   for (const worker of ['alpha','beta']) await request({phase:'ready', worker, sid:worker})

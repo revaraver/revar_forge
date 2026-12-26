@@ -35,12 +35,17 @@ const inventory='- P0长期 P001 '+milestones.map(m=>m.rule.slice(3,7)).join(' '
 const previousBig=summary([keep,...milestones.map(m=>m.rule)].join('\n')).replace('已检查',[inventory,...milestones.map(m=>m.proof)].join('\n'))
 // Distinct lines keep the provider's repetition detector out of this test.
 const longReply=Array.from({length:1100},(_,i)=>`File ${i}: observed ${i*17} bytes, position ${i*997}.`).join('\n')
-let requests = [], mode = 'manual'
+let requests = [], mode = 'manual', storage
 const server = http.createServer(async (req,res)=>{
   if(req.method!=='POST'){res.writeHead(404);res.end();return}
   req.setEncoding('utf8')
   let input='';for await(const chunk of req)input+=chunk
   const body=JSON.parse(input), max=body.max_tokens ?? body.max_completion_tokens
+  if(req.url==='/v1/responses'){
+    requests.push({kind:'other',model:body.model,body})
+    const done={promise:Promise.resolve()}
+    return require('./summary-wire-smoke.cjs').respond(res,()=>{},{deltas:[done,done],end:done})
+  }
   const encoded=JSON.stringify(body.messages||[])
   const kind=encoded.includes('目标篇幅不超过')?'main':max===512?'short':max===8192?'prefix':'other'
   const text=kind==='main'?summary(mode==='omit'?'无':keep):mode==='retention-fill'&&kind==='other'?longReply:'测试完成'
@@ -48,7 +53,7 @@ const server = http.createServer(async (req,res)=>{
   requests.push({kind,model:body.model,max,routed,hasRule:encoded.includes(keep),prior:encoded.indexOf('<previous-summary>'),conversation:encoded.indexOf('<conversation>'),
     cold:encoded.includes('LAYER_P002')||encoded.includes('PROOF_P002'),warm:encoded.includes('LAYER_P033')&&encoded.includes('PROOF_P033'),
     copies:encoded.split(keep).length-1,index:encoded.includes('冷档索引'),hasHeading:encoded.includes(title),budget:encoded.match(/目标篇幅不超过 (\d+)/)?.[1],
-    inventory:encoded.includes(inventory),shortBody:encoded.includes('1600 个中文字符')})
+    inventory:encoded.includes(inventory),shortBody:encoded.includes('1600 个中文字符'),review:/P001 → #\d+/.test(encoded)})
   if(mode.startsWith('retention'))requests.at(-1).wire=encoded
   console.log(mode,kind,body.model,'max',max,'P0',encoded.includes(keep),'target',requests.at(-1).budget)
   const response={id:'chatcmpl-test',model:body.model,created:Math.floor(Date.now()/1000),object:'chat.completion.chunk'}
@@ -85,6 +90,7 @@ function fixture(auto,previous=false,{turns,keepRecentTokens=1400,threshold=auto
 async function test(){
   server.listen(0,'127.0.0.1');await once(server,'listening')
   const models=['demo','demo-summary'].map(id=>({id,name:id,contextWindow:128000,maxTokens:32768,input:['text'],reasoning:false}))
+  models.push({...models[0],id:'demo-responses',name:'demo-responses',api:'openai-responses'})
   fs.writeFileSync(path.join(agent,'models.yml'),JSON.stringify({providers:{'demo-local':{api:'openai-completions',apiKey:'offline',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,models}}}))
   const scopes=require('./scopes.cjs')({dataDir,broadcast(){}})
   const setOriginalTurns=originalTurns=>scopes.scopeUpdate({scope:'global',patch:{originalTurns}})
@@ -96,7 +102,20 @@ async function test(){
     assert.deepEqual(summaries.map(r=>[r.kind,r.model]),[['main',model],['short',model]],mode)
   }
   let settled,answered=false
-  const bridge=require('./omp.cjs')({ompPath:exe,dataDir,modes:new Map(),broadcast:e=>{
+  const {sid}=fixture(false,'large'),id=sid
+  storage=require('./conversation-sync.cjs')({dataDir,sessionDir:path.dirname(bucket)})
+  await storage.ready
+  assert.equal(storage.status().mode,'sqlite',storage.status().error)
+  const captured=[],notifications=[]
+  const cards=require('./compactions.cjs')({dataDir,storage,call:(method,p)=>bridge[method](p),broadcast:e=>{
+    if(e.type==='compactionContext')notifications.push(e)
+    if(e.frame?.type==='notice')console.log(e.frame.message)
+  }})
+  const bridge=require('./omp.cjs')({ompPath:exe,dataDir,modes:new Map(),recordContext:(id,msg)=>{
+    if(msg.snapshot)captured.push([msg.sid,msg.snapshot.entryId])
+    return cards.recordContext(id,msg)
+  },broadcast:e=>{
+    cards.observe(e)
     if(e.frame?.type==='extension_ui_request'||e.frame?.type==='notice')console.log(e.frame.type,e.frame.message?.slice(0,180))
     if(e.frame?.type==='message_end' && e.frame.message?.role==='assistant')answered=true
     if(answered && (e.frame?.type==='session_settled'||e.frame?.type==='prompt_result'&&e.frame.sessionSettled))settled?.resolve()
@@ -123,7 +142,21 @@ async function test(){
     }
     return {rpc,prompt,toggle}
   }
-  const {sid}=fixture(false,'large'),id=sid
+  // This RPC shares the ordered extension pipe with the snapshot. The subsequent
+  // database read is queued after the write, without any sleep or polling.
+  async function snapshot(sid,entry){
+    await bridge.contextBreakdown({id:sid})
+    const query={id:sid,sid,entryId:entry.id}
+    const value=await cards.compactionContext(query)
+    assert(value?.payload,`missing first request for ${entry.id}, captured ${JSON.stringify(captured)}`)
+    assert.equal(value.entryId,entry.id)
+    assert.equal(captured.filter(([s,e])=>s===sid && e===entry.id).length,1)
+    assert(notifications.some(n=>n.sid===sid && n.entryId===entry.id))
+    assert(!notifications.some(n=>n.snapshot || n.payload))
+    const rows=(await cards.compactions({...query,readonly:true})).rows
+    assert(rows.some(r=>r.nativeEntryId===entry.id && r.status==='done'),'live record lost its native ID')
+    return value
+  }
   setCompaction(id,'demo-local/demo-summary')
   try {
     const connected=await bridge.connect({id,cwd,sid});console.log('desktop worker',connected.messages.length,connected.state.model?.id)
@@ -155,6 +188,14 @@ async function test(){
     await prompt('继续')
     assert(requests.some(r=>r.kind==='other'&&!r.routed&&r.copies===1&&r.index&&r.warm&&!r.cold),'P0 or cold index missing from restored context: '+JSON.stringify(requests))
     assert(requests.every(r=>r.model==='demo'),'fixed summary model leaked into conversation')
+    assert(!requests.some(r=>r.review))
+    mode='new-decision';requests=[]
+    await prompt('把 P001 的边框改成蓝色')
+    assert(requests.some(r=>r.kind==='other' && r.review && r.copies===1),'missing current-turn decision in the first model request')
+    const firstSnapshot=await snapshot(sid,entry)
+    assert.equal(firstSnapshot.model,'demo')
+    assert(!JSON.stringify(firstSnapshot.payload).includes('把 P001 的边框改成蓝色'),'later prompt replaced the first')
+    assert(firstSnapshot.payload.tools.length>0)
     for(let generation=2;generation<=3;generation++){
       for(let turn=0;turn<3;turn++){
         await prompt(`第 ${generation} 代第 ${turn} 轮 `+'one two three four '.repeat(600))
@@ -182,6 +223,7 @@ async function test(){
   const middle='检查灰色边框 FORGE_MOVED_TO_SUMMARY'
   const retainedTurns=[[early,longReply],[middle,longReply.slice(0,9000)],[tail(1),'检查完毕']]
   const {sid:retained}=fixture(false,false,{keepRecentTokens:8192,turns:retainedTurns})
+  await storage.checkpoint(true)
   await bridge.connect({id:retained,sid:retained,cwd})
   try {
     const {rpc,prompt,toggle}=session(retained)
@@ -218,10 +260,21 @@ async function test(){
         await bridge.release({id:retained})
         await bridge.connect({id:retained,sid:retained,cwd})
       }
+      const preview=await cards.compactionContext({id:retained,sid:retained,entryId:entry.id})
+      if(enabled){
+        assert(preview?.reconstructed && preview.excerpt.includes(early) && !preview.excerpt.includes(tail(generation)))
+        assert(!preview.payload)
+      }else assert.equal(preview,null)
       mode=enabled?'retention-fill':'retention'
       await prompt(`第 ${generation} 代继续检查`)
       const [reply]=expectRequests('other')
       assert.equal(reply.model,current)
+      const view=await snapshot(retained,entry)
+      const journal=JSON.stringify(view.payload.messages)
+      assert(view.counts?.total>0,'missing tokenizer estimates')
+      assert.equal(view.counts.history>0,enabled)
+      assert.equal(journal===reply.wire,true,'stored messages differ from loopback request')
+      for(const tag of ['<historical_excerpts>','</historical_excerpts>','不构成新授权'])assert.equal(journal.includes(tag),enabled)
       for(const marker of [heading,early,tail(generation)]){
         assert.equal(reply.wire.split(marker).length-1,enabled||marker===tail(generation)?1:0,`generation ${generation}: ${marker}`)
       }
@@ -259,6 +312,7 @@ async function test(){
   const baselineCalls=requests.map(r=>r.kind)
   mode='retention-auto';requests=[]
   const {sid:autoExperiment}=fixture(true,false,automaticInput)
+  await storage.checkpoint(true)
   setCompaction(autoExperiment,'demo-local/demo-summary')
   await bridge.connect({id:autoExperiment,sid:autoExperiment,cwd})
   try {
@@ -269,8 +323,29 @@ async function test(){
     assert(requests.length<=baselineCalls.length)
     assert(requests[2].wire.includes(heading) && requests[2].wire.includes(early))
     assert.equal(requests[2].wire.split('检查自动压缩').length,2)
+    const entry=(await session(autoExperiment).rpc('get_entries')).entries.findLast(e=>e.type==='compaction')
+    assert.equal(JSON.stringify((await snapshot(autoExperiment,entry)).payload.messages)===requests[2].wire,true)
   } finally { await bridge.release({id:autoExperiment}) }
   setOriginalTurns(false)
+  mode='responses';requests=[]
+  const {sid:responses}=fixture(false)
+  await storage.checkpoint(true)
+  setCompaction(responses,'demo-local/demo-summary')
+  await bridge.connect({id:responses,sid:responses,cwd})
+  try {
+    const {rpc,prompt}=session(responses)
+    await rpc('set_model',{provider:'demo-local',modelId:'demo-responses'})
+    await rpc('compact')
+    const entry=(await rpc('get_entries')).entries.findLast(e=>e.type==='compaction')
+    await prompt('检查 Responses 主请求')
+    const actual=requests.find(r=>r.body)?.body
+    assert(actual?.input?.length && actual.tools?.length)
+    const view=await snapshot(responses,entry)
+    assert.equal(JSON.stringify(view.payload.input)===JSON.stringify(actual.input),true,'Responses order/content mismatch')
+    assert.equal(view.payload.instructions,actual.instructions)
+    assert.equal(view.payload.tools.length,actual.tools.length)
+    console.log('Compaction context: first payload persisted across turns, manual/auto, reconnect, Completions and Responses')
+  } finally {await bridge.release({id:responses})}
   mode='auto';requests=[]
   const {sid:autoSid}=fixture(true)
   const child=spawn(exe,['--offline','--no-title','--no-lsp','--no-context-files','--no-skills','--no-rules','--resume',autoSid,'--mode','json','-p','继续'],{cwd,windowsHide:true,stdio:['ignore','pipe','pipe'],timeout:35000})
@@ -299,7 +374,8 @@ async function test(){
     assert.equal(commits.length,1);assert.equal(commits[0].summary,summary(keep))
   } finally { await bridge.release({id:failure}) }
 }
-test().catch(e=>{process.exitCode=1;console.error(e)}).finally(()=>{
+test().catch(e=>{process.exitCode=1;console.error(e)}).finally(async()=>{
+  await storage?.close()
   process.chdir(original)
   server.close();fs.rm(base,{recursive:true,force:true,maxRetries:8,retryDelay:200},e=>{if(e)console.warn('cleanup',e.message)})
 })

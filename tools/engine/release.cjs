@@ -21,7 +21,13 @@ function copier(root,stage) {
   const physical=fs.realpathSync.native(root)
   return (from,to=from,filter)=>{
     const src=path.resolve(root,from),dest=path.join(stage,to)
-    if(!path.isAbsolute(from)&&path.relative(path.join(physical,from),fs.realpathSync.native(src)))throw Error('不能发布链接 '+from)
+    // Keep same-named entry points from different plugins in separate packages.
+    const [tree,id]=from.split(/[\\/]/)
+    if(tree==='plugins' && !path.relative(stage,dest).startsWith(path.join(tree,id)+path.sep)){
+      throw Error(`插件发布路径错误 ${from} → ${to}`)
+    }
+    // Reject junctions in parent directories as well as links at the leaf.
+    if(!path.isAbsolute(from)&&path.relative(path.resolve(physical,from),fs.realpathSync.native(src)))throw Error('不能发布链接 '+from)
     // Directory recursion is reserved for explicitly filtered runtime trees.
     if(!filter){
       if(!fs.lstatSync(src).isFile())throw Error('发布输入必须是普通文件 '+from)
@@ -69,10 +75,15 @@ const mcp=skill=>['mcp.json',`skills/${skill}/SKILL.md`]
 const comfyPresets=['styles','voices']
 const managed={
   'conversation-memo':['archive.cjs','index.cjs','sidecars/memo_panel/sidecar.json'],
+  'project-archive':[
+    'catalog.cjs','cli.cjs','snapshot.cjs','github.cjs','skills/project-archive/SKILL.md',
+    ...['sidecar.json','main.mjs','index.html'].map(file=>'sidecars/projects/'+file)
+  ],
   'desktop-context':['sidecars/context/sidecar.json'],
   'local-comfyui':[
     ...mcp('local-comfyui'),'comfy.mjs','jobs.mjs','local.mjs','main.mjs','nodes.mjs',
     'recipes.mjs','records.mjs','runtime.mjs','stdio.mjs',
+    'native-tools.mjs',
     ...['index.html','live.mjs','main.mjs','sidecar.json'].map(file=>'sidecars/comfy_monitor/'+file),
     ...['01_minimax_h3_image','02_t2i_moss','03_t2i_illustrious','04_inpaint_diff','05_cutout_birefnet',
       '06_video_minimax_h3','07_edit_moss','08_music_minimax3','09_music_acestep15','10_music_yue2',
@@ -92,6 +103,7 @@ function plugins(root,copy,release) {
     if(!fs.existsSync(path.join(root,dir,'plugin.json')))continue
     if(release){
       for(const file of ['plugin.json',...files])copy(path.join(dir,file))
+      if(name==='local-comfyui')copy(path.join(dir,'native-release.mjs'),path.join(dir,'native-bridge.mjs'))
     }else{
       copy(dir,dir,file=>{
         const base=path.basename(file)

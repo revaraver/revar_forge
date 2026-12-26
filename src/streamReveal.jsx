@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
+import React, { createContext, useContext, useMemo, useRef } from 'react'
 
 // Antigravity smooth streaming stagger scheduler (HBb / JBb / KBb / PBb).
 // Spreads newly arrived words/CJK segments and block elements across an adaptive
@@ -63,7 +63,7 @@ export function claimStaggerDelays(state, count) {
 }
 
 function fadeStyle(delay) {
-  return { animation: `oc-fade-in 0.2s ease-out ${delay}ms both` }
+  return { animation: `oc-fade-in 0.2s ease-out ${delay}ms backwards` }
 }
 
 function segmentWord(token) {
@@ -73,11 +73,14 @@ function segmentWord(token) {
   return [token]
 }
 
-function tokenizeChildren(nodes) {
+const BLOCK_TAGS = new Set(['p', 'ul', 'ol', 'pre', 'div', 'blockquote', 'table', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+
+function tokenizeChildren(children) {
   const result = []
-  nodes.forEach((node, nodeIndex) => {
+  React.Children.toArray(children).forEach((node, nodeIndex) => {
     if (typeof node !== 'string') {
-      result.push({ key: `node-${nodeIndex}`, content: node })
+      const block = React.isValidElement(node) && BLOCK_TAGS.has(node.type)
+      result.push({ key: `node-${nodeIndex}`, content: node, block })
       return
     }
     const words = node.split(' ')
@@ -94,55 +97,54 @@ function tokenizeChildren(nodes) {
   return result
 }
 
-const StreamRevealContext = createContext({ animate: false, claim: null })
+const StreamRevealContext = createContext({ state: null, reduced: false })
 
 export function StreamRevealProvider({ animate, children }) {
-  const [state] = useState(createStaggerState)
-  const claim = useCallback(count => claimStaggerDelays(state, count), [state])
-  const value = useMemo(() => ({ animate: !!animate, claim: animate ? claim : null }), [animate, claim])
+  // main.jsx resolves both the app preference and the system setting here.
+  const reduced = globalThis.document?.documentElement.dataset.motion === 'reduce'
+  const scheduler = useRef(null)
+  const state = animate && !reduced ? (scheduler.current ??= createStaggerState()) : null
+  const value = useMemo(() => ({ state, reduced }), [state, reduced])
   return <StreamRevealContext.Provider value={value}>{children}</StreamRevealContext.Provider>
 }
 
 export function useBlockReveal() {
-  const { animate, claim } = useContext(StreamRevealContext)
+  const { state, reduced } = useContext(StreamRevealContext)
   const delayRef = useRef(undefined)
-  if (delayRef.current === undefined) {
-    delayRef.current = animate ? (claim?.(1)[0] ?? 0) : null
-  }
+  if (reduced) delayRef.current = null
+  else if (delayRef.current === undefined) delayRef.current = state ? claimStaggerDelays(state, 1)[0] : null
   return delayRef.current === null ? undefined : fadeStyle(delayRef.current)
 }
 
-const BLOCK_TAGS = new Set(['p', 'ul', 'ol', 'pre', 'div', 'blockquote', 'table', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
-
 export function StaggerText({ children }) {
-  const { animate, claim } = useContext(StreamRevealContext)
-  const seenRef = useRef(new Map())
+  const { state, reduced } = useContext(StreamRevealContext)
+  const seenRef = useRef(null)
   const staticRef = useRef(null)
-  const [localState] = useState(createStaggerState)
-  const list = React.Children.toArray(children)
-  const rendered = useMemo(() => {
-    if (!animate && seenRef.current.size === 0) {
-      staticRef.current = list
-      return list
+  return useMemo(() => {
+    // Keep the final fades on normal stream completion. Reduced motion can
+    // bypass segmentation even if the preference changed during a reply.
+    if (reduced || (!state && !seenRef.current)) {
+      seenRef.current = null
+      staticRef.current = children
+      return children
     }
-    if (staticRef.current) {
-      for (const { key } of tokenizeChildren(staticRef.current)) seenRef.current.set(key, null)
+    const seen = seenRef.current ??= new Map()
+    if (staticRef.current != null) {
+      for (const { key } of tokenizeChildren(staticRef.current)) seen.set(key, null)
       staticRef.current = null
     }
-    const tokens = tokenizeChildren(list)
-    const freshCount = animate ? tokens.filter(({ key, content }) => !(React.isValidElement(content) && typeof content.type === 'string' && BLOCK_TAGS.has(content.type)) && !seenRef.current.has(key)).length : 0
-    const delays = freshCount === 0 ? [] : claim ? claim(freshCount) : claimStaggerDelays(localState, freshCount)
+    const tokens = tokenizeChildren(children)
+    let freshCount = 0
+    if (state) {
+      for (const { key, block } of tokens) if (!block && !seen.has(key)) freshCount++
+    }
+    const delays = freshCount ? claimStaggerDelays(state, freshCount) : null
     let cursor = 0
-    return tokens.map(({ key, content }) => {
-      if (React.isValidElement(content) && typeof content.type === 'string' && BLOCK_TAGS.has(content.type)) {
-        return React.cloneElement(content, { key })
-      }
-      if (!seenRef.current.has(key)) {
-        seenRef.current.set(key, animate ? (delays[cursor++] ?? 0) : null)
-      }
-      const delay = seenRef.current.get(key) ?? null
+    return tokens.map(({ key, content, block }) => {
+      if (block) return React.cloneElement(content, { key })
+      if (!seen.has(key)) seen.set(key, delays ? delays[cursor++] : null)
+      const delay = seen.get(key)
       return <span key={key} style={delay === null ? undefined : fadeStyle(delay)}>{content}</span>
     })
-  }, [children, animate, claim, localState])
-  return <>{rendered}</>
+  }, [children, state, reduced])
 }

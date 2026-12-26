@@ -2,6 +2,7 @@
 
 const { execFile, spawn } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
+const { platform } = require('node:process')
 const fs = require('node:fs')
 const path = require('node:path')
 const CompactQueue = require('./compact-queue.cjs')
@@ -20,13 +21,21 @@ const forgeSource = ['tools/engine/build.cjs','src/main.jsx','backend/forge-chan
 const execute = promisify(execFile)
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const DIALOGS = new Set(['select', 'confirm', 'input', 'editor', 'ask', 'form'])
-const TRANSITIONS = new Set(['new_session', 'open_session', 'switch_session', 'fork', 'branch', 'navigate_tree', 'clear_context'])
+const TRANSITIONS = new Set(['new_session', 'open_session', 'switch_session', 'navigate_tree', 'clear_context'])
 const PROMPTS = new Set(['prompt', 'abort_and_prompt'])
 const LONG_RUNNING = new Set(['bash', 'compact', 'handoff', 'btw', 'navigate_tree', 'login', 'dictation_start', 'dictation_stop'])
 const ACTIVE = new Set([...PROMPTS, ...LONG_RUNNING, ...TRANSITIONS, 'steer', 'follow_up', 'resume', 'abort_and_deliver_queue'])
 const SIDE_CHANNELS = new Set(['extension_ui_response', 'host_tool_update', 'host_tool_result', 'host_uri_result'])
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const oversized = error => /response exceeded the transport limit/i.test(error.message)
+
+// Windows can terminate the child before Forge starts draining. DBG_TERMINATE_PROCESS
+// also occurs outside shutdown, so these codes alone never imply a completed task.
+function windowsTermination(code, signal) {
+  if (platform !== 'win32' || signal || code == null) return false
+  const status = code >>> 0
+  return status === 0x40010004 || status === 0xc00002eb || status === 0xc00002fe
+}
 
 function parseFrame(bytes) {
   const value = JSON.parse(utf8.decode(bytes))
@@ -117,9 +126,10 @@ function checkOwnership({ held, unknown }, sid) {
   if (held.includes(sid)) throw Object.assign(new Error('此会话正由其他 OMP 进程使用，请以只读方式打开'),{code:'session_held'})
 }
 
-module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, call, storage, isShuttingDown=()=>false }) {
+module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, call, storage, recordContext, forkPolicy, conversationSearch, isShuttingDown=()=>false }) {
   const {sessions, agent} = paths()
-  const workers = new Map() // UI ids remain stable across a fork or branch.
+  const workers = new Map()
+  const forking = new Set()
   const owners = new Map()  // OMP ids are exclusive, including while starting and disposing.
   const titleSettings=require('./title-settings.cjs')(dataDir,()=>{
     for(const worker of workers.values())worker.cancelTitle()
@@ -128,7 +138,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
   const {Recovery,settings,outputOverflow}=require('./recovery.cjs')
   const recoverySettings=settings(dataDir)
   const fuse=require('./fuse.cjs').createFuse({dataDir,broadcast,workers,owners,connect:p=>api.connect(p)})
-  const chat = require('./chat.cjs').createChat({owners,workers,group:fuse.group,isShuttingDown,
+  const chat = require('./chat.cjs').createChat({owners,workers,group:fuse.group,isShuttingDown,conversationSearch,
     createEmpty:storage?.primary ? (source,id,cwd,title)=>{
       const scopes=require('./scopes.cjs')({dataDir,broadcast,storage})
       const {projectId}=scopes.scopeGet({id:source})
@@ -202,15 +212,23 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       storage?.schedule(true,0)
     }
 
-    async suggestTitle(text,preview=false) {
+    async suggestTitle(text,preview=false,resume=false) {
       const settings=titleSettings(),sid=this.sid
       if(this.closing||this.rewinding||this.naming||fuse.group(sid)||(!settings.model&&!settings.followCurrent))throw Error('当前对话暂时不能生成标题')
       if(!preview&&(!settings.enabled||this.hasName||!titleInput(text)))return
-      const token=this.naming=Symbol()
+      const token=this.naming={preview,next:null}
       const current=()=>this.naming===token&&this.sid===sid&&owners.get(sid)===this&&!this.closing&&!this.rewinding&&!isShuttingDown()
       try {
-        const title=await this.jobs.generateTitle({model:settings.followCurrent ? null : settings.model,text,preview})
-        if(!current()||!title)return
+        const title=await this.jobs.generateTitle({model:settings.followCurrent ? null : settings.model,text,preview,resume})
+        if(!current())return
+        if(title===null && !preview && !this.hasName){
+          this.titleEligible='deferred'
+          if(token.next){
+            this.naming=null
+            return this.autoTitle(token.next)
+          }
+        }
+        if(!title)return
         if(preview)return title
         if(this.hasName)return
         const saved=await this.jobs.applyTitle(title)
@@ -220,6 +238,17 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         this.notify()
         storage?.schedule(true,0)
       } finally {if(this.naming===token)this.naming=null}
+    }
+
+    autoTitle(text) {
+      if(this.hasName || fuse.group(this.sid) || !titleInput(text))return
+      if(this.naming){
+        if(!this.naming.preview)this.naming.next=text
+        return
+      }
+      const eligible=this.titleEligible
+      this.titleEligible=false
+      if(eligible && titleSettings().enabled)return this.suggestTitle(text,false,eligible==='deferred')
     }
 
     get running() {
@@ -264,7 +293,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         checkOwnership(JSON.parse(stdout), this.sid)
         const journal = storage?.primary && await storage.checkout(this.sid)
         if(this.closing)throw Error('会话正在关闭')
-        this.jobs = await require('./job-bridge.cjs')(this,broadcast)
+        this.jobs = await require('./job-bridge.cjs')(this,broadcast,recordContext)
         const {args:extra,env,fuseTaskModel,pluginPaths}=await launchOptions(this,restoreModel,{resume,journal})
         this.pluginPaths=pluginPaths
         this.fuseTaskModel=fuseTaskModel
@@ -302,13 +331,18 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         })
         // close, unlike exit, follows the last stdout/stderr data.
         child.once('close', (code, signal) => {
-          const detail = this.notice || stripVTControlCharacters(this.stderr).trim()
-          if (!this.closing || code !== 0) this.failure ??= new Error(detail || `OMP 进程已退出 (${signal || code})`)
+          const terminated = this.initialized && windowsTermination(code, signal)
+          // busy excludes admission before the first RPC and read-only requests.
+          const interrupted = terminated && (this.busy || this.admitting > 0 || this.snapshotting || this.requests.size > 0 || this.forced)
+          if (!this.failure && (!this.closing || code !== 0)) {
+            const detail = this.notice || stripVTControlCharacters(this.stderr).trim()
+            if (detail || !terminated || interrupted) this.failure = new Error(detail || `OMP 进程已退出 (${signal || code})`)
+          }
           if (!this.failure && (this.decoder.sequence || this.decoder.length)) this.failure = new Error('OMP RPC 帧传输未完成')
           const reopen=code===1 && !this.closing && !isShuttingDown() && !this.abortGuard && !this.rewinding && this.busy && this.last && !this.dialogs.size && !this.live && !this.dictating &&
             !this.recovery.reopened && !this.recovery.cancelled && recoverySettings().enabled && !fuse.group(this.sid) &&
             outputOverflow(child.pid,this.launchedAt)
-          this.finish(reopen)
+          this.finish(reopen, interrupted ? 'interrupted' : undefined)
         })
         const ready = await this.ready.promise.finally(() => clearTimeout(timer))
         // Only dialog opt-in and UI answers bypass extension startup. Do not await
@@ -355,7 +389,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       }, 35000)
     }
 
-    finish(reopen=false) {
+    finish(reopen=false, failureKind = this.initialized ? 'execution' : 'open') {
       this.closing = true
       this.recovery.dispose()
       fuse.closed(this)
@@ -402,7 +436,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       const held = this.failure?.code === 'session_held'
       // The caller of connect reports a missing route once, keeping the editor open.
       const missingModel = /^Could not restore model [^\r\n]+$/i.test(this.failure?.message || '')
-      broadcast({ type: 'worker', ...this.describe(), busy: false, closed: true, held, failureKind: this.initialized ? 'execution' : 'open', error: held || missingModel ? undefined : this.failure?.message })
+      broadcast({ type: 'worker', ...this.describe(), busy: false, closed: true, held, failureKind, error: held || missingModel ? undefined : this.failure?.message })
     }
 
     encode(frame) {
@@ -657,17 +691,18 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
           messages.splice(next<0?messages.length:next,0,saved)
         }
       }
-      this.titleEligible = !this.hasName && !messages.some(m=>m.role==='compactionSummary'||titleUserText(m))
+      this.titleEligible = !this.hasName && !messages.some(m=>m.role==='compactionSummary') &&
+        (messages.some(titleUserText) ? 'deferred' : true)
       this.notify()
       return { sid: this.sid, cwd: this.cwd, state, messages, pending: [...this.dialogs.values()], busy: this.busy, recovery:this.recovery.state }
     }
 
     async rewind({ type, sid, action, target, files, images }) {
-      const preview = type === 'forge_rewind_plan', fork = action === 'fork', retry = action === 'retry'
+      const preview = type === 'forge_rewind_plan', retry = action === 'retry'
       const { role, timestamp, text } = target || {}
       const fileMode = preview || !!files
-      if ((!preview && action !== 'edit' && !fork && !retry) || (fileMode && fork) || (preview && retry) ||
-          (role !== 'user' && !(fork && role === 'assistant')) || !Number.isFinite(timestamp) ||
+      if ((!preview && action !== 'edit' && !retry) || (preview && retry) ||
+          role !== 'user' || !Number.isFinite(timestamp) ||
           (typeof text !== 'string' && !(fileMode && text === undefined))) throw Error('无效的回退目标')
       const { id } = this
       const check = () => {
@@ -701,9 +736,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         check()
         if (preview) return point
         if (files && (files.entryId !== point.entryId || files.leafId !== point.leafId)) throw Error('分支已变化，请重新预览')
-        // branch excludes the selected user prompt and returns it for editing
-        // in a new session. fork includes the selected assistant response.
-        const command = { type: !fork ? 'navigate_tree' : role === 'user' ? 'branch' : 'fork', entryId: point.entryId }
+        const command = { type: 'navigate_tree', entryId: point.entryId }
         await this.recovery.interrupt(command)
         check()
         fuse.interrupt(this)
@@ -711,7 +744,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         if (result?.cancelled) return { cancelled: true, sessionId: sid }
         const after = await this.send({ type: 'get_state' })
         const { sessionId, sessionName } = after
-        if ((fork ? sessionId === sid : sessionId !== sid) || this.sid !== sessionId || owners.get(sessionId) !== this) {
+        if (sessionId !== sid || this.sid !== sessionId || owners.get(sessionId) !== this) {
           throw Error('无法确认切换后的会话，请刷新后检查')
         }
         const navigation = { sessionId, sessionName, editorText: result?.editorText ?? result?.text }
@@ -746,6 +779,8 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
 
     async rpc(cmd, expected, source) {
       if (!cmd || typeof cmd.type !== 'string' || !cmd.type || SIDE_CHANNELS.has(cmd.type)) throw new Error('无效的 OMP 命令')
+      if (cmd.type==='fork'||cmd.type==='branch'||cmd.type==='forge_rewind'&&cmd.action==='fork') throw Error('请重新加载窗口后使用独立分支')
+      if (forking.has(this.sid)&&(TRANSITIONS.has(cmd.type)||cmd.type==='forge_rewind')) throw Error('正在创建分支，请稍后再切换历史')
       if (this.rewinding && !cmd.type.startsWith('get_')) throw Error('正在切换分支，请稍后重试')
       if(cmd.type==='set_session_name'||cmd.type==='forge_rewind'||TRANSITIONS.has(cmd.type)||cmd.type.startsWith('abort'))this.cancelTitle()
       if (cmd.type === 'forge_rewind' || cmd.type === 'forge_rewind_plan') return this.rewind(cmd)
@@ -952,7 +987,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         if(error)throw error
         const {stdout}=await execute(ompPath,['session','lease','--json','--',sid],{env:engineEnv(),windowsHide:true,timeout:20000})
         checkOwnership(JSON.parse(stdout),sid)
-        const jobs=await require('./job-bridge.cjs')(mode,broadcast)
+        const jobs=await require('./job-bridge.cjs')(mode,broadcast,recordContext)
         // Keep the channel private when sending terminal metadata to the UI.
         Object.defineProperty(mode,'jobs',{value:jobs})
         spec.env.FORGE_JOB_PIPE=jobs.pipe
@@ -1024,20 +1059,45 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       worker.snapshotting ??= worker.snapshot().finally(() => { worker.snapshotting = null })
       return worker.snapshotting
     },
-    async adoptFork({id,sid}) {
-      const worker=lookup(id)
-      if(worker.rewinding || worker.sid!==sid || (id!==sid && workers.has(sid)))throw Error('分支标识已变更，请刷新会话')
-      if(id!==sid){
-        workers.delete(id)
-        broadcast({type:'worker',id,closed:true})
-        worker.id=sid
-        worker.last=null
-        workers.set(sid,worker)
-        worker.notify()
+    async forkConversation({id,sid,target,title}) {
+      if(typeof sid!=='string'||!UUID.test(sid)||!['user','assistant'].includes(target?.role)||!Number.isFinite(target.timestamp)||
+          typeof target.text!=='string'||typeof title!=='string'||!title.trim())throw Error('无效的分支目标')
+      if(forking.has(sid))throw Error('正在创建分支，请稍候')
+      const worker=workers.get(id)
+      const check=()=>{
+        if(isShuttingDown()||worker?.closing||worker?.rewinding||modes.has(id)||fuse.group(sid)||
+            workers.get(id)!==worker||owners.get(sid)!==worker||(worker?worker.sid!==sid:id!==sid))throw Error('当前会话状态不允许创建分支')
       }
+      check()
+      forking.add(sid)
+      try {
+        // The private cursor remains available while the normal RPC queue is
+        // busy compacting. No prompt, navigation or worker handoff is involved.
+        const rows=call?call('projectRows'):require('./history.cjs')({ompPath,storage}).projectRows()
+        const [catalog,leafId]=await Promise.all([rows,worker?.jobs?.compactLeaf()])
+        check()
+        const source=catalog.find(r=>r.id===sid)
+        if(!source?.file||worker&&path.relative(worker.cwd,source.cwd))throw Error('会话尚未保存或已移动，请稍后重试')
+        const {file,cwd}=source, next=randomUUID()
+        const params={sid,id:next,target,title:title.trim().slice(0,120).replace(/[\uD800-\uDBFF]$/,''),file,cwd,leafId}
+        const row=await require('./scopes.cjs').forkScope(dataDir,sid,next,async projectId=>{
+          const undo=forkPolicy?.(cwd,sid,next)
+          try {
+            const args={...params,projectId}
+            return storage?.primary ? await storage.createFork(args) : await require('./fork-conversation.cjs').nativeFork(sessions,args)
+          } catch(error) {undo?.();throw error}
+        })
+        broadcast({type:'scopeChanged',scope:'session',tree:true,id:next,projectId:row.projectId})
+        broadcast({type:'reloadList'})
+        return {...row,sid:next}
+      } finally {forking.delete(sid)}
     },
     nativeJobs({id}) { return (modes.get(id)?.jobs || workers.get(id)?.jobs)?.list() || [] },
     cancelJob({id,jobId}) { return jobChannel(id).cancel(jobId) },
+    compactionExcerpt({id,sid,entryId}) {
+      const worker=modes.get(id) || workers.get(id)
+      return worker?.sid===sid && entryId && !worker.closing ? worker.jobs?.compactionExcerpt(entryId) ?? null : null
+    },
     contextBreakdown({id}) { return jobChannel(id).contextBreakdown() },
     modelCatalog({id,action,provider}) { return lookup(id).jobs.catalog({action,provider}) },
     workspacePanelResult({id,sid,requestId,error}) { return jobChannel(id).panelResult({sid,requestId,error}) },
@@ -1055,11 +1115,8 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     async rpc({id,cmd,expected,titleText}) {
       const worker=lookup(id,expected),sid=worker.sid
       const result=await worker.rpc(cmd,expected)
-      if(cmd.type==='prompt' && worker.sid===sid && worker.titleEligible && titleInput(titleText) &&
-          result?.agentInvoked!==false && !result?.queued){
-        worker.titleEligible=false
-        if(!worker.hasName && !worker.naming && !fuse.group(sid) && titleSettings().enabled)
-          void worker.suggestTitle(titleText).catch(()=>console.warn('自动命名失败，保留原会话名称'))
+      if(cmd.type==='prompt' && worker.sid===sid && result?.agentInvoked!==false && !result?.queued){
+        void worker.autoTitle(titleText)?.catch(()=>console.warn('自动命名失败，保留原会话名称'))
       }
       return result
     },
@@ -1091,6 +1148,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     busy:w.busy||w.admitting>0,closing:w.closing,forceable:w.forceable
   }))})
   Object.defineProperty(api,'drain',{value:async()=>{
+    if(forking.size)throw Error('正在创建分支，请稍后再退出')
     for (const w of workers.values()) {
       if (!w.closing && (w.busy || w.admitting || w.snapshotting)) throw Error('仍有任务或会话在运行，请先停止。')
     }

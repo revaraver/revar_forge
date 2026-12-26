@@ -324,7 +324,8 @@ async function desktopAction(action,planned=false){
   }finally{clearTimeout(timer);shutdownAck=null;exiting=false;}
 }
 const panels=require('./backend/panel-host.cjs')({dataDir,call});
-const historyPages=require('./backend/history-pages.cjs').createHistoryPages(require('./backend/engine.cjs').paths().sessions);
+const historyPages=require('./backend/history-pages.cjs').createHistoryPages(require('./backend/engine.cjs').paths().sessions,
+  {searchBody:params=>call('searchBody',params)});
 const legacyHistory=standalone && legacyAgent && path.isAbsolute(legacyAgent) && path.relative(privateAgent,legacyAgent)
   ? require('./backend/legacy-history.cjs').createLegacyHistory(legacyAgent) : null;
 const {detectArchiveSources,hermesHome}=require('./backend/archive-sources.cjs');
@@ -496,12 +497,12 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
     return;
   }
   const hermes=[p.id,p.sid].some(id=>typeof id==='string'&&id.startsWith('hermes:'));
-  if((hermes||[p.id,p.sid].some(isLegacy)) && ['connect','workerControl','rpc','enterNativeMode','deleteSession','move','adoptFork','applyRewind','previewRewind','pluginReload','changeApproval','fuseControl'].includes(method))throw Error(hermes?'Hermes 历史仅供查看':'原版 OMP 历史仅供查看');
+  if((hermes||[p.id,p.sid].some(isLegacy)) && ['connect','workerControl','rpc','enterNativeMode','deleteSession','move','forkConversation','applyRewind','previewRewind','pluginReload','changeApproval','fuseControl'].includes(method))throw Error(hermes?'Hermes 历史仅供查看':'原版 OMP 历史仅供查看');
   if(method==='forceWorker')throw Error('强制关闭需要主进程二次确认');
-  if(desktopPlan.stopping&&['workerControl','termOpen','termInput','enterNativeMode','connect','pop','pluginReload','changeApproval','rpc','desktopAction','shutdown'].includes(method))throw Error('正在关闭会话，请稍候');
+  if(desktopPlan.stopping&&['workerControl','termOpen','termInput','enterNativeMode','connect','forkConversation','pop','pluginReload','changeApproval','rpc','desktopAction','shutdown'].includes(method))throw Error('正在关闭会话，请稍候');
   if(exiting||drainingViews)throw Error('桌面端正在退出，请稍候');
   if(deletion.busy&&[p.id,p.sid,p.tab?.sessionId,p.cmd?.sessionId].some(deletion.has)&&
-    ['workerControl','termOpen','connect','enterNativeMode','move','pop','pluginReload','changeApproval','rpc','adoptFork','release','fuseControl'].includes(method))throw Error('正在删除此对话，请稍候');
+    ['workerControl','termOpen','connect','enterNativeMode','move','pop','pluginReload','changeApproval','rpc','forkConversation','release','fuseControl'].includes(method))throw Error('正在删除此对话，请稍候');
   switch(method){
     case 'confirmAction':{
       const {label,message,detail=''}=p;
@@ -599,6 +600,7 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
       return snapshot;
     }
     case 'historyPage':return isLegacy(p.token)?legacyHistory.page(w,{...p,token:p.token.slice(7)}):historyPages.page(w,p);
+    case 'historyFind':return isLegacy(p.token)?legacyHistory.find(w,{...p,token:p.token.slice(7)}):historyPages.find(w,p);
     case 'releaseHistory':return isLegacy(p.token)?legacyHistory.release(w,p.token.slice(7)):historyPages.release(w,p.token);
     case 'connect':{
       if(processControls.has(p.id))throw Error('正在关闭或重启会话进程');

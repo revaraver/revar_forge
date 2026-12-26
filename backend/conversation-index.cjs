@@ -151,14 +151,7 @@ class NativeIndex extends ConversationStore {
     return {sources,errors,failures}
   }
   matches(text) {
-    const hits=new Set()
-    let before=Number.MAX_SAFE_INTEGER
-    for(;;) {
-      const rows=this.search(text,{before,limit:500})
-      for(const row of rows)hits.add(row.id)
-      if(rows.length<500)return [...hits]
-      before=rows.at(-1).row
-    }
+    return this.searchBody({text:text.trim()}).groups.map(group=>group.id)
   }
 }
 async function initialize(options) {

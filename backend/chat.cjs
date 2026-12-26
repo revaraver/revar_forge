@@ -4,9 +4,12 @@ const { randomUUID, createHash } = require('node:crypto')
 const {paths} = require('./engine.cjs')
 const { createReplyTracker } = require('./reply-completion.mjs')
 const { createHistoryPages } = require('./history-pages.cjs')
-const { contactTitle } = require('./forge-chat.ts')
+const { contactTitle, searchText } = require('./forge-chat.ts')
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const HISTORY_PAGE_CHARS = 6000
+const SEARCH_PAGE_SIZE = 8
+const SEARCH_TTL = 10 * 60 * 1000
+const SEARCH_GRANTS = 512
 const visible = value => !value.hidden && !value.redacted && !value.synthetic && value.display !== false
 function publicReply(m) {
   if (!visible(m) || !['stop','end_turn',undefined].includes(m.stopReason)) return ''
@@ -91,12 +94,71 @@ function* archiveHistoryNewest(messages) {
 
 // No public broker method. The source is the worker owning the private pipe.
 // Keep receipts independent of UI tabs and worker restarts, for this daemon only.
-function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritProject,createEmpty,
+function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritProject,createEmpty,conversationSearch,
   historyPages = createHistoryPages(paths().sessions)}) {
   const tickets = new Map(), calls = new Map(), batches = new Map()
   function check(w,sid) {
     if (isShuttingDown() || !w || w.closing || w.rewinding || w.sid !== sid || owners.get(sid) !== w || group(sid))
       throw Error('对话不可用、正在切换或由 Fuse 管理')
+  }
+  // Separate from contact receipts. The caller can neither choose a hit's
+  // locator nor change the query, source or offset carried by a cursor.
+  const grants = new Map()
+  function issue(grant) {
+    const now = Date.now()
+    for (const [key,old] of grants) {
+      if (grants.size < SEARCH_GRANTS && old.expires > now) break
+      grants.delete(key)
+    }
+    const key = (grant.item ? 'hit_' : 'page_') + randomUUID()
+    grants.set(key,{...grant,expires:now + SEARCH_TTL})
+    return key
+  }
+  function lookup(key,sid,turn,hit) {
+    const grant = grants.get(key)
+    if (!grant || grant.sid !== sid || grant.turn !== turn || !!grant.item !== hit || grant.expires <= Date.now())
+      throw Error(`${hit ? '搜索命中 ticket' : '搜索游标'} 无效或已过期，请在本会话本轮重新搜索`)
+    return grant
+  }
+  async function search(worker,p,sid) {
+    const {turn,source} = p
+    const text = searchText(p)
+    let offset = 0
+    if (p.cursor != null && p.cursor !== '') {
+      const page = lookup(p.cursor,sid,turn,false)
+      if (page.source !== source || page.text.toLowerCase() !== text.toLowerCase())
+        throw Error('搜索游标与 query 或 source 不匹配，请重新搜索')
+      offset = page.offset
+    }
+    const exclude = id => id === sid || !!group(id)
+    const {items,incomplete,hasMore} = await conversationSearch.search({text,sources:source ? [source] : undefined,
+      offset,limit:SEARCH_PAGE_SIZE,exclude})
+    check(worker,sid)
+    const hits = []
+    for (const item of items) {
+      const {id,source,title,updated,snippet,role,timestamp,count} = item
+      if (exclude(id)) continue
+      const ticket = issue({sid,turn,text,item})
+      const hit={id,source,title,updated,snippet,role,timestamp,count,ticket}
+      if (item.matchedText) {
+        hit.matchedText=item.matchedText
+        hit.distance=item.distance
+        delete hit.count
+      }
+      hits.push(hit)
+    }
+    const cursor = hasMore ? issue({sid,turn,text,source,offset:offset + items.length}) : null
+    return {items:hits,incomplete,hasMore,cursor}
+  }
+  async function context(worker,{ticket,turn},sid) {
+    const {item,text} = lookup(ticket,sid,turn,true)
+    const {id,source} = item
+    if (id === sid || group(id)) throw Error('目标不是其他普通对话或已由 Fuse 管理')
+    const {messages,notice} = await conversationSearch.context(item,text)
+    check(worker,sid)
+    lookup(ticket,sid,turn,true)
+    if (group(id)) throw Error('目标已由 Fuse 管理')
+    return {id,source,messages,notice}
   }
   async function history(source, p, sid) {
     const address = typeof p.sessionId === 'string' ? p.sessionId.trim().toLowerCase() : ''
@@ -297,9 +359,11 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
     check(source,sid)
     const {action,waitSeconds = 20} = p
     if (!Number.isInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 60) throw Error('等待时间应为 0 到 60 秒')
-    if (action === 'history') {
+    if (action === 'history' || action === 'search' || action === 'context') {
       if (!p.turn || !p.callId) throw Error('请先确认本轮对话授权')
-      return history(source, p, sid)
+      if (action === 'history') return history(source,p,sid)
+      if (!conversationSearch) throw Error('对话搜索服务不可用')
+      return action === 'search' ? search(source,p,sid) : context(source,p,sid)
     }
     let item, listen = false
     if (action === 'status' || action === 'wait') {

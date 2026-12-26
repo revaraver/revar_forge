@@ -49,6 +49,16 @@ async function journal(t, compact = false) {
   return {pages:createHistoryPages(root), snapshot, latest, messages, live, file}
 }
 
+test('延迟记账保留原活动叶，离线分页与分支使用同一条路径',async t=>{
+  const {pages,file}=await journal(t)
+  const read=async()=>(await pages.offline('window',{file,sid:'session'})).messages
+  const append=entry=>fs.appendFile(file,'\n'+JSON.stringify(entry))
+  await append({type:'model_usage',id:'usage',parentId:'sibling',activeLeafId:'active'})
+  assert.equal((await read()).at(-1).content,'消息 316')
+  await append({type:'model_usage',id:'empty',parentId:'usage',activeLeafId:null})
+  assert.deepEqual(await read(),[])
+})
+
 test('离线模型保留当前分支原选择，忽略自动回退和其他角色，兼容旧日志',async t=>{
   const {pages,file}=await journal(t)
   const entries=[
@@ -183,6 +193,61 @@ test('未压缩会话按窗口隔离令牌，支持单独释放与窗口回收�
   await assert.rejects(pages.page('b', b), /历史文件已变化/)
 })
 
+test('正文搜索只查窗口所属分支，索引外的新增文字按需补读，不把摘要、隐藏消息及工具结果当正文', async t=>{
+  const {file,latest,snapshot}=await journal(t,true)
+  const calls=[]
+  const pages=createHistoryPages(path.dirname(path.dirname(file)),{searchBody:async query=>{
+    calls.push(query)
+    return {ready:true,indexedBytes:1024,hits:[{eid:'m0',count:100},{eid:'discarded',count:9}]}
+  }})
+  const state=snapshot()
+  assert(await pages.prepare('w',state,latest))
+  const {token,before}=state.historyPage
+  assert.equal(state.bodyIds.m0,0)
+  assert.equal(state.bodyIds.m121,undefined)
+  const find=(owner,text,since=0)=>pages.find(owner,{token,before,text,since})
+  await assert.rejects(find('other','长问题'),/失效/)
+  assert.deepEqual(await find('w','长问题'),[{index:0,count:100}])
+  assert.equal(calls[0].id,'session')
+  const plain=createHistoryPages(path.dirname(path.dirname(file)))
+  const copy=snapshot()
+  await plain.prepare('w',copy,latest)
+  const lookup=(text,since=0)=>plain.find('w',{...copy.historyPage,before:300,text,since})
+  assert.deepEqual(await lookup('消息 219'),[{index:219,count:1}])
+  for(const text of ['消息 121','消息 221','消息 2未显示','已压缩','另一分支','旧旧'])assert.deepEqual(await lookup(text),[])
+  assert.deepEqual(await lookup('消息 219',1700000000220),[])
+  assert.deepEqual(await lookup('长问题'),[{index:0,count:100}])
+  pages.release('w',token)
+  await assert.rejects(find('w','长问题'),/失效/)
+})
+
+test('远处命中只载入目标页，填补缺口、连续向上补页、释放与裁剪不影响最新消息',async()=>{
+  const {attachHistory}=await import('../src/historyPages.mjs')
+  const placeholders=Array.from({length:500},()=>({deferred:true}))
+  const store={messages:[...placeholders,'最新消息'],structure:0},ends=[]
+  const history=attachHistory({store,views:[]},{call:async(method,{before})=>{
+    const from=Math.max(0,before-96)
+    ends.push(before)
+    return {from,messages:Array.from({length:before-from},(_,i)=>'正文'+(from+i))}
+  }},{token:'x',before:500})
+  await Promise.all([history.reveal(100),history.reveal(99)])
+  assert.deepEqual(ends,[148])
+  assert.equal(store.messages[100],'正文100')
+  assert.equal(store.messages[149],placeholders[149])
+  assert.equal(history.before,500)
+  assert.equal(history.earliest,52)
+  await history.ensure()
+  assert.equal(history.earliest,0)
+  assert.deepEqual(history.gaps,[{from:148,to:500}])
+  await history.reveal(148)
+  assert.equal(store.messages[148],'正文148')
+  await history.ensure(0)
+  assert.deepEqual(history.gaps,[])
+  assert.equal(store.messages[499],'正文499')
+  history.trim()
+  assert.deepEqual(store.messages,[...placeholders,'最新消息'])
+  assert.equal(history.earliest,500)
+})
 async function renderer() {
   const {attachHistory} = await import('../src/historyPages.mjs')
   const placeholders = Array.from({length:4}, (_, i) => ({deferred:true, timestamp:i}))

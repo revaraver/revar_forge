@@ -3,6 +3,7 @@
 .ot-runway { flex: none; width: 100%; min-height: 31px; pointer-events: none; }
 .ot-unit, .ot-content { position: relative; display: flow-root; min-width: 0; }
 .ot-unit { border-radius: 8px; }
+.ot-unit.ot-history-gap { display:flex; justify-content:center; flex-wrap:wrap; gap:6px; margin:12px 0; padding:6px; background:var(--surface) }
 .ot-unit[data-located] { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .ot-unit[data-located]:has([data-outline-hit]) { background: none; }
 .ot-unit[data-located] [data-outline-hit] { box-shadow: -2px 0 0 var(--accent); padding-left: 8px; background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 4px; }
@@ -45,6 +46,14 @@
   animation: ot-shimmer 2.2s ease-in-out infinite;
 }
 @keyframes ot-shimmer { 0% { background-position: 110% 0; } 100% { background-position: -110% 0; } }
+/* Keep the same sweep and easing. Skip sub-percent shifts of the gradient
+   on software surfaces, including the slow ends of each pass. */
+@property --ot-shift-percent { syntax: '<integer>'; inherits: false; initial-value: 0; }
+:root[data-software-rendering][data-motion=full] .ot-shimmer {
+  animation-name: ot-software-shimmer;
+  background-position: calc(var(--ot-shift-percent) * 1%) 0;
+}
+@keyframes ot-software-shimmer { from { --ot-shift-percent: 110; } to { --ot-shift-percent: -110; } }
 .ot-focus-meta { display:inline-flex; align-items:center; gap:8px; flex:none; white-space:nowrap; color:var(--muted); font-size:calc(var(--ui-size) - 0.5px); }
 .ot-process > span { max-width:100%; }
 .oc-chat .ot-process:hover { color:var(--text); }
@@ -175,7 +184,19 @@
 .ot-navigation.ot-overlay { min-height:0; height:0; padding:0; }
 .ot-overlay .ot-find { position:absolute; right:12px; top:6px; width:min(390px,100% - 24px); }
 .ot-directory, .ot-find, .ot-rewind { background: var(--panel); color: var(--text); box-sizing: border-box; padding: 6px; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 5px 24px #0002; }
-.ot-find { display: flex; align-items: center; width: min(100%, 390px); padding: 2px 4px 2px 10px; font-size: 12px; color: var(--muted); gap: 2px; }
+.ot-find { display: flex; flex-wrap: wrap; align-items: center; position: relative; width: min(100%, 390px); padding: 3px 4px 4px; font-size: 12px; color: var(--muted); gap: 2px; }
+.ot-find > input { flex: 1 1 0; }
+.ot-find-scope { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; padding: 3px 6px 0; border-top: 1px solid var(--line); box-sizing: border-box; min-height: 24px; }
+.ot-find-scope button { font-size: inherit; color: var(--accent); padding: 3px 5px; }
+.ot-find-scope .ot-find-retry { margin-left: auto; color: var(--danger); }
+.ot-find-options[aria-expanded=true] { color: var(--accent); background: var(--oc-tint); }
+.ot-find-menu { position: absolute; z-index: 1; top: calc(100% + 4px); left: 0; display: grid; width: min(100%, 240px); max-height: min(55cqh, 300px); overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); box-shadow: 0 5px 24px #0002; box-sizing: border-box; }
+.ot-find-menu strong { color: var(--muted); padding: 6px; font-weight: 500; }
+.ot-find-menu label + strong { margin-top: 4px; border-top: 1px solid var(--line); }
+.ot-find-menu label { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 7px; font-size: 13px; cursor: pointer; }
+.ot-find-menu label:hover { background: var(--hover); }
+.ot-navigation .ot-find .ot-find-menu input { flex: none; width: 14px; height: 14px; padding: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.ot-navigation .ot-find .ot-find-menu input:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .ot-find > span { padding: 0 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ot-navigation input, .ot-rewind select { font: inherit; background: var(--bg); border-radius: 7px; min-width: 0; width: 100%; padding: 6px 8px; border: 1px solid var(--line); outline-color: var(--accent); }
 .ot-navigation .ot-find input { background: none; border: none; outline: none; color: var(--text); font-size: 13px; }

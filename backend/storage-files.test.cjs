@@ -35,6 +35,7 @@ test('按所属目录统计文件大小，数据库包含侧文件，缓存和�
   const groups = {
     conversations:['data/conversations.sqlite','data/conversations.sqlite-wal','data/conversations.sqlite-shm'],
     changes:['data/changes.sqlite','data/changes.sqlite-wal'],
+    'search-index':['data/search-index/agy.sqlite','data/search-index/hermes.sqlite-wal'],
     runtime:['data/runtime/sessions/p/session.jsonl','data/runtime/blobs/image'],
     data:['data/desktop/Local Storage/drafts','data/changes.sqlite.bak','data/plugin-runtime/package.json'],
     resources:['home/.omp/agent/resources/model.bin'],

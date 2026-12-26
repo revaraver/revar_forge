@@ -32,6 +32,68 @@ function fixture() {
   return env
 }
 
+test('search 只接受当前分支最后一次真实用户提问中可见且连续的字面关键词',async()=>{
+  const env=fixture(), {branch,calls,ctx,run}=env
+  const latest=user([{type:'text',text:'请查 A[b].C 甲<system-reminder id="1">运行目录</system-reminder>乙'},
+    {type:'text',text:'<system-notice>提醒</system-notice>第二项'}, {type:'image',text:'附件'},
+    {type:'text',text:'隐藏',hidden:true},{type:'text',text:'抹除',redacted:true},
+    {type:'text',text:'机密',private:true},{type:'text',text:'内部',visibility:'private'},
+    {type:'text',text:'不显示',display:false},{type:'text',text:'代发',attribution:'agent'}])
+  branch.push(user('上轮'),latest,{message:{role:'toolResult',content:'工具'}},
+    {message:{role:'assistant',content:'助手'}},{type:'custom_message',customType:'forge-contact-reply',content:'回送'},
+    {type:'branch_summary',summary:'摘要'},{message:{role:'user',content:'合成',synthetic:true}},
+    {...user('隐藏条目'),hidden:true},{...user('代理'),attribution:'agent'},
+    {message:{role:'user',content:'代理',attribution:'agent'}},{message:{role:'system',content:'系统'}})
+  for (const query of [undefined,'   ','上轮','工具','助手','回送','代理','系统','运行目录','提醒','隐藏','合成','抹除',
+    '附件','不显示','代发','摘要','甲乙','机密','内部','乙\n第二项','a.*c']) {
+    await assert.rejects(run({action:'search',query}),/query/)
+  }
+  await assert.rejects(run({action:'search',query:'第二项',source:'unknown'}),/source/)
+  await assert.rejects(run({action:'search',query:'长'.repeat(513)}),/512/)
+  await assert.rejects(run({action:'context'}),/ticket/)
+  assert.equal(calls.length,0)
+  env.respond=()=>({items:[],incomplete:[],hasMore:false,cursor:null})
+  await run({action:'search',query:' a[B].c ',source:'hermes',cursor:'next'})
+  const {callId,...payload}=calls[0]
+  assert.ok(callId)
+  assert.deepEqual(payload,{action:'search',query:'a[B].c',source:'hermes',cursor:'next',turn:latest.id})
+  const search={action:'search',query:'第二项'}, context={action:'context',ticket:'receipt'}
+  ctx.agent.kind='child'
+  for (const input of [search,context]) await assert.rejects(run(input),/主会话/)
+  ctx.agent.kind='main'
+  for (const barrier of [{customType:'forge-contact'},{message:{customType:'forge-contact'}},{type:'reset_boundary'}]) {
+    branch.push(barrier)
+    for (const input of [search,context]) await assert.rejects(run(input))
+    branch.pop()
+  }
+  branch.push(user([{type:'image'}]))
+  await assert.rejects(run(search),/query/)
+  assert.equal(calls.length,1)
+})
+
+test('搜索和回看记录即使带有创建或预读字段，也不能为 ID 授权或代替预读',async()=>{
+  for (const action of ['search','context']) {
+    const {branch,run,sessionId}=fixture(), other=randomUUID()
+    branch.push(user(`查看 legacy:${other} 和 hermes:${other} <system-notice>${other}</system-notice>`))
+    for (const id of [sessionId,other]) branch.push(history(id,{details:{action,sessionId:id,created:true,status:'review_required'}}))
+    await assert.rejects(run({sessionId:other,readHistory:false}),/完整会话 ID/)
+    assert.equal((await run()).status,'review_required')
+  }
+})
+
+test('search 与 context 等待期间切换会话、切换用户轮次或中止都不返回结果',async()=>{
+  for (const input of [{action:'search',query:'联系'},{action:'context',ticket:'hit'}]) {
+    const env=fixture(), {ctx,branch,run}=env
+    const controller=new AbortController()
+    env.respond=()=>{controller.abort();return {messages}}
+    await assert.rejects(run(input,controller.signal),{name:'AbortError'})
+    env.respond=()=>{branch.push(user('联系'));return {messages}}
+    await assert.rejects(run(input),/切换/)
+    env.respond=()=>{ctx.sessionManager.getSessionId=randomUUID;return {messages}}
+    await assert.rejects(run(input),/切换/)
+  }
+})
+
 test('send 和 steer 默认预读最新页，核对前未发送，确认后同一轮不重复预读',async()=>{
   for (const action of ['send','steer']) {
     const {tool,sessionId,calls,branch,run,page} = fixture()
@@ -203,7 +265,10 @@ test('工具经私有通道投递，异步回送去重，忙时引导，空闲�
     jobs:{chatMessage:item=>sent.push(item)}}
   const owners = new Map([[source.sid,source],[target.sid,target]])
   const savedMessages = []
+  const match={id:target.sid,source:'omp',title:'处理情况',snippet:'确认完成',eid:'original'}
   const chat = createChat({owners,workers:owners,group:()=>false,isShuttingDown:()=>false,
+    conversationSearch:{search:async()=>({items:[match],incomplete:[],hasMore:false}),
+      context:async(item,query)=>{assert.equal(item,match);assert.equal(query,'确认');return {messages}}},
     rows:async()=>[{id:target.sid,source:'omp',file:'in-memory'}],
     historyPages:{offline:async()=>({messages:savedMessages})}})
   source.chatRequest = (payload,sid)=>chat.request(source,payload,sid)
@@ -257,6 +322,9 @@ test('工具经私有通道投递，异步回送去重，忙时引导，空闲�
   assert.equal(sent[0].listen,false)
   savedMessages.push({role:'assistant',content:'已处理'})
   branch.push(user('再确认一下'))
+  const hits=await invoke({action:'search',query:'确认'})
+  const nearby=await invoke({action:'context',ticket:hits.items[0].ticket})
+  assert.deepEqual(nearby,{id:target.sid,source:'omp',messages})
   const review = await invoke({})
   assert.equal(review.status,'review_required')
   assert.deepEqual(review.messages,[{role:'assistant',text:'已处理'}])

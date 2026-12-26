@@ -1,0 +1,6 @@
+{
+  "name": "project-archive",
+  "displayName": "项目中心",
+  "version": "1.0.0",
+  "description": "跨对话查找、创建和归档项目，原地登记已有文件，按项目选择本地快照或 GitHub 备份。"
+}

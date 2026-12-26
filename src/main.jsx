@@ -3,6 +3,7 @@ import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Anvil,PanelLeft,PanelRight,FolderOpen,ArrowUpRight,SquarePen,Clock3,Archive,LoaderCircle,RotateCw,Unplug,LockKeyhole} from 'lucide-react'
 import Preferences from './Preferences.jsx'
+import {initUiFont} from './uiFont.js'
 import CommandRegistration from './CommandRegistration.jsx'
 import {runWorkerAction} from './ProcessControls.jsx'
 import {openDatabase,prepareDesktopExit,saveInitialDraft} from './commandDrafts.js'
@@ -69,90 +70,116 @@ function Welcome({sourceLabel,sessions,onNew,select,toast,info,settings,sources}
 function ChatHost({session,onVisit,onLocateSession,onFork,toast,openTab,inherit,loaded,refresh,children}){
   const config=useScope(session.source==='hermes'?undefined:session,toast)
   const {id,cwd,source,file}=session
-  const [pending,pendingSet]=useState([]),[error,fail]=useState(''),[attempt,retry]=useState(0)
+  const [pending,pendingSet]=useState([])
   const legacy=source==='omp-legacy'
   const readonly=legacy||source==='agy'||source==='hermes'||session.held===true
-  const reloading=useRef(false)
+  const request=useRef(null),pane=useRef(null)
   const detachedKey='detached.'+id
   const [detached,detach]=useState(()=>get(detachedKey,false))
   const params={id,cwd,sid:session.sid||(!session.fresh?id:undefined)}
   const cached=()=>{
     const entry=!readonly&&!detached?chats.peek(params):null
-    return entry?.offline && (session.live || entry.revision!==session.updated) ? null : entry
+    return entry?.loading || entry?.offline && (session.live || entry.revision!==session.updated) ? null : entry
   }
-  const [view,setView]=useState(cached)
-  const mounted=useRef(false)
+  const [{view,version,refreshing,error},show]=useState(()=>({view:cached(),version:0}))
   const activate=useCallback(async (model,existingOnly=false)=>{
     if(readonly)throw Error('只读历史无法启动会话进程')
+    const ticket=request.current
+    if(!ticket||ticket.refreshing)throw Error('会话正在更新，请稍后重试')
     const entry=await chats.connect({...params,restoreModel:model,existingOnly})
-    if(!entry.store||entry.sid!==params.sid)throw Error('会话已变化，请重新打开')
-    if(mounted.current){setView(entry);loaded?.({id,sid:entry.sid})}
+    if(entry.sid!==params.sid||chats.peek(params)!==entry)throw Error('会话已变化，请重新打开')
+    if(request.current===ticket){show(old=>({...old,view:entry}));loaded?.({id,sid:entry.sid})}
     return entry
   },[id,cwd,params.sid,loaded,readonly])
   useEffect(()=>{
-    if(view?.offline&&session.live&&!detached)activate(undefined,true).catch(()=>{})
-  },[view,session.live,detached,activate])
-  useEffect(()=>{
-    mounted.current=true
-    let live=true;fail('');pendingSet([])
-    const previous=cached()
-    setView(previous)
-    const handle=api.on(e=>{
-      if(e.id!==id)return
-      if(e.type==='workerDetached'){
-        live=false;reloading.current=false;setView(null);loaded?.(null);pendingSet([])
-        put(detachedKey,true);detach(true);return
-      }
-      if(e.type==='reload'){
-        // Clear the old snapshot in the same render as the key change. Otherwise
-        // Chat mounts once with stale messages and sends RPCs to a closed worker.
-        live=false
-        reloading.current=e.rewind?'rewind':true
-        localStorage.removeItem('forge.'+detachedKey);detach(false)
-        setView(null);loaded?.(null)
-        retry(x=>x+1)
-        return
-      }
-      const f=e.frame;if(e.type!=='rpc'||f?.type!=='extension_ui_request')return
-      if(f.method==='cancel')pendingSet(ls=>ls.filter(x=>x.id!==f.targetId))
-      if(['select','confirm','input','editor','ask','form'].includes(f.method))pendingSet(ls=>[...ls.filter(x=>x.id!==f.id),f])
-    })
-    if(detached&&!readonly)return ()=>{mounted.current=false;live=false;handle()}
+    if(view?.offline&&session.live&&!detached&&!refreshing)activate(undefined,true).catch(()=>{})
+  },[view,session.live,detached,refreshing,activate])
+  function open(reason){
+    const ticket=request.current={refreshing:!!reason}
+    if(reason||error)pendingSet([])
+    if(reason){
+      localStorage.removeItem('forge.'+detachedKey);detach(false);loaded?.(null)
+      show(old=>({...old,refreshing:reason,error:''}))
+    }else if(error||readonly&&view)show({view:null,version})
     async function load(){
       if(source==='agy'||source==='hermes'){
         const archive=await call(source==='hermes'?'hermesRead':'agyRead',{id});return {archive,messages:archive.messages,pending:[],busy:false}
       }
       if(legacy)return chats.connect({...params,historyFile:file,revision:session.changed ?? session.updated})
       if(readonly)return {messages:await call('transcript',{file}),pending:[],busy:false}
+      // A rewind has already committed on the running worker. Never start a
+      // replacement or replay a prompt to recover a missing acknowledgement.
+      if(reason==='rewind')return chats.connect({...params,existingOnly:true})
+      if(reason)return chats.connect(params)
+      const previous=cached()
       if(previous)return previous
-      if(file && params.sid && !session.fresh && !reloading.current){
+      if(file && params.sid && !session.fresh){
         if(session.live){
           try{return await chats.connect({...params,existingOnly:true})}
-          catch(error){if(!live)throw error}
+          catch(error){if(request.current!==ticket)throw error}
         }
         return chats.connect({...params,historyFile:file,revision:session.updated})
       }
       return chats.connect(params)
     }
     load().then(value=>{
-      if(!live)return
-      setView(value);loaded?.({id,sid:value.sid,archive:value.archive,offline:!!value.offline,activate:value.offline&&!readonly?activate:undefined})
-      if(reloading.current===true&&!readonly&&!value.offline)toast('当前会话已重新连接')
-      reloading.current=false
+      if(request.current!==ticket)return
+      if(value.store&&chats.peek(params)!==value)throw Error('会话进程已变化，请重新连接')
+      const tail=value.offline&&!readonly ? value.store.messages.at(-1) : null
+      const lastReplyAt=tail?.role==='assistant' && (tail.stopReason==='stop'||tail.stopReason==='end_turn') && !tail.errorMessage ? tail.timestamp : undefined
+      ticket.refreshing=false
+      // Publish the new store and its React key together. Until this commit the
+      // previous timeline remains mounted, including its scroll position.
+      show(old=>({view:value,version:reason?old.version+1:old.version}))
+      loaded?.({id,sid:value.sid,archive:value.archive,offline:!!value.offline,lastReplyAt,activate:value.offline&&!readonly?activate:undefined})
+      if(reason==='reload'&&loaded&&!readonly&&!value.offline)toast('当前会话已重新连接')
     }).catch(e=>{
-      if(!live)return
-      loaded?.(null);fail(clean(e))
+      if(request.current!==ticket)return
+      loaded?.(null);show(old=>({...old,error:clean(e)}))
       if(!readonly&&loaded)window.dispatchEvent(new CustomEvent('forge:chat-error',{detail:{id,kind:'open',message:clean(e)}}))
-      if(reloading.current)toast('会话重连失败 · '+clean(e))
     })
-    return ()=>{mounted.current=false;live=false;handle()}
-  },[id,cwd,readonly,attempt,detached,session.changed])
+  }
+  const handle=React.useEffectEvent(e=>{
+    if(e.id!==id)return
+    if(e.type==='workerDetached'){
+      request.current=null;show({view:null,version:0});loaded?.(null);pendingSet([])
+      put(detachedKey,true);detach(true);return
+    }
+    // The cache invalidates first. Subscribe to the replacement synchronously
+    // so even the next IPC frame can join its snapshot, across all split panes.
+    if(e.type==='reload')return open(e.rewind?'rewind':'reload')
+    const f=e.frame;if(e.type!=='rpc'||f?.type!=='extension_ui_request')return
+    if(f.method==='cancel')pendingSet(ls=>ls.filter(x=>x.id!==f.targetId))
+    if(['select','confirm','input','editor','ask','form'].includes(f.method))pendingSet(ls=>[...ls.filter(x=>x.id!==f.id),f])
+  })
+  React.useLayoutEffect(()=>{
+    const off=api.on(handle)
+    if(!detached||readonly)open()
+    return ()=>{request.current=null;off()}
+  },[id,cwd,readonly,readonly&&session.changed])
   if(detached&&!readonly)return <div className="center oc-chat"><Unplug/><p>会话进程已关闭，保留历史和草稿</p>
-    <button className="minor" onClick={()=>{reloading.current=true;localStorage.removeItem('forge.'+detachedKey);detach(false);refresh()}}><RotateCw/>重新连接</button></div>
-  if(error)return <div className="center"><p>{error}</p><button className="minor" onClick={()=>{refresh();onVisit?.({id});retry(x=>x+1)}}><RotateCw/>重新连接</button></div>
-  if(!view)return <div className="center oc-chat"><LoaderCircle className="spin"/><p>{readonly||file?'正在读取历史':session.sid?'正在读取会话记录':'正在连接本机 OMP'}</p>{pending.length>0&&<ChatDialog key={pending[0].id} request={pending[0]} count={pending.length} toast={toast} respond={async(rid,payload)=>{await call('ui',{id,response:{type:'extension_ui_response',id:rid,...payload}});pendingSet(ls=>ls.filter(x=>x.id!==rid))}}/>}</div>
-  return <div className="chat-scope" style={typography(config)} data-showing-agent={children ? true : undefined}>
-    <Chat key={attempt} onLocateSession={onLocateSession} {...{session:{...session,config},sid:view.sid||id,readonly,archive:view.archive,connected:view,openTab,toast}} activate={activate} startupDialogs={pending} onFork={data=>onFork(session,data)} onInherit={text=>inherit(session,text,view.archive)}/>
+    <button className="minor" onClick={()=>{open('reload');refresh()}}><RotateCw/>重新连接</button></div>
+  const retry=()=>{
+    onVisit?.({id})
+    if(refreshing)api.emit({type:'reload',id})
+    else{refresh();open()}
+  }
+  const reconnect=error&&<button className="minor" onClick={retry}><RotateCw/>重新连接</button>
+  const dialog=pending.length>0&&!error&&<ChatDialog key={pending[0].id} request={pending[0]} count={pending.length} toast={toast} respond={async(rid,payload)=>{await call('ui',{id,response:{type:'extension_ui_response',id:rid,...payload}});pendingSet(ls=>ls.filter(x=>x.id!==rid))}}/>
+  if(!view)return error?<div className="center" role="alert"><p>{error}</p>{reconnect}</div>:<div className="center oc-chat"><LoaderCircle className="spin"/><p>{readonly||file?'正在读取历史':session.sid?'正在读取会话记录':'正在连接本机 OMP'}</p>{dialog}</div>
+  function branch(data){
+    const chat=pane.current?.firstElementChild
+    const visible=chat?.checkVisibility()&&(document.activeElement===document.body||chat.contains(document.activeElement))
+    onFork(session,data,visible)
+  }
+  return <div ref={pane} className="chat-scope" style={{...typography(config),position:'relative'}} data-showing-agent={children ? true : undefined}>
+    <Chat key={version} refreshing={!!refreshing} focusOnOpen={!!loaded&&!children&&!refreshing} onLocateSession={onLocateSession} {...{session:{...session,config},sid:view.sid||id,readonly,archive:view.archive,connected:view,openTab,toast}} activate={activate} startupDialogs={pending} onFork={branch} onInherit={text=>inherit(session,text,view.archive)}/>
+    {!children&&(refreshing||error)&&<div style={{position:'absolute',bottom:12,left:12,right:12,margin:'auto',width:'fit-content',maxWidth:'calc(100% - 24px)'}}>
+      {dialog}
+      <div className="oc-notice" role={error?'alert':'status'} style={{background:'var(--panel)',border:'1px solid var(--line)',borderRadius:10,boxShadow:'var(--shadow)',padding:'8px 12px',overflowWrap:'anywhere'}}>
+        {error?<><span>对话同步失败 · {error}</span>{reconnect}</>:<><LoaderCircle className="spin" size={16}/>{refreshing==='rewind'?'正在同步回退后的对话':'正在重新连接会话'}</>}
+      </div>
+    </div>}
     {children}
   </div>
 }
@@ -279,7 +306,11 @@ function App(){
     const media=matchMedia('(prefers-reduced-motion: reduce)')
     let mode='full'
     const update=()=>document.documentElement.dataset.motion=mode==='system'?(media.matches?'reduce':'full'):mode
-    function apply(options){mode=options.motion;update()}
+    function apply(options){
+      document.documentElement.toggleAttribute('data-software-rendering',options.enabled === false)
+      mode=options.motion
+      update()
+    }
     call('desktopOptions').then(apply).catch(toast)
     const off=api.on(e=>{if(e.type==='desktopOptions')apply(e.value)})
     media.addEventListener('change',update)
@@ -341,6 +372,19 @@ function App(){
     })
   },[history,legacy,agy,hermes,legacyEnabled,agyEnabled,hermesEnabled,locals,workers,names,native,tree,info.defaultWork])
   const projects=useMemo(()=>projectCatalog(tree,sessions,sidebar,info.defaultWork),[tree,sessions,sidebar.projects,sidebar.meta,info.defaultWork])
+  // The main window owns source preferences. Pop-outs may have stale local state.
+  const searchScope=useMemo(()=>{
+    if(pop||!info.standalone||!ready)return ''
+    const hidden=[]
+    for(const group of projects.values())if(sidebar.hiddenProjects[group.key]&&group.ids)hidden.push(...group.ids)
+    return JSON.stringify({sources:visibleSources.map(([key])=>key),hidden})
+  },[info.standalone,ready,visibleSources,projects,sidebar.hiddenProjects])
+  useEffect(()=>{
+    if(!searchScope)return
+    call('searchSources',JSON.parse(searchScope)).catch(e=>{
+      if(!/未知操作|上一版后台/.test(clean(e)))toast(e)
+    })
+  },[searchScope,revision,toast])
   const indexing=useRef(new Map())
   // Browsing a folder, opening a picker and cancelling are read-only. Reuse
   // the existing project and its members when the user commits a write.
@@ -503,11 +547,18 @@ function App(){
     setNames(old=>({...old,[s.id]:title}))
     if(workers.some(w=>w.id===s.id&&w.title!==title))call('rpc',{id:s.id,cmd:{type:'set_session_name',name:title}}).catch(toast)
   }
-  async function fork(s,data){
-    await call('adoptFork',{id:s.id,sid:data.sid})
-    if(s.projectId)await call('projectEdit',{action:'assign',id:data.sid,projectId:s.projectId})
-    const branch={...data,id:data.sid,source:'omp',updated:Date.now(),parent:s.id,fresh:!data.file}
-    setLocals(prev=>[branch,...prev]);select(branch);await refresh();toast('已切换到分支，原对话仍保留')
+  function fork(s,data,visible){
+    // The backend has already committed membership. Reflect it while the
+    // scopeChanged scan is still in flight, without a second assignment.
+    if(data.projectId)setTree(prev=>{
+      const key='sid:'+data.sid
+      return prev.members[key]?prev:{...prev,members:{...prev.members,[key]:data.projectId}}
+    })
+    setLocals(prev=>[data,...prev.filter(row=>row.id!==data.id)])
+    if(visible&&currentId.current===active){
+      select(data)
+      toast('已切换到分支，原对话仍保留')
+    }else toast(`已从「${s.title||'原对话'}」创建分支，可在侧栏打开`)
   }
   const openTab=useCallback((tab,options)=>dock.current?.open(tab,options),[])
   function renderAgent(agentId){
@@ -524,7 +575,7 @@ function App(){
       </ChatHost>
     </section>
   }
-  function renderChat(id){
+  function renderChat(id,primary=false){
     const s=id===active?session:sessions.find(x=>x.id===id)
     if(!s)return <div className="center">找不到该会话</div>
     const mode=native[id]
@@ -539,8 +590,8 @@ function App(){
     }
     // A transcript has no live worker subscriptions. Discard it before the first
     // writable render, since Chat attaches in a layout effect before ChatHost loads.
-    return <ChatHost key={`${id}/${s.held===true}`} session={s} {...{toast,refresh,inherit}} openTab={open} onLocateSession={locate} onVisit={id===active?markVisit:undefined} loaded={id===active?setLoaded:undefined} onFork={fork}>
-      {id===active&&(focus?renderCaptain(focus):childConversationId&&renderAgent(childConversationId))}
+    return <ChatHost key={`${id}/${s.held===true}/${s.cwd}`} session={s} {...{toast,refresh,inherit}} openTab={open} onLocateSession={locate} onVisit={primary?markVisit:undefined} loaded={primary?setLoaded:undefined} onFork={fork}>
+      {primary&&(focus?renderCaptain(focus):childConversationId&&renderAgent(childConversationId))}
     </ChatHost>
   }
   function split(s){if(!session)select(s);else if(s.id===active)toast('已在主区域打开');else openTab({kind:'chat',sessionId:s.id,title:s.title})}
@@ -638,7 +689,7 @@ function App(){
       <div className="title-tools" ref={setToolsHost}/>
       {!focus&&!selectedAgent&&current&&!current.busy&&<button className="icon" title="释放当前会话给 CLI" onClick={()=>runWorkerAction(current,'close',toast)}><Unplug/></button>}
       {session&&<><button className="icon" onClick={()=>newSibling(session)} title="新建对话 Ctrl+N"><SquarePen/></button><button className="icon" onClick={()=>dock.current?.toggle()} title="切换工作面板 Ctrl+Shift+B"><PanelRight/></button></>}
-    </header>{session?<TimelineToolbar value={{host:toolsHost,sid:selectedAgent?agentPrefix(focus?.group.id||active)+selectedAgent:focus?.group.sid||loaded?.sid||session.sid||active}}>{renderChat(active)}</TimelineToolbar>:ready?<Welcome sourceLabel={sourceLabel} sessions={listed} select={select} toast={toast} onNew={newSession} info={info} settings={settings} sources={visibleSources}/>:<div className="center"><LoaderCircle className="spin"/>读取本机会话…</div>}</section>}
+    </header>{session?<TimelineToolbar value={{host:toolsHost,sid:selectedAgent?agentPrefix(focus?.group.id||active)+selectedAgent:focus?.group.sid||loaded?.sid||session.sid||active}}>{renderChat(active,true)}</TimelineToolbar>:ready?<Welcome sourceLabel={sourceLabel} sessions={listed} select={select} toast={toast} onNew={newSession} info={info} settings={settings} sources={visibleSources}/>:<div className="center"><LoaderCircle className="spin"/>读取本机会话…</div>}</section>}
     {session&&<Dock key={active} ref={dock} {...dockProps}/>}
     {preferences&&<Preferences tree={settingsTree} {...{sources,visibleSources,setSourcePrefs}} initialSection={preferences.initialSection} initialSearch={preferences.initialSearch} {...{info,theme,setTheme,plugins,toast}} session={preferences.session||session} initialPage={preferences.initialPage} initialScope={preferences.initialScope||'global'} openTab={tab=>{settings(false);openTab(tab)}} close={()=>settings(false)}/>}
     {fuseEditor&&<FuseSettings session={fuseEditor} toast={toast} onClose={()=>editFuse(null)}/>}
@@ -649,7 +700,9 @@ function App(){
   </main></>
 }
 storageReady.then(()=>{
-  if(!query.has('draftsOnly'))createRoot(document.getElementById('root')).render(<App/>)
+  if(query.has('draftsOnly'))return
+  initUiFont()
+  createRoot(document.getElementById('root')).render(<App/>)
 },error=>{
   createRoot(document.getElementById('root')).render(<div className="center">设置与草稿迁移未完成，原数据已保留。{clean(error)}<button onClick={()=>location.reload()}>重试</button></div>)
 })

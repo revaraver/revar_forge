@@ -9,6 +9,7 @@ import { Plan, PlanChip, resultPlan } from './ProgressShelf.jsx'
 import { displayed, elapsed, human, project, stageTimes } from './timelineModel.js'
 import useTimelineWindow from './useTimelineWindow.js'
 import { rowIndex } from './historyPages.mjs'
+import { canForkMessage, rewindBlocked } from './chatRewind.mjs'
 import { replyStart } from './replyStart.mjs'
 import { useStepExpiry } from './stepTiming.js'
 import { Directory, Rewind, useNavigation } from './TimelineNavigation.jsx'
@@ -20,11 +21,12 @@ export { locateMessage } from './TimelineNavigation.jsx'
 const noSubscription = () => () => {}
 const complete = () => 'complete'
 export function useTimeline(props) {
-  const { session, sid, store, compactions, readonly, moving, toast } = props
+  const { session, sid, store, compactions, readonly, moving, refreshing, toast } = props
   useStepExpiry(store)
   useSyncExternalStore(store.history?.subscribe ?? noSubscription, store.history?.status ?? complete)
   const live = !!(store.busy || store.background || store.retrying || store.pending.length)
-  const disabled = !!(live || store.outgoing || store.awaiting || moving || store.compacting || store.failed)
+  const forkDisabled = !!(refreshing || moving || store.forking || store.failed || store.draining)
+  const disabled = forkDisabled || rewindBlocked(store)
   const fold = session.config?.autoFold ?? true
   const boundaries = compactions.map(c => `${c.at}:${c.id}`).join('|')
   const [target, setTarget] = useState(null)
@@ -83,7 +85,7 @@ export function useTimeline(props) {
   const show = useCallback(location => {
     setTarget(location)
     const index = rowIndex(location.key)
-    if (store.history?.before > index) store.history.ensure(index).catch(e => {
+    if (!location.search && store.history?.before > index && store.messages[index]?.deferred) store.history.ensure(index).catch(e => {
       setTarget(current => current === location ? null : current)
       toast(e.message)
     })
@@ -118,7 +120,11 @@ export function useTimeline(props) {
     })
     return () => { cancelled = true }
   }, [seeking, history, reply, show, toast])
-  const navigation = useNavigation({ ...props, model, show, close })
+  const openSearchHit = useCallback(detail => {
+    setMode('find')
+    search.openHit(detail)
+  }, [search.openHit])
+  const navigation = useNavigation({ ...props, model, show, close, openSearchHit })
   const key = target?.search ? search.hit?.key : target?.key
   const { items, expanded, trays, memberParent, turnSummaryAnchor } = useMemo(() => {
     const expanded = new Set()
@@ -193,6 +199,13 @@ export function useTimeline(props) {
       if (absorbed.has(row.key)) return false
       return true
     })
+    // Never present two disjoint pages as adjacent turns.
+    let slot = 0
+    for (const gap of history?.gaps ?? []) {
+      if (!gap.from) continue
+      while (slot < items.length && items[slot].index < gap.from) slot++
+      items.splice(slot++,0,{key:`gap:${gap.to}`,index:gap.from,gap})
+    }
     return { items, expanded, trays, memberParent, turnSummaryAnchor }
   }, [model, overrides, fold, key, store.messages, hoveredTrays, reading])
   const windowTarget = useMemo(() => {
@@ -217,12 +230,12 @@ export function useTimeline(props) {
   }
   const rewind = useCallback(() => {
     if (readonly) return
-    if (disabled) return toast('请等当前任务结束后再回退')
+    if (forkDisabled) return toast('请等当前操作结束后再试')
     const last = model.users.at(-1)
     if (!last) return toast('还没有可回退的消息')
     close()
     setSelected(last.index)
-  }, [model, disabled, readonly, toast, close])
+  }, [model, forkDisabled, readonly, toast, close])
   function keyDown(e) {
     const previous = escape.current
     if (!e.repeat) escape.current = null
@@ -242,9 +255,10 @@ export function useTimeline(props) {
     } else escape.current = e.timeStamp
   }
   useLayoutEffect(() => {
-    if (mode === 'find') search.input.current?.select()
-  }, [mode, search.input])
+    if (!refreshing && mode === 'find') search.input.current?.select()
+  }, [mode, search.input, refreshing])
   useEffect(() => {
+    if (refreshing) return
     function shortcut(e) {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f' || e.defaultPrevented || e.isComposing) return
       const chat = view.scroll.current.closest('.oc-chat')
@@ -255,12 +269,16 @@ export function useTimeline(props) {
       setMode('find')
       search.input.current?.select()
     }
-    function request(e) { if (e.detail?.id === session.id) rewind() }
+    function request(e) {
+      if (e.detail?.id !== session.id) return
+      const focused = document.activeElement?.closest('.oc-chat')
+      if (!focused || focused === view.scroll.current.closest('.oc-chat')) rewind()
+    }
     window.addEventListener('keydown', shortcut)
     window.addEventListener('forge:rewind', request)
     return () => { window.removeEventListener('keydown', shortcut); window.removeEventListener('forge:rewind', request) }
-  }, [rewind, view.scroll, search.input, session.id])
-  return { ...props, ...view, items, model, liveReply, navigation, show, mode, setMode, search, close, disabled, selected, setSelected, selectedDiffKey, openDiffReview, setTrayHovered, keyDown, toggle, pin, expanded, trays, turnSummaryAnchor, target,
+  }, [rewind, view.scroll, search.input, session.id, refreshing])
+  return { ...props, ...view, items, model, liveReply, navigation, show, mode, setMode, search, close, disabled, forkDisabled, selected, setSelected, selectedDiffKey, openDiffReview, setTrayHovered, keyDown, toggle, pin, expanded, trays, turnSummaryAnchor, target,
     overrides, fold, holdRow, reading, goToReply: reply && goToReply, seekingReply: !!seeking }
 }
 
@@ -438,14 +456,15 @@ function Message({ timeline, row, hit, inTray = false, activeInTray = false, foo
   const message = useMemo(() => displayed(original, row.split), [original, row.split])
   const user = human(message)
   // Fork lookup compares the original timestamp and text, including on a joined reply.
-  const fork = user || (row.timing && !row.timing.live) ? branch : undefined
+  const fork = !readonly && (user || row.timing) ? branch : undefined
   const marked = navigation.current.has(row.key)
   // ChatMessage is memoized and tools are updated in place. Snapshot only the
   // calls on this particular visible row to propagate live stream changes.
   const active = row.calls ? new Map(row.calls.map(id => [id, store.tools.get(id)])) : null
   const stages = !inTray && row.group && stageTimes(row.split?.block === 0 ? original : message, row.calls, store, model.results)
   return <>
-    <ChatMessage message={message} streaming={streaming} animate={animate} footerSlot={footerSlot} active={active} resultMap={row.calls ? model.results : null} openTab={open} selectedDiffKey={timeline.selectedDiffKey} onOpenDiffReview={timeline.openDiffReview} readonly={readonly} disabled={disabled} onFork={fork && (row.split?.pictures || row.split?.prefix || row.split?.from != null) ? () => fork(original) : fork} onInherit={inherit} revealMatch={hit?.field.block}
+    <ChatMessage message={message} streaming={streaming} animate={animate} footerSlot={footerSlot} active={active} resultMap={row.calls ? model.results : null} openTab={open} selectedDiffKey={timeline.selectedDiffKey} onOpenDiffReview={timeline.openDiffReview} readonly={readonly}
+      disabled={timeline.forkDisabled || (fork && !canForkMessage(store, row.index))} onFork={fork && message !== original ? () => fork(original) : fork} onInherit={inherit} revealMatch={hit?.field.block}
       liveReply={row === timeline.liveReply} inlineProgress={row === timeline.liveReply && timeline.inlineProgress}
       process={row.step!=null || row.progress || inTray ? {live:row.live, active: inTray ? activeInTray : (row.active || timeline.session.config?.autoFold===false), manual:timeline.overrides.get(row.key)?.open, inTray} : undefined}
       onExpand={open => {
@@ -535,6 +554,15 @@ function TurnFilesCard({ totalRow, timeline }) {
 
 function Unit({ row, timeline, renderCompaction, afterSlot }) {
   const { search, target, store, compactions, turnSummaryAnchor } = timeline
+  if (row.gap) {
+    const history = store.history
+    return <div className="ot-unit ot-history-gap" data-unit={row.key}>
+      <button className="minor" disabled={history.loading} onClick={()=>history.reveal(row.gap.from).catch(e=>timeline.toast(e.message))}>
+        {history.loading ? '正在读取历史…' : '加载中间的对话'}
+      </button>
+      <button className="minor" disabled={history.loading} onClick={()=>history.reveal(row.gap.to-1).catch(e=>timeline.toast(e.message))}>从后往前加载</button>
+    </div>
+  }
   const hit = search.hit?.key === row.key ? search.hit : undefined
   const user = !row.header && row.card == null && human(store.messages[row.index])
   const located = !target?.quiet && target?.key === row.key && target.offset == null && (!target.search || !!hit)
@@ -562,7 +590,7 @@ export function Timeline({ timeline, renderCompaction, empty, header, children }
         <button className="icon" title="消息书签" aria-pressed={mode === 'marks' || mode === 'all'} onClick={() => mode === 'marks' ? close() : setMode('marks')}><Bookmark/></button>
   </>
   return <>
-    {toolbar?.host && toolbar.sid===timeline.sid && !empty && createPortal(controls,toolbar.host)}
+    {!timeline.refreshing && toolbar?.host && toolbar.sid===timeline.sid && !empty && createPortal(controls,toolbar.host)}
     {(!empty || mode) && (!toolbar || mode) && <div className={'ot-navigation'+(toolbar?' ot-overlay':'')}>
       {mode==='find'?<FindBar search={search} close={close}/>:!toolbar && controls}
       {directory && <Directory timeline={timeline} mode={mode} setMode={setMode} close={close}/>}
@@ -572,7 +600,7 @@ export function Timeline({ timeline, renderCompaction, empty, header, children }
     <div className="oc-scroll ot-scroll" ref={scroll} onScroll={onScroll} onWheel={timeline.onWheel}>
       <div className="oc-flow" ref={flow}>
         {start === 0 && header}
-        {start === 0 && !!timeline.store.history?.before && <button className="minor" disabled={timeline.store.history.loading}
+        {start === 0 && !!timeline.store.history?.earliest && <button className="minor" disabled={timeline.store.history.loading}
           onClick={()=>timeline.store.history.ensure().catch(()=>{})}>
           {timeline.store.history.error ? `${timeline.store.history.error} · 重试` : timeline.store.history.loading ? '正在读取历史…' : '更早的对话已隐藏 · 向上滚动加载'}
         </button>}
@@ -584,6 +612,6 @@ export function Timeline({ timeline, renderCompaction, empty, header, children }
       </div>
     </div>
     </div>
-    {selected != null && <Rewind timeline={timeline} selected={selected} dismiss={() => setSelected(null)}/>}
+    {!timeline.refreshing && selected != null && <Rewind timeline={timeline} selected={selected} dismiss={() => setSelected(null)}/>}
   </>
 }

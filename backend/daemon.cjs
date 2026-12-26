@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
 const {createInterface} = require('node:readline');
-const {dataDir, ompPath, standalone, sessions, agent, primary} = require('./locations.cjs');
+const {dataDir, ompPath, standalone, sessions, agent, primary, legacyAgent} = require('./locations.cjs');
 fs.mkdirSync(dataDir,{recursive:true});
 const descriptor = path.join(dataDir,'broker.json');
 const pipe = `\\\\.\\pipe\\forge-omp-${randomUUID()}`;
@@ -56,15 +56,23 @@ if(primary){
 methods.refreshConversationStorage=async()=>{await storage?.checkpoint(true);return methods.conversationStorageStatus()};
 workspace = require('./workspace.cjs')(ctx);
 compactions = require('./compactions.cjs')(ctx);
+ctx.recordContext=compactions.recordContext;
+ctx.forkPolicy=(cwd,sid,next)=>changes.forkPolicy(cwd,sid,next);
+const history=require('./history.cjs')(ctx);
+if(standalone){
+  const external=legacyAgent && path.isAbsolute(legacyAgent) && path.relative(agent,legacyAgent) ? legacyAgent : undefined;
+  const search=ctx.conversationSearch=require('./conversation-search.cjs').createConversationSearch({...ctx,history,legacyAgent:external});
+  Object.assign(methods,{searchSources:search.configure,searchIndex:search.searchIndex,archiveSearch:search.archiveSearch});
+}
 const omp=require('./omp.cjs')(ctx);
 const services=require('./mcp-services.cjs').createManager(ctx,omp);
 Object.assign(methods,services.api);
 ctx.pluginInUse=omp.pluginInUse;
 ctx.editFuseProject=omp.editFuseProject;
 changes = require('./changes.cjs')({...ctx,fuseParent:omp.fuseParent});
-Object.assign(methods,workspace,require('./services.cjs')(ctx),require('./history.cjs')(ctx),require('./agy.cjs'),omp,
+Object.assign(methods,workspace,require('./services.cjs')(ctx),history,require('./agy.cjs'),omp,
   require('../plugins/conversation-memo/index.cjs')(ctx),require('./scopes.cjs')(ctx),require('./plugins.cjs')(ctx),require('./sidecars.cjs')(ctx),changes,
-  {compactions:compactions.compactions,projectUsage:compactions.projectUsage});
+  {compactions:compactions.compactions,compactionContext:compactions.compactionContext,projectUsage:compactions.projectUsage});
 const server = net.createServer(socket=>{
   peers.add(socket);
   socket.cliOwner=false;
@@ -120,6 +128,7 @@ methods.shutdown=async()=>{
     await waitForClose(omp.drain(),'OMP 进程');
     await services.close();
     await changes.close();
+    await ctx.conversationSearch?.close();
     await storage?.close();
     setTimeout(shutdown,100);
   }catch(error){shuttingDown=false;throw error;}

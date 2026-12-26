@@ -22,5 +22,5 @@ if (!entry || !isAbsolute(entry) || !/\.[cm]?js$/i.test(entry) || !statSync(entr
 }
 delete process.env.OBSIDIAN_API_KEY
 delete process.env.COLAB_ACCESS_TOKEN
-process.argv = [process.execPath, entry, '--isolated', '--no-usage-statistics', '--no-performance-crux']
+process.argv = [process.execPath, entry, '--isolated', '--headless', '--no-usage-statistics', '--no-performance-crux']
 await import(pathToFileURL(entry).href)

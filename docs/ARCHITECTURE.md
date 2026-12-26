@@ -20,10 +20,12 @@
 
 - **压缩提示**　`forge-compaction.ts` 的 `session_before_compact` 为本地 `context-full` 准备基线和 `summaryBudget`，`session.compacting` 调用 `compaction-prompt.ts` 的 `buildCompactionPrompt`。集成验证见 `compaction-smoke.cjs`。
 - **约束漏项或被改写**　`inspectBranch` 沿当前分支逐代调用 `reconcile`，按编号和用户原文核对变更。增量摘要省略的旧项继续继承。`session_compact` 做校验，`context` 用 `projectMemory`、`guardedSummary` 的结果替换上下文副本，保留原日志。查 `forge-compaction.test.cjs`。
+- **校验提示与后续决定**　句尾中文冒号、句号的差异沿用原文。格式异常留在原日志和 `/forge-p0 详情`，不再抄进后续摘要。完整增量摘要按编号隔离异常执行记录。用户后续更改决定时，可按提示的轮次用 `forge_recall turn` 核对原话。相关话题只作回查线索，不授予权限，也不会自动撤销其他限制。
 - **旧会话持续增长**　查看最新软压缩的 `preserveData.forgeCompaction.version`。OMP 19.6 会把旧字段合并回结果，`session_before_compact` 只剔除本次请求继承的 Forge 旧字段。检查旧版升级后能否写入第 2 版并保留其他扩展的数据。编号上限包含已归档和撤销的历史编号。
 - **冷档缺失**　`summary-memory.ts` 的 `updateMemory` 按容量、执行依据和近期记录筛选较早的单次交付。`materialize` 经 `milestone-store.ts` 读写校验。私有 `home/.omp/agent/forge-milestones/<会话 ID>/` 下的冷档可从当前分支重建，归档失败时保留原文。查 `summary-memory.test.cjs`、`milestone-store.test.cjs`。
 - **回查**　用 `/forge-p0` 看常驻和冷档计数，`/forge-p0 详情`、`/forge-p0 冷档` 查当前分支。`forge_recall` 的 `milestone` 按编号查完整常驻或冷记录，关键词和 `*` 只查冷档。用 `query` 和 `turn` 核对原始发言。查 `forge-recall.test.cjs`、`recall-smoke.cjs`。
 - **压缩后注入用户原话**　在「设置 → 配置与插件 → 全局 → 模型与上下文」设置，默认关闭。新对话和未单独设置的旧分支在下次本地软压缩时读取全局值。`/forge-p0 原文` 查看当前分支设置和来源，`/forge-p0 原文 on` 或 `/forge-p0 原文 off` 固定本分支选择，`/forge-p0 原文 default` 恢复跟随全局。开启时，近期完整对话和工具结果与较早原话共用原有保留预算。优先保留用户发言和短追问所指的回复，长引用可能节选。按摘录中的编号用 `forge_recall turn` 回查。切换不会改写已有摘要或关闭 P0 保护。
+- **查看压缩后的上下文**　展开压缩卡片，默认显示「压缩摘要」。切换到「完整上下文」可分类或按原始顺序检查压缩后首次主模型请求，支持搜索和复制。快照取自 FOMP 发送前，后续供应商适配或网关改写可能改变内容。历史原话放在 `<historical_excerpts>` 内，沿用中文轮次和角色标识，不构成新授权。没有快照的旧记录可在会话已连接、保留计划可用时按原预算和当前分词规则重建摘录，重建结果不代表当时完整请求。查看不会主动连接模型。
 - **压缩期间发送卡住**　查 `compact-queue.cjs` 的 `intercept`、`flush` 和 `compact-queue.test.cjs`。压缩进度与重连记录见 `compactions.cjs` 的 `observe`、`remember` 和 `session-events.test.cjs`。
 
 ## 存储

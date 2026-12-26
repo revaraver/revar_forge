@@ -6,6 +6,40 @@ const {unpackRelease,checkRelease:checkTree}=require('./update-unpack.cjs')
 const {applyDelta}=require('./update-delta.cjs')
 const {digestTree,handoff}=require('./update-install.cjs')
 
+// Release prose is optional, unsigned display text. Never attach it to a manifest.
+const maxResponse=512*1024,maxNotes=4000
+async function readNotes(fetch,version,signal){
+  const tag=`v${version}`,url=`https://api.github.com/repos/revaraver/revar_forge/releases/tags/${tag}`
+  const response=await fetch(url,{signal,credentials:'omit',redirect:'manual',referrerPolicy:'no-referrer',
+    cache:'no-store',bypassCustomProtocolHandlers:true,headers:{'User-Agent':'revar_forge',Accept:'application/vnd.github+json'}})
+  const reader=response.body?.getReader()
+  if(!reader)return null
+  try{
+    if(response.status!==200||response.redirected||(response.url&&response.url!==url)||
+      Number(response.headers.get('content-length'))>maxResponse)return null
+    const decoder=new TextDecoder('utf-8',{fatal:true})
+    let text='',bytes=0
+    for(;;){
+      signal.throwIfAborted()
+      const {done,value}=await reader.read()
+      if(done)break
+      bytes+=value.byteLength
+      if(bytes>maxResponse)return null
+      text+=decoder.decode(value,{stream:true})
+    }
+    const data=JSON.parse(text+decoder.decode())
+    if(data?.tag_name!==tag||data.draft||data.prerelease||typeof data.body!=='string')return null
+    const body=data.body.replace(/\r\n?/g,'\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim()
+    if(!body)return null
+    let end=0,count=0
+    for(const char of body){
+      if(++count>maxNotes)return {version,body:body.slice(0,end),truncated:true}
+      end+=char.length
+    }
+    return {version,body,truncated:false}
+  }finally{reader.cancel().catch(()=>{})}
+}
+
 // The renderer can request actions, never specify a repository, executable,
 // destination or version. Only an assembled release can replace itself.
 module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,reveal,
@@ -14,6 +48,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   const release=forgeChannel==='release'&&fs.existsSync(path.join(root,'.forge-standalone'))&&
     !fs.existsSync(path.join(root,'.git'))&&path.basename(root)!=='.forge-runtime-standalone'
   let manifest,full,transfer,staged,saved,handedOff=false
+  let notes,notesController
   let state={current,release,stage:'idle'}
   const result=path.join(dataDir,'client-update-result.json')
   function status(){
@@ -32,6 +67,16 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   }
   async function run(action){
     if(action==='status')return status()
+    if(action==='notes'){
+      if(!manifest)return null
+      if(!notes){
+        notesController=new AbortController()
+        const signal=AbortSignal.any([notesController.signal,AbortSignal.timeout(4000)])
+        notes=Promise.race([readNotes(fetch,manifest.version,signal),
+          new Promise(resolve=>signal.addEventListener('abort',()=>resolve(null),{once:true}))]).catch(()=>null)
+      }
+      return notes
+    }
     if(action==='cancel'&&transfer&&['checking','downloading'].includes(state.stage)){
       transfer.abort()
       return state
@@ -53,6 +98,8 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     try{
       if(checking){
         full=manifest=saved=null
+        notesController?.abort()
+        notes=null
         set('checking')
         full=await checkRelease({current,publicKey,fetch,signal})
         if(!full)return set('current')
@@ -117,6 +164,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   }
   function close(){
     transfer?.abort()
+    notesController?.abort()
     if(!handedOff&&staged)fs.rmSync(staged.work,{recursive:true,force:true})
   }
   return {run,assertReady,apply,close}

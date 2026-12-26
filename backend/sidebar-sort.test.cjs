@@ -28,6 +28,29 @@ test('update and prompt clocks are independent and neither sort promotes busy se
   assert.deepEqual(order(rows, 'last_user_prompt'), ['user', 'reply', 'running'])
 })
 
+test('Hermes keeps Home and messaging around real projects and restores the overview after a lane is filtered out', async () => {
+  const { hermesRows } = await import('../src/hermesSidebar.mjs')
+  const projects = [{key:'home', home:true}, {key:'older'}, {key:'fresh', name:'Client'}, {key:'empty'},
+    {key:'chat', messaging:true}, {key:'pinned-chat', messaging:true}]
+  const groups = new Map([
+    ['chat', [{key:'platform'}]],
+    ['fresh', [{key:'change',session:{hermesLane:{key:'branch',repo:'client',name:'dev'}}},
+      {key:'main',session:{hermesLane:{key:'trunk',repo:'client',name:'main'}}}]],
+    ['older', [{key:'old'}]], ['home', [{key:'note'}]],
+  ])
+  function render(options) {
+    const rows = []
+    hermesRows({projects, groups, rows, closed:{branch:true}, append:entry => rows.push(entry),
+      appendFolder:folder => rows.push(folder), ...options})
+    return rows.map(row => row.back ? `返回 ${row.name}` : row.name || row.key)
+  }
+  assert.deepEqual(render({groupBy:'default'}), ['home','older','Client','empty','chat'])
+  assert.deepEqual(render({groupBy:'project'}), ['home','Client','older','empty','chat'])
+  assert.deepEqual(render({entered:'fresh'}), ['返回 Client','client / dev','client / main','main'])
+  groups.delete('fresh')
+  assert.deepEqual(render({entered:'fresh',filtered:true}), ['home','older','chat'])
+})
+
 test('legacy recent layouts retain rank zero, explicit choices win after reload', () => {
   const legacy = sidebar.sidebarLayout({ recent: true, meta: { a: { order: 0 }, b: { pinOrder: 0 } } })
   assert.equal(legacy.groupBy, 'none')

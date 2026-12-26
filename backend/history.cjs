@@ -179,7 +179,7 @@ async function branch(file, project, legacyAgent) {
 async function readBranch(handle, project) {
   const nodes = new Map();
   const intents = new Map();
-  let leaf, header;
+  let leaf, header, last, fallback;
   const lines=createInterface({input:handle.createReadStream({autoClose:false}),crlfDelay:Infinity});
   try {
     for await (const line of lines) {
@@ -195,12 +195,15 @@ async function readBranch(handle, project) {
         intents.set(entry.data.toolCallId, entry.data.intent.trim());
       }
       const m = asMessage(entry);
-      const previous = Object.hasOwn(entry, 'parentId') ? entry.parentId : leaf;
-      leaf = entry.id ?? nodes.size;
-      nodes.set(leaf, {previous, message: m});
+      const previous = Object.hasOwn(entry, 'parentId') ? entry.parentId : last;
+      last = entry.id ?? nodes.size;
+      nodes.set(last, {previous, message: m});
+      leaf = entry.activeLeafId === undefined ? last : entry.activeLeafId;
+      if (leaf === last) fallback = leaf;
     }
   } finally { lines.close(); }
   const result = [];
+  if (leaf != null && !nodes.has(leaf)) leaf = fallback;
   while (nodes.has(leaf)) {
     const {message: m, previous} = nodes.get(leaf);
     nodes.delete(leaf);
@@ -363,7 +366,7 @@ export default async function () {
   } finally { await fs.rm(temp, {recursive:true, force:true}); }
 }
 
-function createProjectIndex(root, legacyAgent, storage) {
+function createProjectIndex(root, legacyAgent, storage, {strict = false} = {}) {
   let cache = new Map(), scanning;
 
   async function scan() {
@@ -374,7 +377,8 @@ function createProjectIndex(root, legacyAgent, storage) {
       if (legacyAgent && path.relative(root, await fs.realpath(root))) throw Error('旧历史目录不能包含符号链接');
       dirs = await fs.readdir(root, {withFileTypes:true});
     } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
+      // A persistent index may prune absent sessions only after a complete scan.
+      if (strict || err.code !== 'ENOENT') throw err;
       dirs = [];
     }
     const files = [], next = new Map();
@@ -385,16 +389,18 @@ function createProjectIndex(root, legacyAgent, storage) {
         for (const f of await fs.readdir(bucket, {withFileTypes:true})) {
           if (f.isFile() && f.name.endsWith('.jsonl')) files.push(path.join(bucket, f.name));
         }
-      } catch (err) { if (!['ENOENT','EACCES','EPERM'].includes(err.code)) throw err; }
+      } catch (err) { if (strict || !['ENOENT','EACCES','EPERM'].includes(err.code)) throw err; }
     });
     await parallel(files, 16, async file => {
       try {
         const stat = await fs.lstat(file);
         if (!stat.isFile()) return;
         let r = primary ? cache.get(file) : storage?.record(file,stat) || cache.get(file);
-        if (!r || stat.mtimeMs !== r.row.updated || stat.size !== r.size || stat.ctimeMs !== r.changed) r = await sample(file, stat, legacyAgent);
+        if (!r || stat.mtimeMs !== r.row.updated || stat.size !== r.size || stat.ctimeMs !== r.changed ||
+            (strict && (r.stat.dev !== stat.dev || r.stat.ino !== stat.ino))) r = await sample(file, stat, legacyAgent);
+        if (r && strict) r.stat = stat;
         if (r) next.set(file, r);
-      } catch (err) { if (!['ENOENT','EACCES','EPERM','EBUSY'].includes(err.code)) throw err; }
+      } catch (err) { if (strict || !['ENOENT','EACCES','EPERM','EBUSY'].includes(err.code)) throw err; }
     });
     cache = next;
     // Keep the stat cache disk-only. A checkout can preserve the archived timestamps.
@@ -509,7 +515,8 @@ module.exports = function({ompPath, call, storage}) {
     } finally { if(pinned)storage.unpin?.(sid); moving.delete(sid); }
   }
 
-  const api = {history: () => listing ??= list().finally(() => { listing = null; }), search, transcript, move, projectRows};
+  const searchBody = require('./history-body.cjs')(records, storage);
+  const api = {history: () => listing ??= list().finally(() => { listing = null; }), search, searchBody, transcript, move, projectRows};
   // Desktop-only checks. These helpers are deliberately excluded from the daemon RPC table.
   Object.defineProperties(api, {
     verifyLease: {value: async id => {

@@ -55,7 +55,12 @@ test('仅复制受管插件入口和清单中的迁移资源，拒绝经目录�
   const root=fixture(t),stage=path.join(root,'stage'),copy=copier(root,stage)
   const plugin='plugins/desktop-context/',migration='plugins/migrated-omp/'
   const panel=plugin+'sidecars/context/sidecar.json'
-  put(root,plugin+'plugin.json','{}')
+  put(root,plugin+'plugin.json','{"name":"desktop-context"}')
+  const memo='plugins/conversation-memo/'
+  put(root,memo+'plugin.json','{"name":"conversation-memo"}')
+  put(root,memo+'sidecars/memo_panel/sidecar.json','{"name":"memo_panel"}')
+  put(root,memo+'index.cjs','module.exports = {}')
+  put(root,memo+'archive.cjs','module.exports = {}')
   put(root,panel,'{"name":"context"}')
   put(root,migration+'resources.json',JSON.stringify({extensions:['enabled.ts'],optInExtensions:[],files:[]}))
   put(root,migration+'extensions/enabled.ts','export default 1')
@@ -64,6 +69,11 @@ test('仅复制受管插件入口和清单中的迁移资源，拒绝经目录�
   for(const file of privateFiles)put(root,file,'local')
   plugins(root,copy,true)
   assert.equal(fs.readFileSync(path.join(stage,panel),'utf8'),'{"name":"context"}')
+  for(const dir of [memo,plugin]){
+    assert.equal(JSON.parse(fs.readFileSync(path.join(stage,dir,'plugin.json'),'utf8')).name,path.basename(dir))
+  }
+  assert.deepEqual(fs.readdirSync(stage),['plugins'])
+  assert.throws(()=>copy(panel,'sidecars/context/sidecar.json'),/插件发布路径错误/)
   assert.equal(fs.readFileSync(path.join(stage,migration,'extensions/enabled.ts'),'utf8'),'export default 1')
   for(const file of privateFiles)assert.equal(fs.existsSync(path.join(stage,file)),false,file)
   const folder=path.dirname(path.join(root,panel)),privateFolder=path.join(root,'private')
@@ -81,10 +91,15 @@ test('开发包逐项选用本地 ComfyUI 预设，发布包和无本地文件�
   put(root,migration+'resources.json',JSON.stringify({extensions:[],optInExtensions:[],files:[]}))
   put(root,migration+'settings-zh-dict.json','{}')
   for(const dir of ['extensions','opt-in-extensions'])fs.mkdirSync(path.join(root,migration,dir))
-  const develop=(from,to=from,filter)=>fs.cpSync(path.join(root,from),path.join(dev,to),{recursive:true,filter})
+  const develop=(from,to=from,filter)=>{
+    const source=path.join(root,from),target=path.join(dev,to)
+    fs.mkdirSync(path.dirname(target),{recursive:true})
+    fs.cpSync(source,target,{recursive:true,filter})
+  }
   const read=(stage,file)=>fs.readFileSync(path.join(stage,templates,file),'utf8')
   const presets=['styles','voices'],local='{"private":true}\n'
-  const original=presets.map(name=>read(root,name+'.json'))
+  const publicInput=path.resolve(__dirname,'../..')
+  const original=presets.map(name=>fs.readFileSync(path.join(publicInput,plugin,'templates',name+'.json'),'utf8'))
   const check=(stage,expected)=>{
     assert.deepEqual(presets.map(name=>read(stage,name+'.json')),expected)
     assert.deepEqual(fs.readdirSync(path.join(stage,templates)).filter(file=>file.endsWith('.local')),[])
@@ -92,15 +107,21 @@ test('开发包逐项选用本地 ComfyUI 预设，发布包和无本地文件�
   for(const name of presets)put(root,path.join(templates,name+'.local'),local)
   plugins(root,develop,false)
   check(dev,[local,local])
-  plugins(root,copier(root,release),true)
+  const copyPublic=()=>copier(root,release)
+  plugins(root,copyPublic(),true)
   check(release,original)
+  assert.equal(fs.existsSync(path.join(release,'plugin.json')),false)
+  for(const file of ['native','native.mjs','sidecars/comfy.local'])assert.equal(fs.existsSync(path.join(release,plugin,file)),false,file)
+  for(const [stage,source] of [[dev,'native-bridge.mjs'],[release,'native-release.mjs']]){
+    assert.deepEqual(fs.readFileSync(path.join(stage,plugin,'native-bridge.mjs')),fs.readFileSync(path.join(root,plugin,source)))
+  }
   fs.unlinkSync(path.join(root,templates,'styles.local'))
   plugins(root,develop,false)
   check(dev,[original[0],local])
   fs.unlinkSync(path.join(root,templates,'voices.local'))
   plugins(root,develop,false)
   check(dev,original)
-  plugins(root,copier(root,release),true)
+  plugins(root,copyPublic(),true)
   check(release,original)
 })
 

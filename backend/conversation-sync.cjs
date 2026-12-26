@@ -6,13 +6,20 @@ const {stamp}=require('./conversation-bundle.cjs')
 
 if(parentPort && workerData?.conversationIndex) {
   const {initialize}=require('./conversation-index.cjs')
+  const {saveContext,readContext}=require('./compaction-context-store.cjs')
   let db,queue=Promise.resolve(),failures=new Map()
   const primary=require('./conversation-primary.cjs')
-  async function run({action,text,full,id,ids,blobs,expected,empty}) {
+  async function run({action,text,full,id,ids,blobs,expected,empty,snapshot,query,fork}) {
     if(action==='close') { db?.close();parentPort.close();return }
     if(action==='search')return db?.matches(text)||[]
+    if(action==='searchBody')return db.searchBody(query)
+    if(action==='searchIndex')return db.searchIndex(query)
+    if(action==='searchContext')return db.searchContext(query)
     db??=await (workerData.primary?primary.openPrimary(workerData):initialize(workerData))
+    if(action==='saveContext')return saveContext(db,id,snapshot)
+    if(action==='readContext')return readContext(db,id,query)
     if(action==='createEmpty' && workerData.primary)return db.createEmpty(workerData,empty)
+    if(action==='createFork' && workerData.primary)return require('./fork-conversation.cjs').createFork(db,workerData,fork)
     if(action==='checkout')return primary.checkout(db,workerData,id,failures.get(id))
     if(action==='removeArchived') {
       const source=db._sql.get`SELECT file,stamp FROM sources WHERE id=${id}`
@@ -21,13 +28,17 @@ if(parentPort && workerData?.conversationIndex) {
       return db.remove(db.previewDelete([id]))
     }
     if(action==='retire') {
-      for(const sid of ids)primary.retire(db,workerData,sid)
-      if(blobs)primary.collectBlobs(db,workerData)
-      return
+      const errors=[]
+      for(const sid of ids) {
+        try { primary.retire(db,workerData,sid) }
+        catch(e) { failures.set(sid,e.message);errors.push([sid,e.message]) }
+      }
+      if(blobs&&!failures.size)primary.collectBlobs(db,workerData)
+      return errors
     }
     const {sources,errors,failures:current}=await db.sync(workerData,full)
     failures=current
-    return {sources,stats:db.stats(),error:errors.slice(0,3).join(' · '),pending:errors.length}
+    return {sources,stats:db.stats(),failures,error:errors.slice(0,3).join(' · '),pending:errors.length}
   }
   parentPort.on('message',request=>{
     queue=queue.then(()=>run(request)).then(value=>parentPort.postMessage({seq:request.seq,value}),
@@ -37,7 +48,7 @@ if(parentPort && workerData?.conversationIndex) {
 
 module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()=>{}}) {
   const primary=!!legacyDir, pins=new Set(), removing=new Set(), restoring=new Set()
-  let nativeClients=0, cleanup=Promise.resolve()
+  let nativeClients=0, cleanup=Promise.resolve(), failures=new Map(), globalError=''
   const file=path.join(dataDir,'conversations.sqlite')
   let state={mode:'initializing',file,pending:1},records=new Map(),seq=0,active,closing=false,timer,dirty=false,deep=false,watcher,dead
   const requests=new Map()
@@ -70,15 +81,19 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
     if(active)return active
     active=(async()=>{
       do {
-        const full=deep
+        // A shallow scan can skip a failed sidecar when its main journal is unchanged.
+        const full=deep||(primary&&!!state.error)
         dirty=deep=false
         try {
-          const {stats,sources,error,pending}=await request('sync',{full})
+          const {stats,sources,error,pending,failures:current}=await request('sync',{full})
           records=new Map(sources.map(s=>{
             const record=JSON.parse(s.row_json)
             if(record.row.id!==s.id||record.row.file!==s.file)throw Error('历史映射不一致')
             return [s.file,{...record,queries:new Map(),stamp:s.stamp}]
           }))
+          failures=current
+          // Only failures tied to an existing source can safely be isolated.
+          globalError=pending===failures.size?'':'存在无法确认归属的未同步会话，请稍后重试'
           state={mode:'sqlite',file,...stats,error,pending}
         } catch(e) { if(!primary)records.clear();state={mode:primary?'error':'jsonl',file,error:e.message,pending:1} }
       } while(dirty && !dead)
@@ -119,20 +134,61 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
   async function reclaim() {
     if(!primary||nativeClients||dead)return
     await checkpoint(true)
-    if(state.error||nativeClients)return
-    let ids=[...records.values()].filter(r=>!pins.has(r.row.id)&&fs.existsSync(r.row.file)).map(r=>r.row.id)
+    if(state.mode!=='sqlite'||globalError||nativeClients)return
+    const synced=records, blobs=!failures.size&&!pins.size
+    const ids=[]
+    for(const {row} of synced.values()) {
+      if(!failures.has(row.id)&&!pins.has(row.id)&&fs.existsSync(row.file))ids.push(row.id)
+    }
     const {held,unknown}=await require('./conversation-primary.cjs').leases(ompPath,ids)
-    if(nativeClients||dead)return
-    ids=ids.filter(id=>!held.has(id)&&!unknown.has(id)&&!pins.has(id))
-    await request('retire',{ids,blobs:!pins.size&&!held.size&&!unknown.size})
+    if(nativeClients||dead||active||synced!==records)return
+    const idle=ids.filter(id=>!held.has(id)&&!unknown.has(id)&&!pins.has(id))
+    const collect=blobs&&!pins.size&&!held.size&&!unknown.size
+    if(!idle.length&&!collect)return
+    const errors=await request('retire',{ids:idle,blobs:collect})
+    if(errors.length) {
+      for(const [id,message] of errors)failures.set(id,message)
+      state={...state,error:state.error||errors[0][1],pending:failures.size}
+    }
   }
   function sweepIdle() {
     if(!primary||closing)return cleanup
-    cleanup=cleanup.then(reclaim).catch(error=>{state={...state,error:error.message,pending:1}})
+    cleanup=cleanup.then(reclaim).catch(error=>{
+      globalError=error.message
+      state={...state,error:globalError,pending:failures.size+1}
+    })
     return cleanup
+  }
+  function ensureRemovable(id) {
+    ensureReady()
+    if(failures.has(id))throw Error(failures.get(id))
+    if(globalError)throw Error(globalError)
+    if(closing||active||nativeClients||pins.has(id))throw Error('此对话仍被占用或未归档，请稍后重试')
   }
   return {
     ready,checkpoint,schedule,primary,checkout,sweepIdle,
+    async saveContext(sid,snapshot) {
+      if(closing||removing.has(sid))return false
+      // A new journal can send its first request before the scheduled checkpoint.
+      if(!records.values().some(r=>r.row.id===sid)) {
+        await checkpoint()
+        if(closing||removing.has(sid))return false
+      }
+      return request('saveContext',{id:sid,snapshot})
+    },
+    async readContext(sid,query) {
+      if(closing||removing.has(sid))return null
+      return request('readContext',{id:sid,query})
+    },
+    async createFork(fork) {
+      await ready
+      ensureReady()
+      if(!primary||closing||removing.has(fork.sid))throw Error('原对话正在关闭或删除')
+      const {record,stamp}=await request('createFork',{fork})
+      records.set(record.row.file,{...record,stamp,queries:new Map()})
+      schedule(false,300)
+      return record.row
+    },
     async createEmpty(empty,{restore=false}={}) {
       await ready
       ensureReady()
@@ -159,13 +215,16 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
       try {
         await ready
         await sweepIdle()
-        ensureReady()
+        if(active)await active
+        ensureRemovable(id)
         const record=[...records.values()].find(r=>r.row.id===id)
-        if(!record&&fresh&&!file&&!state.error)return false
+        if(!record&&fresh&&!file)return false
         if(!record||path.relative(record.row.cwd,cwd)||(file&&path.relative(record.row.file,file)))throw Error('对话位置已变化，请刷新后重试')
-        if(pins.has(id)||fs.existsSync(record.row.file))throw Error(state.error||'此对话仍被占用或未归档，请稍后重试')
+        if(fs.existsSync(record.row.file))throw Error('此对话仍被占用或未归档，请稍后重试')
         const {held,unknown}=await require('./conversation-primary.cjs').leases(ompPath,[id])
-        if(held.size||unknown.size||pins.has(id))throw Error('无法确认会话空闲，请稍后重试')
+        if(active)await active
+        ensureRemovable(id)
+        if(held.size||unknown.size)throw Error('无法确认会话空闲，请稍后重试')
         await request('removeArchived',{id,expected:{file:record.row.file,stamp:record.stamp}})
         records.delete(record.row.file)
         await checkpoint(true)
@@ -187,6 +246,34 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
     status:()=>({...state,primary,nativeClients,pending:state.pending||Number(!!active)}),
     record(file,stat) {const r=records.get(file);return r?.stamp===stamp(stat)?r:undefined},
     current(record) {return records.get(record.row.file)===record},
+    async searchIndex({action='status'}={}) {
+      if(!['status','build','rebuild'].includes(action))throw Error('未知的正文索引操作')
+      await ready
+      if(!closing&&action==='build')await checkpoint(true)
+      const base={source:'omp',enabled:true}
+      try {
+        if(closing||state.mode!=='sqlite')throw Error(state.error||'对话数据库不可用')
+        const {total,missing,orphan,...stats}=await request('searchIndex',{query:action})
+        let incomplete=failures.size
+        for(const id of missing)if(!failures.has(id))incomplete++
+        const done=Math.max(0,total-incomplete)
+        const error=state.error||globalError||(orphan?'正文索引存在孤立记录，请重建':'')
+        return {...base,...stats,total,done,failed:state.pending,phase:error||done<total?'partial':'ready',...(error&&{error})}
+      } catch(e) {
+        return {...base,phase:'error',total:state.chats??records.size,done:0,failed:state.pending||1,
+          messages:0,bytes:0,updated:Date.now(),error:e.message}
+      }
+    },
+    async searchContext({id,eid,text}) {
+      await ready
+      if(closing||state.mode!=='sqlite'||failures.has(id))return []
+      return request('searchContext',{query:{id,eid,text}})
+    },
+    async searchBody({text,id,fromByte,toByte,finalOnly,near}) {
+      if(closing||state.mode!=='sqlite'||failures.has(id))return id===undefined
+        ? {ready:false,groups:[]} : {ready:false,hits:[],indexedBytes:0,lastEid:null}
+      return {ready:true,...await request('searchBody',{query:{text,id,fromByte,toByte,finalOnly,near}})}
+    },
     async matches(text) {
       if(active||closing||state.mode!=='sqlite'||text.length>512)return []
       return request('search',{text}).catch(()=>[])

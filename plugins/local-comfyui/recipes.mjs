@@ -1,8 +1,9 @@
 import { randomInt } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { validate } from './nodes.mjs'
-import { scope } from './comfy.mjs'
+import { inputFile } from './jobs.mjs'
 import { tool } from './stdio.mjs'
+import { hasLocalNative, loadLocalNative } from './native-bridge.mjs'
 
 const read = file => JSON.parse(readFileSync(new URL(`./templates/${file}.json`, import.meta.url),'utf8'))
 const styles = read('styles'), voices = read('voices')
@@ -39,12 +40,8 @@ function list({ preset_id, engine }) {
     ({edit:'comfy_edit',video:'comfy_minimax_video',voice:'comfy_voice_design',inpaint:'comfy_inpaint_diff',cutout:'comfy_cutout_rgba'})[id]})),
     styles:Object.entries(styles).map(([id,p])=>({id,name:p.display_name,engines:Object.keys(p.engines)})),
     voices:Object.entries(voices).map(([id,p])=>({id,name:p.display_name,design:!!p.design_instruct})),
+    ...(hasLocalNative && {native:{tela:['comfy_minimax_image','comfy_minimax_video'],sdcpp:['comfy_sdcpp_video'],anime4k:['comfy_anime4k'],qwen3:['comfy_voice_design'],cache:'comfy_native_cache'}}),
     note:'模板可离线查看。用 dry_run 核对本机实际依赖。音色 design=false 仅供参考。' }
-}
-function inputFile(name) {
-  if (!name || /[:\x00-\x1f]/.test(name) || name.split(/[\\/]/).some(s => !s || s === '.' || s === '..')) throw Error('请提供 ComfyUI input 相对文件名')
-  if (/^forge_[0-9a-f]{16}_/i.test(name) && !name.startsWith('forge_'+scope.slice(0,16)+'_')) throw Error('不能使用其他会话导入的素材')
-  return name.replaceAll('\\','/')
 }
 function addImage(w,id,name) {
   w[id] = {class_type:'LoadImage',inputs:{image:inputFile(name)}}
@@ -169,24 +166,38 @@ function compose(engine,a) {
 export function recipeTools(catalog,submit) {
   const make = (name,description,props,required,choose) => tool(name,description+'。dry_run=true 只校验，不提交。',props,required,async a=>{
     const engine=choose(a)
+    if (a.backend==='tela') {
+      if (a.use_vsa!==undefined) throw Error('use_vsa 仅适用于 ComfyUI 工作流')
+      return (await loadLocalNative()).nativeRun('tela',engine==='video'?'video':'image',a)
+    }
+    if (['mode','use_spark','shift_video','shift_audio','cache'].some(k=>k in a)) throw Error('原生参数需要 backend=tela')
     const {workflow,strict,seed}=compose(engine,a)
+    if (a.backend==='qwen3') {
+      const {text,instruct,language}=workflow[1].inputs
+      return (await loadLocalNative()).nativeRun('qwen3','audio',{text,instruct,language,seed,dry_run:a.dry_run})
+    }
     const report=await validate(workflow,catalog,{template:true,strict})
     if (a.dry_run) return {engine,seed,...report,workflow}
     if (!report.valid) throw Error('未提交：'+report.issues.join('；'))
     const result=await submit({workflow},engine)
     return {...result,engine,seed,weights:report.weights}
   })
+  const tela = hasLocalNative ? {backend:one('comfyui','tela'),cache:flag} : {}
+  const localHint = hint => hasLocalNative ? '；'+hint : ''
   return [
     tool('comfy_list_workflows','离线列出模板和画风、音色，传 engine 查看 API 模板或 preset_id 查看预设。',
       {engine:one(...Object.keys(recipes)),preset_id:prompt},[],list),
     make('comfy_txt2img','文生图，auto 采用 MOSS。可选画风和采样参数',{...draw,engine:one('auto',...t2i),batch_size:int(1,8)},['prompt'],a=>!a.engine||a.engine==='auto'?'moss':a.engine),
-    make('comfy_minimax_image','MiniMax H3 文生图或多图参考',{...sampling,...size,quality:one('fast','high'),ref_images:refs},['prompt'],()=> 'minimax'),
+    make('comfy_minimax_image','MiniMax H3 文生图或多图参考'+localHint('backend=tela 走原生引擎'),{...sampling,...size,quality:one('fast','high'),ref_images:refs,...tela},['prompt'],()=> 'minimax'),
     make('comfy_img2img','按输入图尺寸重绘，denoise 控制变化程度',{...sampling,...negative,image,engine:one('moss','illustrious','krea2'),denoise:num(0,1),style:prompt},['image','prompt'],a=>a.engine||'moss'),
     make('comfy_edit','MOSS 图像指令编辑，自动加载编辑 LoRA',{...sampling,...negative,image,ref_images:refs},['image','prompt'],()=> 'edit'),
     make('comfy_inpaint_diff','遮罩局部重绘，红通道白色区域重绘',{...sampling,...negative,image,mask:image,denoise:num(0,1)},['image','mask','prompt'],()=> 'inpaint'),
     make('comfy_cutout_rgba','RMBG-1.4 抠图，使用前确认节点资源已安装',{...common,image,refine_foreground:flag},['image'],()=> 'cutout'),
-    make('comfy_minimax_video','MiniMax H3 文生视频、参考图或首尾帧，可锁定音频',{...common,...size,prompt,steps:sampling.steps,seed:sampling.seed,frames:int(5,362),ref_images:refs,first_frame:image,last_frame:image,lock_audio:prompt,use_vsa:flag},['prompt'],()=> 'video'),
+    make('comfy_minimax_video','MiniMax H3 文生视频、参考图或首尾帧，可锁定音频'+localHint('backend=tela 走原生引擎，原生帧数向下对齐到 4n+1'),{
+      ...common,...size,prompt,steps:sampling.steps,seed:sampling.seed,frames:int(5,362),ref_images:refs,first_frame:image,last_frame:image,lock_audio:prompt,use_vsa:flag,
+      ...(hasLocalNative && {...tela,mode:one('i2v_turbo','fl2va'),use_spark:flag,shift_video:num(0,100),shift_audio:num(0,100)})},['prompt'],()=> 'video'),
     make('comfy_music','音乐工作流，默认 MiniMax Music 3',{...sampling,engine:one(...music),seconds:int(1,300),lyrics:text,language:prompt},['prompt'],a=>a.engine||'minimax3'),
-    make('comfy_voice_design','Qwen3 声音设计，提供 instruct 或有设计指令的音色 ID',{...common,text:prompt,voice:prompt,instruct:prompt,language:prompt,seed:int(0,2147483647)},['text'],()=> 'voice')
+    make('comfy_voice_design','Qwen3 声音设计，提供 instruct 或有设计指令的音色 ID'+localHint('backend=qwen3 使用 Forge 独立 worker'),{
+      ...common,text:prompt,voice:prompt,instruct:prompt,language:prompt,seed:int(0,2147483647),...(hasLocalNative && {backend:one('comfyui','qwen3')})},['text'],()=> 'voice')
   ]
 }

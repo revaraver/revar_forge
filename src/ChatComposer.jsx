@@ -166,10 +166,10 @@ export function Queue({ queue, action, disabled, editing }) {
   }))}</div>
 }
 
-export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, session, sid, state, model, level, lastAssistant, busy, queue, rpc, refresh, initialDraft, initialImages, onDraftUsed, toast, openTab, sendPrompt, submitting, onCompact, disabled, pending }) {
+export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen = true, refreshing, setFuseHost, session, sid, state, model, level, lastAssistant, busy, queue, rpc, refresh, initialDraft, initialImages, onDraftUsed, toast, openTab, sendPrompt, submitting, onCompact, disabled, pending }) {
   const key = `forge.chat.draft.${sid || session.id}`
   const { draft, latest, loaded, update } = useDraft(key, toast)
-  const commands = useCommands(session.id, rpc, offline, ensure)
+  const commands = useCommands(session.id, rpc, offline || refreshing, ensure)
   const [waitingCommand, waitForCommand] = useState(null)
   const textarea = useRef(null)
   const box = useRef(null)
@@ -218,9 +218,16 @@ export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, 
   const blocked = disabled || !loaded || switching || !!reading || sending || stopping || pending
   const mention = useMemo(() => palette === null ? mentionAt(draft.text, caret) : null, [palette, draft.text, caret])
   const parsed = useMemo(() => parseCommand(draft.text, commands.catalog), [draft.text, commands.catalog])
-  const suggesting = !menu && !pending && !sending && (palette !== null || mention || (parsed && caret === draft.text.length && !draft.text.includes('\n')))
+  const suggesting = !refreshing && !menu && !pending && !sending && (palette !== null || mention || (parsed && caret === draft.text.length && !draft.text.includes('\n')))
   function dismiss() { waitForCommand(null); setCaret(null); setPalette(null); setMenu(null) }
   function closeSuggestions() { dismiss(); textarea.current?.focus() }
+  function focusEditor() {
+    if (!focusOnOpen || pending || disabled) return
+    const active = document.activeElement
+    if (active !== document.body && active !== textarea.current && active?.closest('.oc-chat, .dock-body, dialog, input, textarea, [contenteditable="true"]')) return
+    textarea.current.focus({ preventScroll: true })
+  }
+  useLayoutEffect(focusEditor, [])
   useLayoutEffect(() => {
     if (!loaded) return
     if (!initialDraft && !initialImages?.length) { used.current = null; return }
@@ -230,14 +237,15 @@ export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, 
     update({ ...current, text: [current.text, initialDraft].filter(Boolean).join('\n\n'),
       files: initialImages?.length ? [...current.files, ...imageAttachments(initialImages)] : current.files })
     onDraftUsed?.()
-    textarea.current.focus()
+    focusEditor()
   }, [loaded, initialDraft, initialImages, onDraftUsed])
   useEffect(() => {
+    if (refreshing) return
     const editor = textarea.current
     const open = () => { setMenu(null); setCaret(null); setPalette('/') }
     editor.addEventListener('forge:commands', open)
     return () => editor.removeEventListener('forge:commands', open)
-  }, [])
+  }, [refreshing])
   useEffect(() => {
     if (menu === 'model' || (!menu && !suggesting)) return
     const outside = event => { if (!box.current.contains(event.target)) dismiss() }
@@ -245,7 +253,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, 
     return () => document.removeEventListener('pointerdown', outside)
   }, [menu, !!suggesting])
   useEffect(() => {
-    if (getCachedCatalog()) return
+    if (refreshing || getCachedCatalog()) return
     let active = true
     if (offline) {
       window.forge.call('restoreCatalog', { cwd: session.cwd, refresh: false })
@@ -255,7 +263,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, 
       loadCatalog(window.forge.call, session.id, { action: 'snapshot' }, () => {}, () => active).catch(() => {})
     }
     return () => { active = false }
-  }, [offline, session.cwd, session.id])
+  }, [offline, session.cwd, session.id, refreshing])
   useEffect(() => {
     const chat = box.current.closest('.oc-chat')
     function over(e) {
@@ -417,7 +425,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, 
   // Resume only from the live render, so invocation sees the worker's command
   // aliases, mode flags, busy state and RPC callbacks, never the offline snapshot.
   useEffect(() => {
-    if (!waitingCommand) return
+    if (refreshing || !waitingCommand) return
     if (waitingCommand.draft !== latest.current || waitingCommand.palette !== palette) {
       waitForCommand(null)
       return
@@ -427,7 +435,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, 
     if (commands.error) return toast(commands.error)
     if (!isCurrent() || blocked || composing.current) return toast('会话状态已变化，命令未执行。')
     void submit(waitingCommand.behavior, waitingCommand.value, true)
-  }, [waitingCommand, commands.ready, commands.error, draft, palette])
+  }, [waitingCommand, commands.ready, commands.error, draft, palette, refreshing])
   async function submit(behavior = localStorage.getItem('forge.queue')==='steer'?'steer':'followUp', value = draft.text, resumed = false) {
     const separate = palette !== null
     if (blocked || (waitingCommand && !resumed) || (!separate && !hasDraft) || composing.current) return
@@ -564,7 +572,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, 
           {file.pathOnly ? '仅路径' : <Link2/>}</button>}
         <button disabled={sending} className="icon" title={file.sessionId ? '移除会话引用' : '移除附件'} onClick={() => update({ ...draft, files: draft.files.filter((_, index) => index !== i) })}><X/></button>
       </span>)}</div>}
-      <textarea autoFocus={!pending} ref={textarea} rows={1} readOnly={!loaded} value={draft.text}
+      <textarea ref={textarea} rows={1} readOnly={!loaded} value={draft.text}
         placeholder={drag === 'session' ? '释放以引用会话' : drag ? '释放以添加附件' : !hasDraft && !draft.saved && queue?.followUp?.length ? 'Alt + Enter 将最后一条排队消息改为引导' : busy ? (localStorage.getItem('forge.queue')==='steer'?'Enter 引导 · Shift + Enter 换行':'Enter 排队 · Alt + Enter 引导 · Shift + Enter 换行') : '输入消息，/ 选择命令，@ 引用文件或会话'}
         aria-label="消息" aria-autocomplete="list" aria-controls={suggesting ? menuId : undefined} aria-activedescendant={suggesting ? active : undefined}
         onFocus={() => { setMenu(null); setPalette(null) }}
@@ -602,7 +610,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, setFuseHost, 
     </div>
     {suggesting && <CommandMenu ref={suggestion} id={menuId} commands={{ ...commands, catalog: menuCatalog }} value={palette ?? draft.text} palette={palette !== null}
       mention={mention} cwd={session.cwd} sid={sid} replace={replace} submit={value => submit(undefined, value)} close={closeSuggestions} setActive={setActive}/>}
-    {menu === 'model' && <ModelPicker id={session.id} restoreCwd={offline ? session.cwd : undefined} current={model} onSelect={selectModel} onRefreshed={() => { if (!offline) refresh() }} onClose={() => {setMenu(null); textarea.current?.focus()}}/>}
+    {!refreshing && menu === 'model' && <ModelPicker id={session.id} restoreCwd={offline ? session.cwd : undefined} current={model} onSelect={selectModel} onRefreshed={() => { if (!offline) refresh() }} onClose={() => {setMenu(null); textarea.current?.focus()}}/>}
     {menu && menu !== 'model' && <div className={`oc-pop oc-pop-${menu}`}>
       {menu === 'attach' && <><button onClick={() => pick('file')}><File/>添加文件</button><button onClick={() => pick('folder')}><FolderOpen/>添加文件夹</button></>}
       {menu === 'effort' && <>

@@ -27,7 +27,7 @@ const pages = [
 ]
 const appearance = [
   ['theme'], ['layout'], ['autoFold', '任务结束后收起进度说明、工具和后台任务，保留最终回复。可在交互与快捷键中设置收起时机。', 'boolean'],
-  ['fontFamily', '输入字体名称或按顺序填写字体列表。', 'text', 'Microsoft YaHei UI'],
+  ['fontFamily', '仅覆盖对话区域。可填写字体名称或列表，未指定时跟随「常规」中的界面字体。', 'text', 'Microsoft YaHei UI'],
   ['monoFont', '', 'text', 'Cascadia Mono'], ['fontSize', '10–32 px · Antigravity 标准 14，大号 16', 'number', 14],
   ['lineHeight', '1.2–2.4 倍', 'number', 1.625], ['zoom', '工作区缩放，75–150%', 'number', 100],
 ]

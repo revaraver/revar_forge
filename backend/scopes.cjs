@@ -395,6 +395,25 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
   }
 }
 
+module.exports.forkScope = async (dataDir,source,id,publish) => {
+  const store=read(dataDir), key=sessionKey(id), parent=sessionKey(source)
+  const projectId=membership(store,{id:source})??null
+  const session=store.sessions[parent]
+  if(!projectId&&!session)return {...await publish(null),projectId:null}
+  if(store.members?.[key]||store.sessions[key])throw Error('对话标识已存在')
+  if(projectId)assign(store,id,projectId)
+  if(session)store.sessions[key]=session
+  const file=path.join(dataDir,'scopes.json')
+  atomic(file,JSON.stringify(store))
+  try {return {...await publish(projectId),projectId}}
+  catch(error) {
+    const current=read(dataDir)
+    delete current.members?.[key]
+    delete current.sessions[key]
+    atomic(file,JSON.stringify(current))
+    throw error
+  }
+}
 module.exports.resolve = ({ dataDir, ...target }) => {
   const { global, config } = layers(read(dataDir), target)
   config.originalTurns = global.originalTurns === true

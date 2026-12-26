@@ -36,7 +36,7 @@ async function workspaceTab(cwd, {panel, path: input, view}) {
   return {kind:'file', path:resolved, title:path.basename(resolved)};
 }
 
-module.exports = async function(worker, broadcast) {
+module.exports = async function(worker, broadcast, recordContext) {
   const pipe = `\\\\.\\pipe\\forge-jobs-${randomUUID()}`;
   const waiting = new Map(), panelsWaiting = new Map();
   let connection, seq = 0, records = [], recordsSid;
@@ -94,6 +94,12 @@ module.exports = async function(worker, broadcast) {
       if (msg?.type === 'childEffort') {
         if (msg.selection) worker.childLevels.set(msg.id,msg.selection.level);
         else worker.childLevels.delete(msg.id);
+        return;
+      }
+      // Request bodies are private to this pipe and the conversation store.
+      // Never forward them on the renderer event stream or model RPC channel.
+      if (msg?.type === 'compactionIdentity' || msg?.type === 'compactionContext') {
+        if (msg.sid && msg.sid === worker.sid) recordContext?.(worker.id, msg);
         return;
       }
       if (msg?.type === 'compression' && msg.sid === worker.sid) {
@@ -158,6 +164,7 @@ module.exports = async function(worker, broadcast) {
     mcpSnapshot() { return request('mcpSnapshot'); },
     prepareCompact() { return request('prepareCompact'); },
     compactLeaf() { return request('compactLeaf'); },
+    compactionExcerpt(entryId) { return request('compactionExcerpt',entryId); },
     stopCompaction(id) { return request('stopCompaction',id); },
     fuseActivity() { return request('fuseActivity'); },
     report(items) { return request('fuseReport', items); },

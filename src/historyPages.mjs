@@ -9,17 +9,29 @@ export function attachHistory(entry, api, descriptor) {
     for (const update of listeners) update()
     for (const view of entry.views) view.repaint()
   }
-  function loadPage() {
+  // Loaded search pages can be far from the tail. Keep the missing intervals
+  // explicit so ordinary upward paging and a search jump can share one read.
+  const gaps = [{from:0, to:before}]
+  function loadPage(end) {
     if (pending) return pending
-    const end = history.before, tick = generation
+    const tick = generation
     history.error = ''
     history.loading = true
     repaint()
     pending = api.call('historyPage',{token,before:end}).then(({from,messages}) => {
       if (closed || tick !== generation) return
       if (!Number.isInteger(from) || from < 0 || from >= end || from + messages.length !== end) throw Error('历史页不完整，请重试')
-      for (let i = 0; i < messages.length; i++) store.messages[from+i] = messages[i]
-      history.before = from
+      for (let i = gaps.length-1; i >= 0; i--) {
+        const gap = gaps[i]
+        if (gap.to <= from) break
+        if (gap.from >= end) continue
+        for (let j = Math.max(from,gap.from); j < Math.min(end,gap.to); j++) store.messages[j] = messages[j-from]
+        const rest = []
+        if (gap.from < from) rest.push({from:gap.from,to:from})
+        if (end < gap.to) rest.push({from:end,to:gap.to})
+        gaps.splice(i,1,...rest)
+      }
+      history.before = gaps.at(-1)?.to ?? 0
       store.structure++
     }).catch(error => {
       if (closed || generation !== tick) return
@@ -34,22 +46,37 @@ export function attachHistory(entry, api, descriptor) {
     return pending
   }
   const history = store.history = {
-    before, loading:false, error:'',
+    before, gaps, loading:false, error:'',
+    get earliest() { return gaps[0]?.from === 0 ? gaps[0].to : 0 },
+    find(text, end, since) { return api.call('historyFind',{token,text,before:end,since}) },
+    async reveal(index) {
+      const tick = generation
+      while (!closed && tick === generation) {
+        const gap = gaps.find(g=>g.from <= index && index < g.to)
+        if (!gap) break
+        await loadPage(Math.min(gap.to,index+48))
+      }
+    },
     subscribe(update) { listeners.add(update); return () => listeners.delete(update) },
     // Keep the final page and its projection in one React commit, including
     // when the page arrives between two animation-frame paints.
     status() { return history.error || `${history.before}/${history.loading}` },
-    async ensure(index = history.before-1) {
+    async ensure(index) {
       const tick = generation
-      while (!closed && tick === generation && history.before > Math.max(index,0)) await loadPage()
+      if (index === undefined) {
+        if (!closed && history.earliest) await loadPage(history.earliest)
+        return
+      }
+      while (!closed && tick === generation && history.before > Math.max(index,0)) await loadPage(history.before)
     },
     trim() {
       generation++
       pending = null
       history.loading = false
       history.error = ''
-      if (history.before === before) return
-      for (let i=history.before;i<before;i++) store.messages[i] = placeholders[i]
+      if (history.earliest === before) return
+      for (let i=history.earliest;i<before;i++) store.messages[i] = placeholders[i]
+      gaps.splice(0,gaps.length,{from:0,to:before})
       history.before = before
       store.structure++
     },

@@ -65,7 +65,7 @@ function fixture(options = {}) {
   const fuse=new Set([captain])
   const chat = createChat({owners,workers:owners,group:sid=>fuse.has(sid),isShuttingDown:()=>false,
     rows:options.rows ?? (async()=>[]),
-    historyPages:options.historyPages,
+    historyPages:options.historyPages,conversationSearch:options.conversationSearch,
     createEmpty:options.createEmpty,inheritProject:options.inheritProject,
     connect:async params=>{connections.push(params);return worker(params.id)}})
   const request = (p,w=source) => chat.request(w,{action:'send',sessionId:target.sid,callId:randomUUID(),turn:1,message:'test',waitSeconds:0,...p},w.sid)
@@ -439,6 +439,112 @@ function historyTool(t,prompt,env=fixture()) {
   })
   return {run,branch,calls}
 }
+
+test('search 跨源翻页，跳过本会话和 Fuse，context 只使用原命中，不能据此读取历史或联系目标',async t=>{
+  const searches=[], reads=[]
+  const native={id:randomUUID(),source:'omp',title:'原生',updated:20,snippet:'匹配',role:'user',timestamp:12,count:2,eid:'secret'}
+  const external={id:'legacy:'+randomUUID(),source:'omp-legacy',title:'旧对话',updated:18,index:0}
+  const archive={id:'agy:'+randomUUID(),source:'agy',title:'归档',updated:10,index:2}
+  const hermes={id:'hermes:chat-32',source:'hermes',title:'另一条',updated:8,index:1}
+  const messages=[{role:'user',text:'匹配的问题'},{role:'assistant',text:'附近的回答'}]
+  const env=fixture({conversationSearch:{
+    async search({text,sources,offset,limit,exclude}) {
+      assert.ok(exclude(env.source.sid) && exclude(env.captain))
+      assert.equal(exclude(native.id),false)
+      searches.push({text,sources,offset,limit})
+      if (sources) return {items:[native,external,archive,hermes].filter(m=>sources.includes(m.source)),incomplete:[],hasMore:false}
+      return offset ? {items:[archive,hermes],incomplete:['agy'],hasMore:false}
+        : {items:[native,external],incomplete:['agy'],hasMore:true}
+    },
+    async context(item,text) {reads.push({item,text});return {messages,notice:'只读',created:true,status:'review_required'}}
+  }})
+  const {run,branch}=historyTool(t,'请搜索 Match 和其他词',env)
+  const search={action:'search',query:'match'}
+  const first=await run(undefined,search)
+  assert.equal(first.hasMore,true)
+  assert.ok(first.cursor)
+  assert.deepEqual(first.incomplete,['agy'])
+  assert.deepEqual(first.items.map(x=>x.id),[native.id,external.id])
+  assert.equal(first.items[0].count,2)
+  assert.equal(first.items[0].snippet,native.snippet)
+  assert.ok(!('eid' in first.items[0]) && !('index' in first.items[1]))
+  const {ticket}=first.items[0]
+  assert.ok(ticket && ticket!==first.items[1].ticket)
+  for (const change of [{query:'其他词'},{source:'omp'},{cursor:ticket},{cursor:first.cursor+'x'}]) {
+    await assert.rejects(run(undefined,{...search,cursor:first.cursor,...change}),/游标/)
+  }
+  assert.equal(searches.length,1)
+  const next=await run(undefined,{...search,cursor:first.cursor})
+  assert.equal(next.hasMore,false)
+  assert.equal(next.cursor,null)
+  assert.deepEqual(next.items.map(x=>x.id),[archive.id,hermes.id])
+  assert.deepEqual(searches.map(x=>x.offset),[0,2])
+  assert.ok(searches.every(x=>x.text==='match' && x.sources===undefined && Number.isInteger(x.limit) && x.limit>0))
+  for (const item of [native,external,archive,hermes]) {
+    const page=await run(undefined,{...search,source:item.source})
+    assert.deepEqual(searches.at(-1).sources,[item.source])
+    const hit=page.items[0]
+    const context=await run(env.captain,{action:'context',ticket:hit.ticket,query:'伪造词',index:100})
+    assert.deepEqual(context,{id:item.id,source:item.source,messages,notice:'只读'})
+    assert.equal(reads.at(-1).item,item)
+    assert.equal(reads.at(-1).text,'match')
+    assert.deepEqual(branch.at(-1).message.details,{action:'context'})
+  }
+  for (const action of ['history','send','steer']) {
+    await assert.rejects(run(native.id,{action,ticket,readHistory:false,message:'勿发'}),/完整会话 ID/)
+  }
+  await assert.rejects(run(archive.id,{ticket}),/完整会话 ID/)
+  for (const action of ['status','wait']) await assert.rejects(run(undefined,{action,ticket}),/回执/)
+  for (const invalid of [ticket+'x',first.cursor,native.id]) await assert.rejects(run(undefined,{action:'context',ticket:invalid}),/ticket/)
+  const turn=branch[0].id
+  await assert.rejects(env.request({action:'context',turn,ticket},env.target),/ticket/)
+  await assert.rejects(env.request({...search,turn,cursor:first.cursor},env.target),/游标/)
+  branch.push({type:'message',id:randomUUID(),message:{role:'user',content:'请再查 match'}})
+  await assert.rejects(run(undefined,{action:'context',ticket}),/ticket/)
+  await assert.rejects(run(undefined,{...search,cursor:first.cursor}),/游标/)
+  assert.equal(reads.length,4)
+})
+
+test('search 和 context 在返回前复查来源和目标的 Fuse 状态',async()=>{
+  const target={id:randomUUID(),source:'omp'}, other={id:randomUUID(),source:'omp'}
+  let reads=0
+  const env=fixture({conversationSearch:{
+    async search(){env.setFuse(other.id);return {items:[other,target],incomplete:[],hasMore:false}},
+    async context(){reads++;env.setFuse(target.id);return {messages:[{role:'user',text:'不可读'}]}}
+  }})
+  const search={action:'search',query:'关键词'}
+  const {items}=await env.request(search)
+  assert.deepEqual(items.map(x=>x.id),[target.id])
+  const context={action:'context',ticket:items[0].ticket}
+  await assert.rejects(env.request(context),/Fuse/)
+  await assert.rejects(env.request(context),/Fuse/)
+  assert.equal(reads,1)
+  env.setFuse(env.source.sid)
+  for (const request of [search,context]) await assert.rejects(env.request(request),/Fuse/)
+  const switched=fixture({conversationSearch:{async search(){switched.source.rewinding=true;return {items:[target]}}}})
+  await assert.rejects(switched.request(search),/切换/)
+})
+
+test('search 命中和游标均有容量上限及有效期，过期后无法继续读取',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000})
+  const env=fixture({conversationSearch:{
+    async search({limit}){return {items:Array.from({length:limit},()=>({id:randomUUID(),source:'omp'})),incomplete:[],hasMore:true}},
+    async context(){return {messages:[{role:'user',text:'有效'}]}}
+  }})
+  const search={action:'search',query:'有效'}
+  const first=await env.request(search)
+  const context={action:'context',ticket:first.items[0].ticket}
+  assert.equal((await env.request(context)).messages[0].text,'有效')
+  let page=first
+  for (let i=0;i<65;i++) page=await env.request({...search,cursor:page.cursor})
+  await assert.rejects(env.request(context),/ticket/)
+  await assert.rejects(env.request({...search,cursor:first.cursor}),/游标/)
+  const current={action:'context',ticket:page.items[0].ticket}
+  assert.equal((await env.request(current)).messages[0].text,'有效')
+  t.mock.timers.tick(10*60*1000)
+  await assert.rejects(env.request(current),/过期/)
+  await assert.rejects(env.request({...search,cursor:page.cursor}),/过期/)
+})
 
 test('forge_chat 自动查找裸 ID，也接受显式 agy 地址，只返回可见正文和索引提示',async t=>{
   const sid=randomUUID(), id='agy:'+sid

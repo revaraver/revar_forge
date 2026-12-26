@@ -7,6 +7,7 @@ import { gatewayDepths, nativeDepths, withDepths } from './effort.mjs'
 import { childQueue } from './forge-child-queue.ts'
 import { registerChat, receiveContact, receiveContactReply } from './forge-chat.ts'
 import { registerMedia } from './forge-media.mjs'
+import { registerCompactionCapture } from './compaction-capture.mjs'
 import { generateTitle, titleSuggestionInput } from './forge-title.ts'
 
 // Keep the private worker pipe out of the environment inherited by shell tools.
@@ -20,6 +21,7 @@ export default function (pi) {
   })
   if (!endpoint) return
   registerMedia(pi)
+  registerCompactionCapture(pi, () => socket)
   // Each Forge worker has its own FOMP registry. Only project the summary
   // target onto the active model. Never set the chat model or write models.yml.
   const route = process.env.FORGE_COMPACTION_MODEL || 'parent'
@@ -157,6 +159,7 @@ export default function (pi) {
     // A busy agent can accept a steer before it appears in the journal.
     const chatReplies = new Map<string, Promise<boolean>>()
     let naming
+    const deferredTitle='forge-title-deferred'
     channel.once('close',()=>naming?.abort())
     function receipts(){
       const tickets=new Set<string>()
@@ -196,11 +199,15 @@ export default function (pi) {
           reply({value:true})
         } else if(type==='generateTitle') {
           if(naming || process.env.FORGE_FUSE_CAPTAIN==='1')throw Error('当前会话暂时不能生成标题')
+          // An existing unnamed branch may predate the setting. Only resume
+          // when its own naming model explicitly deferred the decision.
+          if(id.resume && !ctx.sessionManager.getBranch().some(e=>e.type==='custom' && e.customType===deferredTitle))return reply({value:''})
           const controller=naming=new AbortController()
           const deadline=ctx.setTimeout(()=>controller.abort(),24000)
           try {
             const text=id.preview?titleSuggestionInput(ctx.sessionManager):id.text
             const value=await generateTitle(ctx,{...id,text},controller.signal,matches)
+            if(value===null && !id.preview && !id.resume)pi.appendEntry(deferredTitle,{})
             reply({value})
           } catch(error) {
             throw Error(controller.signal.aborted?'命名已取消或超时':/^命名模型|^当前引擎/.test(error.message)?error.message:'生成标题失败，请检查命名模型')
@@ -271,6 +278,12 @@ export default function (pi) {
           // Manual compact builds its candidates before session_before_compact.
           prepareCompact(ctx)
           reply({value:true})
+        } else if(type==='compactionExcerpt') {
+          const entry=ctx.sessionManager.getBranch().find(e=>e.type==='compaction' && e.id===id)
+          if(!entry?.preserveData?.forgeCompaction?.retention)return reply({value:null})
+          const {historyFor}=await import('./retention.ts')
+          const excerpt=await historyFor(entry,ctx)
+          reply({value:matches() && excerpt ? {reconstructed:true,entryId:id,summary:entry.summary,excerpt} : null})
         } else if(type==='compactLeaf') {
           // Regular RPC reads are serialized behind manual compaction. Only
           // expose this session's active branch cursor over the private pipe.

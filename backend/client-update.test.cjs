@@ -80,3 +80,56 @@ test('禁止并行检查，取消检查后不残留可安装状态',async t=>{
   assert.equal((await checking).message,'已取消')
   await assert.rejects(up.run('download'),/请先检查/)
 })
+
+const notesURL='https://api.github.com/repos/revaraver/revar_forge/releases/tags/v0.3.1'
+function withNotes(t,respond){
+  const {options,installs}=fixture(t),requests=[]
+  const up=createUpdate({...options,fetch:(url,opts)=>{
+    if(!url.startsWith('https://api.github.com/'))return options.fetch(url,opts)
+    requests.push({url,opts})
+    return respond(opts)
+  }})
+  return {up,requests,installs}
+}
+
+test('更新说明仅按已验签版本获取一次，保留换行，按码点截断，不进入交接清单',async t=>{
+  const body='中\r\n\u202e'+ '文'.repeat(3997)+'𠀀尾'
+  const {up,requests,installs}=withNotes(t,()=>Response.json({tag_name:'v0.3.1',body}))
+  assert.equal(await up.run('notes'),null)
+  await up.run('check')
+  assert.deepEqual(requests,[])
+  const notes=await up.run('notes')
+  assert.deepEqual(notes,{version:'0.3.1',body:'中\n'+'文'.repeat(3997)+'𠀀',truncated:true})
+  assert.deepEqual(await up.run('notes'),notes)
+  assert.equal(requests.length,1)
+  const [{url,opts}]=requests
+  assert.equal(url,notesURL)
+  assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'manual')
+  assert.equal((await up.run('download')).stage,'ready')
+  await up.apply();up.close()
+  assert.deepEqual(Object.keys(installs[0].manifest).sort(),['file','sha256','signature','size','version'])
+})
+
+test('跳转、错误版本、超长响应与限流均不影响下载',async t=>{
+  const responses=[Response.redirect('https://example.com/'),Response.json({tag_name:'v0.3.0',body:'错版'}),
+    Response.json({tag_name:'v0.3.1',body:'x'.repeat(512*1024)}),new Response(null,{status:429})]
+  const {up,requests}=withNotes(t,()=>responses.shift())
+  for(let i=0;i<4;i++){
+    assert.equal((await up.run('check')).stage,'available')
+    assert.equal(await up.run('notes'),null)
+  }
+  assert.equal(requests.length,4)
+  assert.equal((await up.run('download')).stage,'ready')
+  up.close()
+})
+
+test('获取说明不占用下载，关闭时中断未完成的说明请求',async t=>{
+  const {up,requests}=withNotes(t,()=>new Promise(()=>{}))
+  await up.run('check')
+  const pending=up.run('notes')
+  assert.equal((await up.run('download')).stage,'ready')
+  assert.equal(requests[0].opts.signal.aborted,false)
+  up.close()
+  assert.equal(requests[0].opts.signal.aborted,true)
+  assert.equal(await pending,null)
+})

@@ -19,7 +19,13 @@ async function fixture(t,extra='') {
   fs.writeFileSync(path.join(stem,'agent.jsonl'),encode({type:'session',version:3,cwd:root,id:task,forkTrigger:'task'})+message('m',null,'子代理'))
   fs.mkdirSync(path.join(stem,'local'));fs.writeFileSync(path.join(stem,'local','clip.bin'),image)
   const frozen=hash(fs.readFileSync(file))
-  t.mock.property(process,'env',{...process.env,FORGE_PRIVATE_ROOT:root,FORGE_DATA:dataDir,FORGE_SQL_PRIMARY:'1',PI_CODING_AGENT_DIR:path.join(root,'agent')})
+  // History workers inherit native environment variables, not a replacement process.env object.
+  const env={FORGE_PRIVATE_ROOT:root,FORGE_DATA:dataDir,FORGE_SQL_PRIMARY:'1',PI_CODING_AGENT_DIR:path.join(root,'agent')}
+  for(const [key,value] of Object.entries(env)) {
+    const old=process.env[key]
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old})
+    process.env[key]=value
+  }
   let db
   async function open(){db=start(opts);await db.ready;return db}
   async function close(){await db.close();db=null}
@@ -165,6 +171,38 @@ test('只允许新增合法重试标记，兼容同时补 errorId，拒绝替换
   assert.equal(JSON.parse(db.rawEvent(f.id,'later')).message.content,'后续内容')
   assert.equal(db.search('原始错误内容').length,1);db.verify()
 })
+test('恢复后助手只可补完整全零 usage，保留已有用量、正文和其他字段',async t=>{
+  const usage={input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,
+    cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}
+  const answer={type:'message',id:'a',parentId:'m',message:{role:'assistant',content:'恢复的回答'}}
+  const recorded={...failed,parentId:'a',message:{...failed.message,usage:{...usage,input:1,totalTokens:1}}}
+  const error={...failed,id:'e',parentId:'failed',message:{role:'assistant',content:'等待重试',stopReason:'error'}}
+  const rows=[answer,recorded,error],original=rows.map(encode).join('')
+  const f=await fixture(t,original),{db,options}=await f.direct()
+  const work=await primary.checkout(db,options,f.id),source=fs.readFileSync(work,'utf8')
+  const change=async (...patches)=>{
+    const updated=rows.map((row,i)=>encode({...row,message:{...row.message,...patches[i]}})).join('')
+    fs.writeFileSync(work,source.replace(original,updated))
+    return (await db.sync(options,true)).errors
+  }
+  for(const invalid of [null,[],{},{...usage,totalTokens:undefined},{...usage,output:'0'},
+    {...usage,cacheRead:1},{...usage,extra:0},{...usage,cost:null},{...usage,cost:{...usage.cost,total:1}},
+    {...usage,cost:{...usage.cost,input:undefined}},{...usage,cost:{...usage.cost,extra:0}}]){
+    assert.match((await change({usage:invalid,errorId:0}))[0],/历史事件被替换/)
+  }
+  for(const patch of [{content:'改写回答'},{hidden:true},{role:'user'},{errorId:1},{retryRecovery:retry}]){
+    assert.match((await change({usage,...patch}))[0],/历史事件被替换/)
+  }
+  assert.match((await change({usage},{usage,retryRecovery:retry}))[0],/历史事件被替换/)
+  assert.deepEqual(JSON.parse(db.rawEvent(f.id,'a')),answer)
+  assert.deepEqual(JSON.parse(db.rawEvent(f.id,'failed')),recorded)
+  const combined={usage,errorId:0,retryRecovery:retry}
+  assert.deepEqual(await change({usage},{retryRecovery:retry},combined),[])
+  assert.deepEqual(await change({usage,errorId:0},{retryRecovery:retry},combined),[])
+  assert.deepEqual(JSON.parse(db.rawEvent(f.id,'a')).message,{...answer.message,usage,errorId:0})
+  assert.deepEqual(JSON.parse(db.rawEvent(f.id,'e')).message,{...error.message,...combined})
+  assert.equal(db.search('恢复的回答').length,1);db.verify()
+})
 test('等长改写非活动分支不能通过首次 checkpoint，归档与工作副本都保留',async t=>{
   const f=await fixture(t,message('b','m','旧的分支')+message('c','m','当前分支'))
   const {db,options}=await f.direct(),work=await primary.checkout(db,options,f.id)
@@ -276,6 +314,40 @@ test('删除已归档对话无需重新展开，保护活动会话，重启不�
   await f.close();const next=await f.open()
   assert.equal(next.status().chats,0)
   assert.equal(hash(fs.readFileSync(f.file)),f.frozen)
+})
+test('原编号恢复主日志后，正文索引、活动分支和远处消息定位一致，归档后仍可只读查找',async t=>{
+  const f=await fixture(t),s=await f.open(),row=s.catalog()[0].row
+  const api=require('./history.cjs')({storage:s})
+  const text='恢复定位词',sid=f.id
+  assert.equal(await s.removeArchived(row),true)
+  assert.deepEqual((await api.searchBody({text:'数据库原始消息'})).groups,[])
+  const stage=path.join(f.root,'stage.jsonl')
+  let journal=encode({type:'session',id:sid,cwd:f.root,version:3})+message('m',null,text)+message('abandoned','m',text+'旧分支')
+  for(let i=1;i<=300;i++)journal+=message('n'+i,i===1?'m':'n'+(i-1),i===12?text+'新的分支':'消息'+i)
+  fs.writeFileSync(stage,journal)
+  fs.mkdirSync(path.dirname(row.file),{recursive:true})
+  fs.renameSync(stage,row.file)
+  await s.sweepIdle()
+  assert.equal(s.status().error,'')
+  assert(!fs.existsSync(row.file))
+  const db=new (require('node:sqlite').DatabaseSync)(s.status().file,{readOnly:true})
+  try {
+    const totals=db.prepare(`SELECT count(e.body) AS bodies,count(d.id) AS indexed FROM files f JOIN events e ON e.file=f.id
+      LEFT JOIN search_docsize d ON d.id=e.row WHERE f.chat=? AND f.sid=f.chat AND e.active=1 AND e.body IS NOT NULL`).get(sid)
+    assert.equal(totals.bodies,301);assert.equal(totals.indexed,totals.bodies)
+    const hits=db.prepare(`SELECT e.eid FROM search JOIN events e ON e.row=search.rowid JOIN files f ON f.id=e.file
+      WHERE search MATCH ? AND f.chat=? AND f.sid=f.chat AND e.active=1 ORDER BY e.row`).all('"'+text+'"',sid)
+    assert.deepEqual(hits.map(r=>r.eid),['m','n12'])
+  }finally{db.close()}
+  const {groups}=await api.searchBody({text})
+  assert.deepEqual(groups.map(g=>[g.id,g.count,g.eid]),[[sid,2,'n12']])
+  const pages=require('./history-pages.cjs').createHistoryPages(f.opts.sessionDir,api)
+  const {historyPage,bodyIds}=await pages.offline('owner',{file:row.file,sid})
+  assert.equal(bodyIds[groups[0].eid],12)
+  assert.deepEqual(await pages.find('owner',{...historyPage,text}),[{index:0,count:1},{index:12,count:1}])
+  const page=await pages.page('owner',{token:historyPage.token,before:60})
+  assert.equal(page.messages[12-page.from].content,text+'新的分支')
+  assert(!fs.existsSync(row.file))
 })
 test('旧库 sid 全局唯一约束自动迁移，带子代理侧边日志的分支对话可正常归档并永久删除',async t=>{
   const f=await fixture(t)

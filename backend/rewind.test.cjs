@@ -43,9 +43,7 @@ async function fixture(t) {
   const state = {sessionId:sid,sessionFile:file,isSettled:true}, latest = {entries:[],leafId:'latest'}
   const methods = {
     get_state:()=>state, get_entries:()=>latest, get_messages_page:()=>({messages:[]}),
-    navigate_tree:()=>({editorText:'A\nB',cancelled:false}),
-    branch:()=>{state.sessionId='new';return {text:'A\nB'}},
-    fork:()=>{state.sessionId='copy';return {cancelled:false}}
+    navigate_tree:()=>({editorText:'A\nB',cancelled:false})
   }
   const requests = []
   child.stdin.on('data',async data=>{
@@ -183,14 +181,11 @@ test('错误会话、忙碌、历史失效、目标歧义及损坏的父链均�
   assert(requests.every(cmd=>cmd.type==='get_state'||(cmd.type==='get_entries'&&cmd.since)))
 })
 
-test('新分支按角色选择边界，用户提问可重新编辑，助手答复留在历史中',async t=>{
-  const {rpc,requests} = await fixture(t)
-  const result=await rpc({...edit,action:'fork'})
-  assert.equal(result.sessionId,'new')
-  assert.equal(result.editorText,target.text)
-  await assert.rejects(rpc(edit),/会话已变化/)
-  await assert.rejects(rpc({...edit,action:'fork',sid:'new',target:{role:'assistant',text:'answer',timestamp:11}}),/标识不匹配/)
-  assert.deepEqual(requests.filter(r=>r.entryId).map(r=>r.type),['branch'])
+test('旧窗口不能通过回退协议切走原进程',async t=>{
+  const {rpc,requests}=await fixture(t)
+  await assert.rejects(rpc({...edit,action:'fork'}),/独立分支/)
+  for(const type of ['fork','branch'])await assert.rejects(rpc({type,entryId:'reply'}),/独立分支/)
+  assert.deepEqual(requests,[])
 })
 
 test('压缩后仅余少量含大附件的记录也可从日志补齐，避免退回整棵树',async t=>{
@@ -216,13 +211,6 @@ test('重新发送后正在生成，分页不可用且实时快照过大时，�
   assert.equal(requests.find(r=>r.type==='get_entries').since,'sibling')
 })
 
-test('助手分支使用 fork，拒绝未切换会话的响应',async t=>{
-  const {rpc,methods,requests} = await fixture(t)
-  const fork={...edit,action:'fork',target:{role:'assistant',text:'answer',timestamp:11}}
-  methods.fork=()=>({cancelled:false})
-  await assert.rejects(rpc(fork),/无法确认切换/)
-  assert.equal(requests.find(r=>r.type==='fork').entryId,'reply')
-})
 
 test('传输错误不重放写操作，取消后释放切换锁，分页仅缩小失败页并丢弃失效游标',async t=>{
   const {rpc,methods,requests} = await fixture(t)

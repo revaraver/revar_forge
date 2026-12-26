@@ -256,13 +256,6 @@ module.exports = function changes({ dataDir, broadcast, call, fuseParent }) {
           if (old) for (const [key, item] of pending) if (item.context.sid === old.sid) forget(key)
           if (old && event.sid) for (const [key, value] of parents) if (value === old) parents.delete(key)
         } else if (event.cwd && event.sid) {
-          // adoptFork changes the UI id; the inherited worker environment stays fixed.
-          if (!workers.has(id)) for (const value of parents.values()) {
-            if (value.sid !== event.sid || workers.has(value.id)) continue
-            value.id = id
-            workers.set(id, value)
-            break
-          }
           stateFor(event).busy = !!event.busy
         }
         return
@@ -323,7 +316,7 @@ module.exports = function changes({ dataDir, broadcast, call, fuseParent }) {
     } catch (error) { throw Error(`已恢复 ${restored.length} 个文件，后续操作已停止。${error.message}`) }
     finally { store.prune(context.project); notify(context) }
   }
-  return {
+  const api = {
     observe, remember,
     changes(p) {
       const context = session(p)
@@ -375,4 +368,7 @@ module.exports = function changes({ dataDir, broadcast, call, fuseParent }) {
       store.close()
     }
   }
+  // Private daemon hook. The renderer cannot choose a destination for policies.
+  Object.defineProperty(api,'forkPolicy',{value:(cwd,sid,next)=>store.forkPolicy(session({sid,cwd}).project,sid,next)})
+  return api
 }

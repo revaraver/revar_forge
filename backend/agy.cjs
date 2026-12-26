@@ -31,11 +31,14 @@ function sqlTime(value) {
   return Date.parse(value.replace(' ', 'T')) || 0
 }
 
-function summaryRows(sidebar) {
-  if (!fs.existsSync(summaries)) return []
+function summaryRows(sidebar, strict) {
+  if (strict ? !fs.statSync(summaries, {throwIfNoEntry:false}) : !fs.existsSync(summaries)) return []
   return readDatabase(summaries, db => {
     const columns = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map(col => col.name))
-    if (!columns.has('conversation_id')) return []
+    if (!columns.has('conversation_id')) {
+      if (strict) throw Error('无法识别 Antigravity 历史数据库格式。')
+      return []
+    }
     const fields = ['conversation_id', 'title', 'preview', 'workspace_uris', 'last_modified_time',
       'nesting_depth', 'parent_conversation_id', 'last_user_input_time', 'raw_summary',
       'project_id'].filter(name => columns.has(name))
@@ -64,14 +67,17 @@ function summaryRows(sidebar) {
 
 function agyList(options) {
   const sidebar = options?.sidebar === true ? require('./agy-sidebar.cjs').sidebarState(root) : null
-  const rows = summaryRows(sidebar)
+  const strict = options?.strict === true
+  const rows = summaryRows(sidebar, strict)
   const known = new Set(rows.map(row => row.id.toLowerCase()))
-  for (const { id, updated } of memoBrains(root, { known })) {
+  const onError = strict ? () => { throw Error('无法读取 Antigravity 备忘目录。') } : undefined
+  for (const { id, updated } of memoBrains(root, { known, onError })) {
     rows.push({
       id: `agy:${id}`, source: 'agy', title: id.slice(0, 8), preview: '', cwd: '',
       updated, lastPrompt: 0, created: 0, isAutomation: false, isPlugin: false, cloud: false
     })
   }
+  if (strict && !rows.length && !fs.existsSync(summaries)) throw Error('未找到 Antigravity 历史数据库。')
   rows.sort((a, b) => b.updated - a.updated)
   return sidebar ? { rows, sidebar:sidebar.view } : rows
 }
@@ -167,8 +173,9 @@ function visibleText(payload, user) {
   return parts.join('')
 }
 
+const stepsFile = id => path.join(root, 'conversations', `${id}.db`)
 function readSteps(id, messages, notices) {
-  const file = path.join(root, 'conversations', `${id}.db`)
+  const file = stepsFile(id)
   readDatabase(file, db => {
     const rows = db.prepare(`SELECT idx, step_type, step_payload FROM steps
       WHERE step_type IN (14, 15) ORDER BY idx`).iterate()
@@ -220,10 +227,10 @@ function readIndex(id, messages, notices) {
   })
 }
 
-function agyRead({ id, textOnly = false }) {
+function agyTranscript(id, textOnly) {
   if (!validId(id)) throw new Error('无效的 Antigravity 对话 ID')
   const key = id.slice(4).toLowerCase()
-  const notices = new Set(['仅显示可恢复的用户和助手文字，不含工具调用、思考过程及附件。'])
+  const notices = new Set()
   const steps = new Map()
   let hasSteps = false
   for (const [reader, label] of [[readSteps, '原始对话'], [readIndex, '搜索索引']]) {
@@ -236,7 +243,6 @@ function agyRead({ id, textOnly = false }) {
     }
   }
   if (!steps.size) {
-    if (textOnly && !hasSteps) throw new Error('未找到可读取的 Antigravity 对话，请检查完整 ID')
     notices.add('未找到可恢复的正文。')
   }
   // Absolute step indices distinguish identical turns and survive appends.
@@ -245,9 +251,16 @@ function agyRead({ id, textOnly = false }) {
     if (textOnly) message.journalEntryId = idx
     return message
   })
-  if (textOnly) return { messages, notice: 'Antigravity 历史只读，不可发送消息或续聊。' + [...notices].join('') }
+  return {messages, key, notices, hasSteps}
+}
+
+function agyRead({ id, textOnly = false }) {
+  const {messages, key, notices, hasSteps} = agyTranscript(id, textOnly)
+  if (textOnly && !messages.length && !hasSteps) throw new Error('未找到可读取的 Antigravity 对话，请检查完整 ID')
+  const notice = '仅显示可恢复的用户和助手文字，不含工具调用、思考过程及附件。'
+  if (textOnly) return { messages, notice: 'Antigravity 历史只读，不可发送消息或续聊。' + notice + [...notices].join('') }
   const brain = readBrain(root, key, notices)
-  return { messages, ...brain, notice: [...notices].join('') }
+  return { messages, ...brain, notice: notice + [...notices].join('') }
 }
 
 // Resolve only the references explicitly attached by the user. Antigravity has
@@ -275,4 +288,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { agyList, agyRead, sessionReferences }
+module.exports = { agyList, agyRead, sessionReferences, agyTranscript, stepsFile }

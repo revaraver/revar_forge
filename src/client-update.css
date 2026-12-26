@@ -1,0 +1,6 @@
+.pf-update-notes{margin-bottom:12px;color:var(--text);font-size:var(--compact-size);overflow-wrap:anywhere}
+.pf-update-notes summary{cursor:pointer;width:fit-content;max-width:100%;color:var(--muted)}
+.pf-update-notes summary:hover,.pf-update-notes[open] summary{color:var(--text)}
+.pf-update-notes>div{margin-top:7px;padding:10px 12px;max-height:min(32vh,260px);overflow:auto;white-space:pre-wrap;user-select:text;line-height:1.65;border:1px solid var(--line);border-radius:8px;background:var(--side)}
+.pf-update-notes small{color:var(--muted)}
+.pf-update-notes+.pf-row{border-top:1px solid var(--line)}

@@ -1,6 +1,9 @@
 import { attachHistory, rowIndex } from './historyPages.mjs'
 
 const isLegacy = id => typeof id === 'string' && id.startsWith('legacy:')
+const messageKey = m => `${m.role}/${m.timestamp}/${m.toolCallId || ''}`
+const messageFrame = frame => frame?.message?.timestamp != null &&
+  (frame.type === 'message_start' || frame.type === 'message_update' || frame.type === 'message_end')
 
 function mixedIdentity({ id, sid, source }) {
   if (isLegacy(id)) return !!sid && sid !== id
@@ -103,23 +106,32 @@ export function createChatCache(api, create, receive, {
       }
       entry.sid = snapshot.sid || sid
       entry.store = create(snapshot)
+      if (snapshot.bodyIds) entry.store.bodyIds = snapshot.bodyIds
       if (snapshot.historyPage) attachHistory(entry, api, snapshot.historyPage)
       // A compressed journal may still be crossing IPC while new replies arrive.
       // The snapshot may already include some of them. Match its tail before
       // applying only the missing messages and the latest live partial.
-      const tail = [...entry.joining.values()]
+      const tail = entry.joining
       entry.joining = null
-      if (tail.length) {
-        const key = m => `${m.role}/${m.timestamp}/${m.toolCallId || ''}`
-        const persisted = new Set(snapshot.messages.map(key))
-        for (const event of tail) {
+      let persisted
+      for (const event of tail.values()) {
+        if (event.type === 'rpc') entry.store.visited = true
+        if (messageFrame(event.frame)) {
           const { message, type } = event.frame
-          if (persisted.has(key(message))) {
-            if (type === 'message_end' || key(snapshot.messages.at(-1)) !== key(message)) continue
-            receive(entry, {...event, frame:{...event.frame, type:'message_update'}})
-          } else receive(entry, event)
+          const key = messageKey(message)
+          if (!persisted) {
+            persisted = new Set()
+            for (const row of snapshot.messages) if (row) persisted.add(messageKey(row))
+          }
+          if (persisted.has(key)) {
+            // A matching timestamp may still be a partial captured before
+            // message_end. Finish that slot instead of losing the final text.
+            const last = snapshot.messages.at(-1)
+            if (!last || messageKey(last) !== key || last.role === 'user' || type === 'message_start') continue
+            if (type === 'message_update' && last.stopReason && !snapshot.busy) continue
+          }
         }
-        entry.store.visited = true
+        receive(entry, event)
       }
       if (entry.store.history) {
         const saved = JSON.parse(localStorage.getItem(`forge.chat.scroll.${entry.sid}`) || 'null')
@@ -175,11 +187,12 @@ export function createChatCache(api, create, receive, {
     if (entry.store) {
       receive(entry, event)
       if (event.type === 'rpc') scheduleMeasure(entry)
-    } else if (event.type === 'rpc' && event.frame.message?.timestamp != null &&
-      ['message_start','message_update','message_end'].includes(event.frame.type)) {
-      // OMP sends whole messages on updates. Never retain every token frame.
-      const {messageId, message} = event.frame
-      entry.joining.set(messageId ?? `${message.role}/${message.timestamp}/${message.toolCallId || ''}`, event)
+    } else if (event.type === 'rpc' || worker || event.type === 'workerDraining' || event.type === 'workerDrainCancelled') {
+      // Only message updates replace a complete earlier frame. Keep incremental
+      // tool output, queue changes, approvals and settlement in arrival order.
+      const frame = event.frame
+      const key = messageFrame(frame) ? frame.messageId ?? messageKey(frame.message) : event
+      entry.joining.set(key, event)
     }
     if (replaced || (worker && (event.closed || event.error)) ||
         ['workerDetached', 'reload', 'nativeMode'].includes(event.type)) forget(entry)

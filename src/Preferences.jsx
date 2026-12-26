@@ -11,6 +11,7 @@ import {Network,HardDrive} from 'lucide-react'
 import StorageSettings,{storageSize} from './StorageSettings.jsx'
 import NotificationSounds from './NotificationSounds.jsx'
 import {runWorkerAction,DesktopControls} from './ProcessControls.jsx'
+import {localFonts,readUiFont,saveUiFont,subscribeUiFont} from './uiFont.js'
 import './preferences.css'
 
 const {call,on}=window.forge
@@ -20,6 +21,28 @@ function Toggle({label,value,change,disabled}){
 }
 function Row({name,desc,children}){
   return <div className="pf-row"><div><strong>{name}</strong>{desc&&<p>{desc}</p>}</div><div className="pf-control">{children}</div></div>
+}
+function FontSettings({toast}){
+  const {mode,custom}=React.useSyncExternalStore(subscribeUiFont,readUiFont)
+  function change(patch){
+    try{saveUiFont(patch)}catch(error){toast(error)}
+  }
+  return <>
+    <Row name="界面字体" desc={<><span className="pf-font-sample">你好，世界！Hello, Forge 0123456789</span>{mode==='google'?'内置拉丁字体，中文沿用微软雅黑 UI。':'侧栏和对话即时更新。单独设置的对话字体优先。'}</>}>
+      <select aria-label="界面字体" value={mode} onChange={e=>change({mode:e.target.value})}>
+        <option value="default">微软雅黑 UI（默认）</option>
+        <option value="smiley">得意黑（Smiley Sans）</option>
+        {localFonts.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+        <option value="google">Google Sans Flex</option>
+        <option value="segoe">Segoe UI（原版）</option>
+        <option value="system">系统默认</option>
+        <option value="custom">自定义</option>
+      </select>
+    </Row>
+    {mode==='custom'&&<Row name="自定义界面字体" desc="填写本机已安装的字体名称。缺少的字符会使用默认字体。">
+      <input aria-label="自定义界面字体" className="pf-font-input" placeholder="例如 Arial" maxLength={200} value={custom} onChange={e=>change({custom:e.target.value})}/>
+    </Row>}
+  </>
 }
 function TitleModelStatus({model,id,restoreCwd}){
   const [status,setStatus]=useState('正在检查可用性…')
@@ -239,6 +262,7 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
     <main><header><h2>{page==='plugins'?'配置与插件':sections.find(([id])=>id===page)?.[1]}</h2><button className="icon" title="关闭设置" onClick={close}><X/></button></header>
       {page==='omp'?<OmpPreferences initialSearch={initialSearch}/>:<div className="pf-scroll" key={page}>
       {page==='general'&&options&&<><h3>外观</h3><Row name="默认主题" desc="项目和会话可以单独指定主题。"><div className="pf-choices">{[['system',Monitor,'跟随系统'],['light',Sun,'浅色'],['dark',Moon,'深色']].map(([key,I,t])=><button aria-pressed={defaultTheme===key} key={key} onClick={()=>applyTheme(key)}><I/>{t}</button>)}</div></Row>
+        <FontSettings toast={toast}/>
         <Row name="界面缩放"><select value={options.zoom} onChange={e=>change('zoom',Number(e.target.value))}>{[75,80,90,100,110,120,125,135,150].map(n=><option key={n} value={n}>{n}%</option>)}</select></Row>
         <Row name="界面动效"><select aria-label="界面动效" value={options.motion} onChange={e=>change('motion',e.target.value)}><option value="full">开启</option><option value="system">跟随系统</option><option value="reduce">减少动效</option></select></Row>
         {info.standalone&&<><h3>侧栏对话来源</h3>
@@ -277,6 +301,6 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
         {list.map((p,i)=><div className="pf-web" key={i}><input value={p.name} placeholder="名称" onChange={e=>website(i,'name',e.target.value)}/><input placeholder="http://127.0.0.1:8188" value={p.url} onChange={e=>website(i,'url',e.target.value)}/><button className="icon" title="移除" onClick={()=>edit(list.filter((_,j)=>j!==i))}><Trash2/></button></div>)}
         <div className="pf-web"><button className="minor" onClick={()=>edit([...list,{name:'',url:''}])}><Plus/>添加网页</button><button className="primary" onClick={()=>call('setPlugins',{list}).then(()=>toast('已保存网页面板')).catch(toast)}>保存网页</button></div></>}
       {page==='health'&&<Health {...{session,info,toast}}/>}
-      {page==='storage'&&info.standalone&&<StorageSettings {...{StorageRow,pretty,toast}}/>}</div>}
+      {page==='storage'&&info.standalone&&<StorageSettings {...{StorageRow,pretty,toast,visibleSources}}/>}</div>}
     </main></section></div>
 }

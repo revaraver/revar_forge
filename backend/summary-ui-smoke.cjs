@@ -118,7 +118,12 @@ async function test(){
     assert.equal(await trigger.getAttribute('aria-expanded'),'false')
     assert.equal(await summary.count(),0)
     await editor.press('Control+f');await page.getByLabel('查找当前对话').fill(parts.join('').trim())
-    await page.locator('.ot-find span').filter({hasText:'1 / 1'}).waitFor();await summary.waitFor()
+    const countLabel=page.locator('.ot-find > span[aria-live]')
+    await countLabel.filter({hasText:'无匹配'}).waitFor()
+    assert.equal(await summary.count(),0)
+    await page.getByRole('button',{name:'查找选项'}).click()
+    await page.getByRole('checkbox',{name:'公开思考与思考摘要'}).check()
+    await countLabel.filter({hasText:'1 / 1'}).waitFor();await summary.waitFor()
     assert.equal(count,1);if(failure)throw failure
     console.log(`${model} ${label} OK: two visible increments, folded after ${elapsed} ms, manual reopen, collapsed history and single search hit`)
   }catch(error){if(safe&&!page.isClosed())console.error((await page.locator('.primary-view').innerText()).slice(-400));throw failure||error}

@@ -74,7 +74,7 @@ function createLegacyHistory(agent) {
     if (token === undefined || token) pages.release(owner, token)
   }
 
-  return {list, search, open, messages, page:pages.page, release}
+  return {list, search, open, messages, page:pages.page, find:pages.find, release}
 }
 
 module.exports = {createLegacyHistory}

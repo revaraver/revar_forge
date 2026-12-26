@@ -9,6 +9,8 @@ import { nodeCatalog, graphShape, validate, modelGroups } from './nodes.mjs'
 import { announce, version, status as serviceStatus } from './runtime.mjs'
 import { upload, executionError, waitFor } from './jobs.mjs'
 import { record } from './records.mjs'
+import { localTools } from './native-tools.mjs'
+import { hasLocalNative, loadLocalNative } from './native-bridge.mjs'
 import { scope, mine, outputs, view } from './comfy.mjs'
 
 const port = process.env.FORGE_COMFY_PORT || '8188'
@@ -50,6 +52,7 @@ async function submit({ workflow }, engine) {
 
 async function collect({ prompt_id, save = false }) {
   if (typeof prompt_id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(prompt_id) || typeof save !== 'boolean') throw Error('参数无效')
+  if (hasLocalNative && /^native_[a-f0-9]{32}$/.test(prompt_id)) return (await loadLocalNative()).collectNative(prompt_id)
   const history = await get('/history/' + prompt_id)
   const job = Object.hasOwn(history, prompt_id) && history[prompt_id]
   if (!job) {
@@ -105,6 +108,7 @@ async function collect({ prompt_id, save = false }) {
 const page = { offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200},refresh:{type:'boolean'} }
 announce()
 await serve('comfy', [
+  ...localTools(),
   tool('comfy_status','查看本进程与磁盘插件版本、服务、队列、显存和守卫状态。',{},[],()=>serviceStatus(get)),
   tool('comfy_node_info','按准确节点名读取必填、可选输入和加载器选项。',{node:string,...page},['node'],catalog.detail),
   tool('comfy_list_models','从实际加载器发现本地权重，按文件名或架构过滤。',{group:{type:'string',enum:modelGroups},filter:string,...page},[],catalog.models),

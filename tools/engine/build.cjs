@@ -41,6 +41,7 @@ function assemble(stage) {
   const copy=release?pack.copier(root,stage):
     (from,to=from,filter)=>fs.cpSync(path.resolve(root,from),path.join(stage,to),{recursive:true,filter})
   for(const file of ['desktop.cjs','preload.cjs','panel-preload.cjs','artwork/brand/revar_forge.ico','src/attachmentPaths.mjs'])copy(file)
+  for(const license of ['GoogleSansFlex-OFL.txt','SmileySans-OFL.txt'])copy('src/fonts/'+license,'dist-v2/assets/'+license)
   const pkg=pack.application(root,stage,copy,release)
   if(sync && args.includes('--test-ui'))fs.cpSync(path.join(stage,'dist-v2'),path.join(root,'dist-v2'),{recursive:true})
   pack.plugins(root,copy,release)
@@ -128,7 +129,11 @@ async function build(){
       const {build}=await import('vite')
       await build({root,base:'./',configFile:false,envFile:false,envPrefix:[],publicDir:false,build:{outDir}})
     }else{
-      execFileSync(process.execPath,['node_modules/vite/bin/vite.js','build','--base=./','--outDir',outDir],{cwd:root,windowsHide:true,stdio:'inherit'})
+      const fonts=path.join(root,'public','fonts.local')
+      const localFonts=fs.existsSync(fonts)?fs.readdirSync(fonts).filter(name=>/^[a-z-]+\.ttf$/.test(name)).map(name=>name.slice(0,-4)):[]
+      execFileSync(process.execPath,['node_modules/vite/bin/vite.js','build','--base=./','--outDir',outDir],{
+        cwd:root,windowsHide:true,stdio:'inherit',env:{...process.env,VITE_LOCAL_FONTS:localFonts.join(',')}
+      })
     }
     assemble(stage)
   } finally { fs.rmSync(stage,{recursive:true,force:true}) }

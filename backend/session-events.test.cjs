@@ -61,6 +61,22 @@ test('压缩保留原位置、阶段和终态，迟到的进度不会在重连�
   assert.deepEqual((await api.compactions({id:'other',sid:'other'})).rows,[])
 })
 
+test('独立管道早到和晚到均绑定同一次压缩，旧会话和相邻保留边界不能覆盖',async t=>{
+  const dataDir=temporary(t),events=[]
+  const api=require('./compactions.cjs')({dataDir,broadcast:e=>events.push(e)})
+  const id='view',sid='this-session'
+  api.remember(id,{sid,state:{},messages:[]})
+  const start=()=>api.observe({type:'rpc',id,frame:{type:'manual_compaction_start'}})
+  const finish=firstKeptEntryId=>api.observe({type:'rpc',id,frame:{type:'manual_compaction_end',result:{summary:'相同摘要',firstKeptEntryId,tokensAfter:123}}})
+  const attach=(entryId,firstKeptEntryId,session=sid)=>api.recordContext(id,{type:'compactionIdentity',sid:session,entryId,firstKeptEntryId})
+  start();attach('one','left');finish('left')
+  start();finish('right');attach('wrong','right','old');attach('one','left');attach('two','right')
+  await api.compactions({sid,id,readonly:true})
+  const {rows}=await require('./compactions.cjs')({dataDir,broadcast(){}}).compactions({sid,id,readonly:true})
+  assert.deepEqual(rows.map(r=>[r.firstKeptEntryId,r.nativeEntryId]),[['left','one'],['right','two']])
+  assert.equal(events.at(-1).record.id,rows[1].id)
+})
+
 test('工作区只接受本会话确认的项目内文件和允许的面板，返回值不含文件内容',async t => {
   const cwd = temporary(t), worker = {id:'view',sid:'session',cwd}
   const file = join(cwd,'example.txt')

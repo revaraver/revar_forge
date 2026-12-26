@@ -123,6 +123,8 @@ function workerOptions(options) {
           COMFY_WORKSPACE: server.env?.FORGE_PLUGIN_WORK_DIR || cwd,
           FORGE_COMFY_DATA_DIR: path.join(dataDir, 'plugin-data', 'local-comfyui') }
         if (process.env.FORGE_COMFY_PORT) server.env.FORGE_COMFY_PORT = process.env.FORGE_COMFY_PORT
+        const root = require('./monitor-library.cjs').comfyRoot()
+        if (root) server.env.FORGE_COMFY_ROOT = root
         const guard = process.env.FORGE_COMFY_GUARD
         if (guard === '0' || guard === '1') server.env.FORGE_COMFY_GUARD = guard
       }

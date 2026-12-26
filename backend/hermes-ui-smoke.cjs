@@ -3,7 +3,7 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),asse
 
 const id='20260101_120000_abcdef',title='Hermes sample',project='Existing Forge project'
 const hermesProject='Hermes workspace',pinnedTitle='Pinned plan',homeTitle='Home note'
-const projectTitles=[title,'Review changes','Design notes','First draft']
+const projectTitles=[title,'Review changes','Design notes','First draft','Milestones','Planning','Kickoff']
 const turns=[['user','First question'],['assistant','First answer'],['user','Second question'],['assistant','Second answer']]
 
 function seedHermes(home){
@@ -52,6 +52,9 @@ function seedHermes(home){
     add(...turns[3])
     for(const [key,name,cwd,offset,pinned] of [
       ['20260101_115700_aabbcc',projectTitles[3],client,-180,0],
+      ['20260101_115400_aabbcc',projectTitles[4],client,-360,0],
+      ['20260101_115300_aabbcc',projectTitles[5],server,-420,0],
+      ['20260101_115200_aabbcc',projectTitles[6],client,-480,0],
       ['20260101_120100_aabbcc',pinnedTitle,server,60,1],
       ['20260101_115900_aabbcc',projectTitles[1],server,-60,0],
       ['20260101_115500_aabbcc',homeTitle,null,-300,0],
@@ -61,6 +64,10 @@ function seedHermes(home){
       insert.run(key,'user',name,start+offset+1,null,null,null,null)
     }
   }finally{db.close()}
+  return snapshotHermes(home)
+}
+
+function snapshotHermes(home){
   const files=['projects.db','state.db']
   const originals=files.map(name=>{
     const file=path.join(home,name)
@@ -79,7 +86,7 @@ async function checkHermesOverview(page){
   const nav=page.locator('.forge-nav'),more=nav.locator('.on-more'),back=nav.locator('.on-hermes-back')
   const group=nav.locator('.on-group').filter({has:page.getByText(hermesProject,{exact:true})})
   const arrow=group.locator('.on-toggle'),name=group.locator('.on-name')
-  const preview=projectTitles.slice(0,3)
+  const preview=projectTitles.slice(0,6)
   async function overview(expected){
     const sections=await nav.locator('.on-group .on-name, .on-open > span').evaluateAll(nodes=>{
       const groups=[]
@@ -89,26 +96,28 @@ async function checkHermesOverview(page){
       }
       return groups
     })
-    assert.deepEqual(sections.slice(0,2),[['已置顶',[pinnedTitle]],['项目',[]]])
-    assert.equal(sections.length,4)
-    assert.deepEqual(Object.fromEntries(sections.slice(2)),{'主页':[homeTitle],[hermesProject]:expected})
-    assert.equal(await arrow.getAttribute('aria-expanded'),String(expected.length>0))
+    assert.deepEqual(sections,[['已置顶',[pinnedTitle]],['主页',[homeTitle]],[hermesProject,expected]])
+    assert.equal(await group.locator('.on-count').textContent(),String(projectTitles.length))
+    for(const toggle of [arrow,name])assert.equal(await toggle.getAttribute('aria-expanded'),String(expected.length>0))
     assert.equal(await nav.locator('.on-open').getByText(pinnedTitle,{exact:true}).count(),1)
   }
   await more.waitFor()
   await overview(preview)
   if(process.env.FORGE_HERMES_SHOT)await nav.screenshot({path:process.env.FORGE_HERMES_SHOT})
   const oldest=nav.locator('.on-open').getByText(projectTitles.at(-1),{exact:true})
-  await arrow.click()
+  await name.click()
   await more.waitFor({state:'hidden'})
   await overview([])
   await arrow.click()
   await more.waitFor()
   await overview(preview)
-  await name.click()
+  await group.hover()
+  await group.getByTitle('项目操作').click()
+  await page.getByRole('menuitem',{name:'查看项目对话'}).click()
   await back.waitFor()
   await oldest.waitFor()
   // Hermes keeps Pinned above the entered project. It must never repeat in a lane.
+  assert.deepEqual(await nav.locator('.on-group .on-name').allTextContents(),['已置顶','server','client'])
   const detail=await nav.locator('.on-open > span').allTextContents()
   assert.equal(detail[0],pinnedTitle)
   assert.deepEqual(detail.slice(1).sort(),[...projectTitles].sort())
@@ -142,6 +151,90 @@ async function checkNarrowSources(page,sources){
   assert.deepEqual(clipped,[],'Source labels clipped at 215px: '+clipped.join(', '))
 }
 
+function seedComparisonSources(env){
+  const {randomUUID}=require('node:crypto'),cwd=path.join(env.HOME,'client')
+  const timestamp=new Date().toISOString(),id=randomUUID()
+  const dir=path.join(env.HOME,'.omp','agent','sessions','--old--')
+  fs.mkdirSync(dir,{recursive:true})
+  fs.writeFileSync(path.join(dir,id+'.jsonl'),[
+    {type:'session',version:3,id,cwd,timestamp,title:'Original sample'},
+    {type:'message',id:'a',parentId:null,timestamp,message:{role:'user',content:'Original sample'}},
+  ].map(row=>JSON.stringify(row)).join('\n')+'\n')
+  const root=env.FORGE_AGY_ARCHIVE,projects=path.resolve(root,'../config/projects')
+  fs.mkdirSync(projects,{recursive:true});fs.mkdirSync(root,{recursive:true})
+  const folderUri=require('node:url').pathToFileURL(cwd).href
+  fs.writeFileSync(path.join(projects,'workspace.json'),JSON.stringify({id:'workspace',name:'Workspace',projectResources:{resources:[{folderUri}]}}))
+  const db=new (require('node:sqlite').DatabaseSync)(path.join(root,'conversation_summaries.db'))
+  try{
+    db.exec('CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY,title,preview,workspace_uris,last_modified_time,raw_summary BLOB,project_id)')
+    db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)')
+      .run(randomUUID(),'Archive sample','',JSON.stringify([folderUri]),timestamp,null,'workspace')
+  }finally{db.close()}
+}
+
+async function checkReadOnlySidebars(page,sources){
+  const nav=page.locator('.forge-nav'),menu=page.getByRole('menu')
+  const group=nav.locator('.on-group').filter({has:page.locator('button[title^="打开 "]')})
+  const select=async name=>{
+    await sources.getByRole('button',{name,exact:true}).click()
+    await sources.getByRole('button',{name,exact:true,pressed:true}).waitFor()
+  }
+  let reference
+  for(const [source,sample] of [['OMP','Original sample'],['Antigravity','Archive sample'],['Hermes',title]]){
+    await select(source)
+    const item=nav.locator('.on-session').filter({has:page.getByText(sample,{exact:true})})
+    await item.waitFor()
+    await group.locator('.on-count').waitFor()
+    assert.equal(await nav.getByTitle('新建项目').count(),0)
+    assert.equal(await nav.getByTitle('添加项目文件夹').count(),0)
+    if(source==='Hermes'){
+      assert.deepEqual(await nav.locator('.on-group .on-name').allTextContents(),['主页',hermesProject])
+      assert.equal(await nav.locator('.on-row').first().locator('.on-name').textContent(),'主页')
+      assert.equal(await group.locator('.on-count').textContent(),String(projectTitles.length+1))
+      await nav.getByText(pinnedTitle,{exact:true}).waitFor()
+      if(process.env.FORGE_HERMES_SCREENSHOT)await nav.screenshot({path:process.env.FORGE_HERMES_SCREENSHOT})
+    }
+    const layout=await item.evaluate(async row=>{
+      await document.fonts.ready
+      const nav=row.closest('.forge-nav'),folder=nav.querySelector('.on-group button[title^="打开 "]').parentElement
+      const box=node=>{const {x,y,width,height}=node.getBoundingClientRect();return [x,y,width,height]}
+      const name=folder.querySelector('.on-name'),text=row.querySelector('.on-open span')
+      const line=getComputedStyle(row,'::before')
+      return {
+        sources:[...nav.querySelectorAll('.on-source button')].map(box),section:box(nav.querySelector('.on-section')),
+        folder:[folder.offsetHeight,box(name)[0],getComputedStyle(name).fontWeight,box(folder.querySelector('.on-count'))[0]],
+        icon:box(folder.querySelector('button[title^="打开 "] svg')).slice(2),
+        session:[row.offsetHeight,row.parentElement.offsetHeight,box(text)[0],line.width,line.height,line.left],
+      }
+    })
+    async function openActions(container,label){
+      await container.hover()
+      const button=container.getByTitle(label)
+      await button.waitFor()
+      const position=await button.evaluate(node=>{
+        const box=node.getBoundingClientRect(),row=node.parentElement.parentElement.getBoundingClientRect()
+        return [row.right-box.right,box.width,box.height]
+      })
+      await button.click()
+      await menu.waitFor()
+      return position
+    }
+    layout.projectActions=await openActions(group,'项目操作')
+    assert.doesNotMatch(await menu.textContent(),/新建|编辑|重命名|移除|删除|设置/)
+    await page.keyboard.press('Escape')
+    layout.sessionActions=await openActions(item,'对话操作')
+    if(source==='Hermes'){
+      assert.doesNotMatch(await menu.textContent(),/置顶|归档|重命名|移动|删除|设置/)
+      await menu.getByRole('menuitem',{name:'分屏打开'}).waitFor()
+      await menu.getByRole('menuitem',{name:'复制会话 ID'}).waitFor()
+    }
+    await page.keyboard.press('Escape')
+    if(reference)assert.deepEqual(layout,reference,source+' sidebar geometry differs from OMP')
+    else reference=layout
+  }
+  await select('Forge')
+}
+
 async function test(){
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-hermes-')),repo=path.join(base,'repo')
   const env=require('./standalone-ui-smoke.cjs').standaloneEnv(base),home=env.HERMES_HOME,data=env.FORGE_DATA
@@ -165,7 +258,7 @@ async function test(){
     await forge.waitFor()
     assert.deepEqual(await labels(),['Forge'])
 
-    const unchanged=seedHermes(home)
+    let unchanged=seedHermes(home)
     async function checkBody(){
       for(const [role,text] of turns)await view.locator('.oc-'+role).getByText(text,{exact:true}).waitFor()
       assert.equal(await view.locator('.oc-tool,.oc-thinking').count(),0)
@@ -245,6 +338,14 @@ async function test(){
     assert.deepEqual(await labels(),['Forge',...external])
     await checkNarrowSources(page,sources)
     assert.deepEqual(await sources.locator('button:visible').allTextContents(),['Forge',...external])
+    // Simulate a pin removed in the disposable source, never through Forge.
+    unchanged()
+    const db=new (require('node:sqlite').DatabaseSync)(path.join(home,'state.db'))
+    try{assert.equal(db.prepare('UPDATE sessions SET pinned=0 WHERE pinned=1').run().changes,1)}finally{db.close()}
+    unchanged=snapshotHermes(home)
+    seedComparisonSources(env)
+    await checkReadOnlySidebars(page,sources)
+    unchanged()
     await page.reload()
     assert.equal(await checkCopy(),copyId)
     await hermes.waitFor()
@@ -268,6 +369,7 @@ async function test(){
     assert.deepEqual(await call('workers'),[])
     unchanged()
     console.log('Offscreen Forge-only startup, refreshed archives and four unclipped labels at 215px OK')
+    console.log('OMP, Antigravity and Hermes sidebar geometry and read-only menus matched at 215px, including unpinned Hermes')
     console.log('Offscreen Hermes history stayed read-only, Forge continuation and all hidden source preferences survived reload without workers')
   }finally{
     if(safe&&!page.isClosed())await page.evaluate(()=>window.forge.call('shutdown')).catch(()=>{})

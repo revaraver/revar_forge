@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
-const { createHermesHistory } = require('./hermes-history.cjs')
+const { createHermesHistory, openHermesBatch, checkHermes } = require('./hermes-history.cjs')
 
 const root = '20260101_120000_abcdef'
 const id = 'hermes:' + root
@@ -26,7 +26,11 @@ const schema = `
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-hermes-'))
   const file = path.join(home, 'state.db')
-  t.after(() => fs.rmSync(home, {recursive:true, force:true, maxRetries:4}))
+  let batch
+  t.after(() => {
+    batch?.close()
+    fs.rmSync(home, {recursive:true, force:true, maxRetries:4})
+  })
   function seed(populate, ddl = schema) {
     const db = new DatabaseSync(file)
     function put(table, fields) {
@@ -39,7 +43,7 @@ function fixture(t) {
         (key, role, content, offset, fields) => put('messages', {session_id:key, role, content, timestamp:start + offset, ...fields}), db)
     } finally { db.close() }
   }
-  return {file, seed, history:createHermesHistory(home)}
+  return {file, seed, history:createHermesHistory(home), openBatch:() => batch ??= openHermesBatch(home)}
 }
 
 test('only public text reaches previews or transcripts, including NUL-prefixed multimodal rows', async t => {
@@ -115,6 +119,114 @@ test('compression folds protected copies and carriers while forks and resets kee
   assert.deepEqual((await history.read({id})).messages.map(x => x.content), ['开头','答复','继续','完成','继续'])
   assert.equal(await history.get({id:'hermes:'+tip}), null)
   assert.deepEqual((await history.read({id:'hermes:'+branch})).messages.map(x => x.content), [branch])
+})
+
+test('legacy forks keep their own chains while the closest compression handoff wins over activity', async t => {
+  const {file,seed,history,openBatch} = fixture(t)
+  const main = '20260101_120010_111111', tip = '20260101_120020_222222'
+  const fork = '20260101_120030_333333', forkTip = '20260101_120040_444444'
+  const parallel = '20260101_120050_555555', early = '20260101_120001_666666'
+  const job = '20260101_120002_777777', delegate = '20260101_120010_888888'
+  seed((session,message) => {
+    session(root,{title:'原会话',end_reason:'compression',ended_at:start+10})
+    session(fork,{title:'分支',parent_session_id:root,started_at:start+30,end_reason:'compression',ended_at:start+40})
+    session(forkTip,{parent_session_id:fork,started_at:start+40,last_activity_at:start+100})
+    session(parallel,{parent_session_id:main,title:'平行分支',started_at:start+50,last_activity_at:start+200})
+    session(early,{parent_session_id:root,title:'提前分叉',started_at:start+1})
+    session(job,{parent_session_id:root,started_at:start+2,end_reason:'startup_orphan_reap'})
+    session(delegate,{parent_session_id:root,started_at:start+10,title:'PRIVATE',model_config:'{"_delegate_from":"job"}'})
+    session(main,{parent_session_id:root,started_at:start+10,end_reason:'compression',ended_at:start+20})
+    session(tip,{parent_session_id:main,started_at:start+20.0059,title:'续接'})
+    for (const [i,key] of [root,main,tip,fork,forkTip,parallel,early,job,delegate].entries()) message(key,'user',key,i)
+  })
+  const expected = new Map([[id,[root,main,tip]],['hermes:'+fork,[fork,forkTip]],['hermes:'+parallel,[parallel]],['hermes:'+early,[early]]])
+  const home = path.dirname(file), batch = openBatch()
+  const rows = await history.list()
+  assert.deepEqual(rows.map(r=>r.id).sort(),[...expected.keys()].sort())
+  assert.deepEqual(batch.rows.map(r=>r.id),rows.map(r=>r.id))
+  assert.equal(batch.eligibleSegments,7)
+  for (const row of rows) {
+    const {id} = row, ids = expected.get(id), record = batch.rows.find(r=>r.id===id)
+    assert.deepEqual(await history.get({id}),row)
+    assert.deepEqual(checkHermes(home,id),record)
+    assert.equal(record.segments,ids.length)
+    assert.deepEqual(JSON.parse(record.stamp).map(s=>s[0]),ids)
+    const data = await history.read({id})
+    assert.deepEqual(data.messages.map(m=>m.content),ids)
+    assert.deepEqual(batch.read(id).messages,data.messages)
+  }
+  for (const segment of [main,tip,forkTip,job,delegate]) {
+    const id = 'hermes:'+segment
+    assert.equal(await history.get({id}),null)
+    assert.deepEqual((await history.read({id})).messages,[])
+    assert.equal(checkHermes(home,id),undefined)
+    assert.throws(()=>batch.read(id),/未找到/)
+  }
+})
+
+test('a lone late child is a fork, while anchored early rotations and undated imports stay continuous', async t => {
+  const {seed,history,openBatch} = fixture(t)
+  const fork = '20260101_123000_111111', early = '20260101_123010_222222', tip = '20260101_123020_333333'
+  const anonymous = '20260101_123030_444444'
+  seed((session,message) => {
+    session(root,{title:'同名',end_reason:'compression',ended_at:start+10})
+    session(fork,{parent_session_id:root,title:'同名',started_at:start+1800,end_reason:'compression',ended_at:start+1815})
+    session(early,{parent_session_id:fork,started_at:start+1810.1,created_source:'desktop',end_reason:'compression',ended_at:0,
+      model_config:'{"_usage_anchor":{"base_count":10}}'})
+    session(tip,{parent_session_id:early,started_at:start+1820,end_reason:'compression',ended_at:start+1830})
+    session(anonymous,{parent_session_id:tip,started_at:start+1829.9})
+    for (const [i,key] of [root,fork,early,tip,anonymous].entries()) message(key,'user',key,i)
+  })
+  const batch = openBatch(), branch = 'hermes:'+fork
+  assert.equal(batch.eligibleSegments,4)
+  assert.deepEqual(batch.read(id).messages.map(m=>m.content),[root])
+  assert.deepEqual(batch.read(branch).messages.map(m=>m.content),[fork,early,tip])
+  assert.deepEqual((await history.read({id:branch})).messages,batch.read(branch).messages)
+  assert.equal(await history.get({id:'hermes:'+anonymous}),null)
+})
+
+test('named legacy CLI conversations survive missing or unfinished parents without restoring anonymous jobs or excluded lineages', async t => {
+  const {file,seed,history,openBatch} = fixture(t)
+  const missing = '20260101_120001_000001', stub = '20260101_120002_000002', live = '20260101_120003_000003'
+  const hidden = '20260101_120004_000004', child = '20260101_120005_000005', grandchild = '20260101_120006_000006'
+  const parents = [missing,stub,live]
+  const names = parents.map((_,i)=>'20260101_12001'+i+'_111111')
+  const jobs = parents.map((_,i)=>'20260101_12002'+i+'_222222')
+  seed((session,message) => {
+    session(stub,{parent_session_id:'',started_at:0,ended_at:0,end_reason:''})
+    session(live,{end_reason:null})
+    parents.forEach((parent_session_id,i) => {
+      session(names[i],{parent_session_id,title:'可读会话',started_at:start+5})
+      message(names[i],'user',names[i],i)
+      session(jobs[i],{parent_session_id,started_at:start+5})
+      message(jobs[i],'user','PRIVATE',i)
+    })
+    for (const [i,created_source] of ['desktop','cli'].entries()) {
+      const key = '20260101_12003'+i+'_333333'
+      names.push(key)
+      session(key,{parent_session_id:parents[i],created_source,started_at:start+5})
+      message(key,'user',key,i)
+    }
+    const sibling = '20260101_120040_444444'
+    jobs.push(sibling)
+    session(sibling,{parent_session_id:missing,started_at:start+5})
+    message(sibling,'user','PRIVATE',6)
+    session(hidden,{archived:1,end_reason:'compression',ended_at:start+1})
+    session(child,{parent_session_id:hidden,started_at:start+1,title:'PRIVATE',end_reason:'compression',ended_at:start+2})
+    session(grandchild,{parent_session_id:child,started_at:start+3,title:'PRIVATE'})
+    message(child,'user','PRIVATE',1)
+    message(grandchild,'user','PRIVATE',3)
+  })
+  const home = path.dirname(file), batch = openBatch()
+  assert.deepEqual((await history.list()).map(row=>row.id).sort(),names.map(key=>'hermes:'+key))
+  assert.equal(batch.eligibleSegments,5)
+  for (const key of names) {
+    const id = 'hermes:'+key
+    assert.deepEqual((await history.read({id})).messages.map(m=>m.content),[key])
+    assert.equal(batch.read(id).partial,false)
+    assert.equal(checkHermes(home,id).segments,1)
+  }
+  for (const key of [...jobs,child,grandchild]) assert.equal(checkHermes(home,'hermes:'+key),undefined)
 })
 
 test('hidden, archived, background and non-conversation rows cannot be opened by guessing their IDs', async t => {

@@ -158,7 +158,7 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
   function older() {
     if (start > 0) {
       setWindowKey(items[start].key)
-    } else if (history?.before && !history.loading && !history.error) {
+    } else if (history?.earliest && !history.loading && !history.error) {
       if (anchor.current) setWindowKey(anchor.current.key)
       history.ensure().catch(()=>{})
     }
@@ -167,7 +167,7 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
     const node = scroll.current
     // At the upper limit Chromium no longer emits scroll events. A wheel
     // gesture here still asks for history, even when the first page fits.
-    if (event.deltaY >= 0 || node.scrollTop > 1 || (!start && !history?.before)) return
+    if (event.deltaY >= 0 || node.scrollTop > 1 || (!start && !history?.earliest)) return
     for (let el=event.target; el && el!==node; el=el.parentElement) {
       if (el.scrollTop > 0 && el.scrollHeight > el.clientHeight) return
     }
@@ -281,7 +281,7 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
     // Prepending a virtual slice or an all-hidden page may leave the reader
     // at the edge without another scroll event. Continue until there is room.
     if (!follow.current && node.clientHeight && node.scrollTop < margin && !pending &&
-        (start > 0 || (history?.before && !history.loading && !history.error))) {
+        (start > 0 || (history?.earliest && !history.loading && !history.error))) {
       const frame = requestAnimationFrame(() => {
         if (!follow.current && node.scrollTop < margin) older()
       })

@@ -51,9 +51,9 @@ test('原生终端只停止匹配的 PTY，收到 exit 后才释放终端和原�
   assert.equal(modes.size,0)
 })
 
-async function worker(t) {
-  const cwd = home(t), id='a', sid='s'
-  let stopping=false, kills=0
+async function worker(cwd, {platform='win32', startupExit}={}) {
+  const id='a', sid='s'
+  let stopping=false, kills=0, closed
   const child=Object.assign(new EventEmitter(),{
     pid:33,stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),
     kill(){kills++;this.killed=true;return true}
@@ -65,24 +65,89 @@ async function worker(t) {
     queueMicrotask(()=>frame({type:'response',id,command,success:true,data}))
   })
   const api=load('./omp.cjs',{
+    'node:process':{platform},
     'node:child_process':{
       execFile(...args){args.at(-1)(null,{stdout:'{"held":[],"unknown":[]}'})},
-      spawn(){queueMicrotask(()=>frame({type:'ready'}));return child}
+      spawn(){queueMicrotask(()=>startupExit ? child.emit('close',startupExit) : frame({type:'ready'}));return child}
     },
     './scopes.cjs':{resolve:()=>({}),args:()=>[]},
     './plugins.cjs':{workerOptions:()=>({})},
     './job-bridge.cjs':()=>({close(){}})
-  })({broadcast(){},dataDir:cwd,modes:new Map(),isShuttingDown:()=>stopping})
+  })({broadcast(event){if(event.type==='worker' && event.closed)closed=event},dataDir:cwd,modes:new Map(),isShuttingDown:()=>stopping})
   const connect=()=>api.connect({id,sid,cwd})
   await connect()
   const expected={id,sid,pid:child.pid}
   const abort=()=>api.rpc({id,expected,cmd:{type:'abort_and_restore_queue'}})
-  return {api,child,frame,connect,expected,abort,kills:()=>kills,stopping:v=>{stopping=v}}
+  const close=(code,signal)=>{child.emit('close',code,signal);return closed}
+  return {api,child,frame,connect,expected,abort,close,kills:()=>kills,stopping:v=>{stopping=v}}
 }
+
+test('Windows 在排空之前终止空闲进程时正常关闭，排空中收到关机状态也可完成', async t=>{
+  const cwd=home(t)
+  const idle=await worker(cwd)
+  const event=idle.close(1073807364)
+  assert.equal(event.error,undefined)
+  assert.deepEqual(idle.api.shutdownWorkers(),[])
+  for(const code of [0xc00002eb | 0,0xc00002fe]) {
+    const {api,close,stopping}=await worker(cwd)
+    stopping(true)
+    const drained=api.drain()
+    assert.equal(close(code).error,undefined)
+    await drained
+  }
+})
+
+test('Windows 终止忙态进程或打断尚未响应的只读 RPC 时保留中断错误', async t=>{
+  const cwd=home(t)
+  const busy=await worker(cwd)
+  busy.frame({type:'agent_start'})
+  const event=busy.close(1073807364)
+  assert.equal(event.failureKind,'interrupted')
+  assert.equal(event.error,'OMP 进程已退出 (1073807364)')
+
+  const admitting=await worker(cwd)
+  const prompt=admitting.api.rpc({id:admitting.expected.id,cmd:{type:'prompt',message:'new'}})
+  assert.equal(admitting.close(1073807364).failureKind,'interrupted')
+  await assert.rejects(prompt,/1073807364/)
+
+  const {api,child,expected,close}=await worker(cwd)
+  child.stdin.removeAllListeners('data')
+  child.stdin.once('data',()=>assert.equal(close(1073807364).failureKind,'interrupted'))
+  await assert.rejects(api.rpc({id:expected.id,cmd:{type:'get_state'}}),/1073807364/)
+})
+
+test('空闲进程的 Windows 终止码不能掩盖传输错误、持久化错误、标准错误或残帧', async t=>{
+  const cwd=home(t)
+  const transport=await worker(cwd)
+  transport.child.stdout.emit('error',Error('读取失败'))
+  assert.equal(transport.close(1073807364).error,'读取失败')
+  const persistence=await worker(cwd)
+  persistence.frame({type:'notice',source:'session-persistence',level:'error',message:'保存失败'})
+  assert.equal(persistence.close(1073807364).error,'保存失败')
+  const diagnostic=await worker(cwd)
+  diagnostic.child.stderr.write('异常退出\n')
+  assert.equal(diagnostic.close(1073807364).error,'异常退出')
+  const partial=await worker(cwd)
+  partial.child.stdout.write('{')
+  assert.equal(partial.close(1073807364).error,'OMP RPC 帧传输未完成')
+})
+
+test('保留启动失败、非 Windows 退出、崩溃、Ctrl+C 和信号错误', async t=>{
+  const cwd=home(t)
+  await assert.rejects(worker(cwd,{startupExit:1073807364}),/1073807364/)
+  const other=await worker(cwd,{platform:'linux'})
+  assert.match(other.close(1073807364).error,/1073807364/)
+  for(const [code,signal] of [[1],[0xc0000005],[0xc000013a],[null,'SIGKILL']]) {
+    const {close}=await worker(cwd)
+    const event=close(code,signal)
+    assert.equal(event.failureKind,'execution')
+    assert.equal(event.error,`OMP 进程已退出 (${signal || code})`)
+  }
+})
 
 test('排空接管原有 release，取消超时后不自动强杀或重连，必须等到 close', async t=>{
   t.mock.timers.enable({apis:['setTimeout']})
-  const {api,child,connect,expected,kills,stopping}=await worker(t)
+  const {api,child,connect,expected,kills,stopping}=await worker(home(t))
   const release=api.release(expected)
   const reconnect=assert.rejects(connect(),/关闭/)
   stopping(true)
@@ -105,7 +170,7 @@ test('排空接管原有 release，取消超时后不自动强杀或重连，必
 })
 
 test('忙时拒绝退出，确认中断后出现新工作则旧强关授权失效', async t=>{
-  const {api,child,frame,expected,abort,kills,stopping}=await worker(t)
+  const {api,child,frame,expected,abort,kills,stopping}=await worker(home(t))
   frame({type:'agent_start'})
   stopping(true)
   await assert.rejects(api.drain(),/任务/)

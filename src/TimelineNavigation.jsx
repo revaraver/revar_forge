@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { Bookmark, Check, FileClock, GitFork, Pencil, RotateCcw, Undo2, X } from 'lucide-react'
 import { displayed, outline, preview } from './timelineModel.js'
 import { messageText } from './ompMessage.js'
+import { canForkMessage } from './chatRewind.mjs'
 
 const bookmarkKey = 'forge.chat.bookmarks'
 const readMarks = () => JSON.parse(localStorage.getItem(bookmarkKey) || '[]')
@@ -15,7 +16,7 @@ function signature(m, index) {
   return `${m.role}/${m.timestamp || `${index}/${preview(m)}`}`
 }
 
-export function useNavigation({ session, sid, model, store, toast, show, onLocateSession, close }) {
+export function useNavigation({ session, sid, model, store, toast, show, onLocateSession, close, openSearchHit }) {
   const [marks, setMarks] = useState(readMarks)
   const { id } = session
   const current = useMemo(() => {
@@ -79,6 +80,22 @@ export function useNavigation({ session, sid, model, store, toast, show, onLocat
     function locate({ detail }) {
       if (detail.sid ? detail.sid !== sid : detail.id !== id && detail.id !== sid) return
       const key = detail.sid || detail.id
+      if (detail.searchText) {
+        pendingLocations.delete(key)
+        let index = store.bodyIds?.[detail.eid] ?? detail.index
+        if (Number.isInteger(index)) {
+          const target = store.messages[index]
+          if (!target || target.role !== detail.role || (!target.deferred && !messageText(target).toLowerCase().includes(detail.searchText.toLowerCase()))) index = undefined
+        }
+        if (!Number.isInteger(index)) {
+          const query = detail.searchText.toLowerCase()
+          index = store.messages.findLastIndex(m => m?.role === detail.role &&
+            (detail.timestamp && +new Date(m.timestamp) === detail.timestamp ||
+             !detail.timestamp && !m.deferred && messageText(m).toLowerCase().includes(query)))
+        }
+        openSearchHit({ ...detail, index })
+        return
+      }
       const index = messageIndex(detail)
       if (index >= 0 && store.history?.before > index) {
         // Resolve tool and split-message bookmarks against the loaded model.
@@ -106,7 +123,7 @@ export function useNavigation({ session, sid, model, store, toast, show, onLocat
       window.removeEventListener('forge:bookmarks', sync)
       window.removeEventListener('forge:locate-message', locate)
     }
-  }, [model, id, sid, store, toast, show])
+  }, [model, id, sid, store, toast, show, openSearchHit])
   return { marks, current, toggle, rename, remove, visit }
 }
 
@@ -231,7 +248,7 @@ export function Rewind({ timeline, selected, dismiss }) {
         </div>
       </> : <>
         <p>原对话保留在「会话分支」中。{!restore && '默认保留所有文件修改。'}</p>
-        <label className="ot-restore"><input type="checkbox" checked={restore} disabled={checking || !message.timestamp} onChange={e => reset(e.target.checked)}/>同时撤销从这条提问开始的文件修改</label>
+        <label className="ot-restore"><input type="checkbox" checked={restore} disabled={checking || !message.timestamp || (disabled && !restore)} onChange={e => reset(e.target.checked)}/>同时撤销从这条提问开始的文件修改</label>
         {restore && <>
           <p>仅限当前分支中有快照的工具修改，不含终端和外部程序写入。请先保存编辑器中的修改。</p>
           {blocked ? <p role="alert">当前会话未连接或已设为只读，无法恢复文件。</p> : !data ? !error && <p>正在读取变更…</p> : !files.length ? <p>这几轮没有可用的文件记录。</p> : <>
@@ -246,7 +263,7 @@ export function Rewind({ timeline, selected, dismiss }) {
         </>}
         <div className="ot-choices">
           <button disabled={locked} onClick={() => prepare('edit')}><Undo2/>{restore ? '回退并重新编辑 · 预览文件…' : '回退并重新编辑'}</button>
-          <button disabled={disabled || checking || restore} title={restore ? '独立分支共享工作目录，请先取消文件恢复' : undefined} onClick={() => choose('fork')}><GitFork/>从这里创建独立分支</button>
+          <button disabled={timeline.forkDisabled || !canForkMessage(store, index) || checking || restore} title={restore ? '独立分支共享工作目录，请先取消文件恢复' : undefined} onClick={() => choose('fork')}><GitFork/>从这里创建独立分支</button>
           <button disabled={locked} onClick={() => prepare('retry')}><RotateCcw/>重新生成…</button>
           <button disabled={checking || !message.timestamp} onClick={() => choose('changes')}><FileClock/>查看此后发生的修改</button>
         </div>

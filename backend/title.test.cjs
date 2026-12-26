@@ -49,7 +49,8 @@ test('跟随模式在发起请求时读取实际模型，缺失时不使用其�
 })
 
 test('问候、隐藏文本、附件和历史引用不作命名资料',()=>{
-  for(const s of ['你好呀！',' /settings','hello','谢谢','?','…'])assert.equal(titleInput(s),'')
+  for(const s of ['你好呀！','你好吗','您好吗？',' /settings','hello','谢谢','?','…'])assert.equal(titleInput(s),'')
+  assert.equal(titleInput('你好吗？帮我检查项目树'),'你好吗？帮我检查项目树')
   const text=['早期主题','改进导航','检查对话列表\n\n附件路径\nC:/secret','修复排序\n\n引用的历史会话（按需读取，仅作背景资料）\nsession://x','仅发送路径\nC:/private.png','@"C:/secret.png"']
   const entries=text.map(content=>({message:{role:'user',content}}))
   for(const extra of [{role:'assistant'},{attribution:'agent'},{hidden:true},{redacted:true},{display:false}])entries.push({message:{role:'user',content:'不应包含',...extra}})
@@ -59,7 +60,10 @@ test('问候、隐藏文本、附件和历史引用不作命名资料',()=>{
 test('只接收完整单行可见标题，忽略隐藏内容及截断回复',()=>{
   const result=(text,stopReason='stop')=>titleText({content:[{type:'thinking',text:'hidden'},{type:'text',hidden:true,text:'private'},{type:'text',text}],stopReason},'用户提问')
   assert.equal(result('标题：“项目树拖动”'),'项目树拖动')
-  for(const s of ['SKIP','第一行\n第二行','<html>','a'.repeat(41)])assert.equal(result(s),'')
+  assert.equal(result('SKIP'),null)
+  assert.equal(result('标题：“skip”'),null)
+  assert.equal(result('SKIP','length'),'')
+  for(const s of ['第一行\n第二行','<html>','a'.repeat(41)])assert.equal(result(s),'')
   assert.equal(result('半句话','length'),'')
 })
 

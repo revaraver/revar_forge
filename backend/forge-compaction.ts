@@ -1,6 +1,6 @@
 import {buildCompactionPrompt} from './compaction-prompt.ts'
-import {registerRecall} from './forge-recall.ts'
-import {recentBoundary,renderHistory} from './retention.ts'
+import {finalAnswer,registerRecall,userTurn} from './forge-recall.ts'
+import {recentBoundary,historyFor} from './retention.ts'
 import {originalTurnsDefault} from './scope-store.mjs'
 import {archiveRoot, capacity, materialize, newMemory, updateMemory} from './summary-memory.ts'
 
@@ -21,7 +21,7 @@ function execution(line: string) {
 const labels = ['## 当前进展与决策','## 续接所需信息','## 下一步']
 
 type Ledger = Map<string,string>
-export interface P0State { records: Ledger, warnings: string[], details?: string[], executed?: Ledger, retired?: Ledger }
+export interface P0State { records: Ledger, warnings: string[], details?: string[], executed?: Ledger, retired?: Ledger, rejected?: Set<string> }
 type Settings = { reserveTokens?: number, summaryMaxTokens?: number }
 
 // Keep user-facing warnings short; every concrete event stays in details.
@@ -42,33 +42,93 @@ export function summaryBudget(settings: Settings = {}, modelLimit?: number) {
   return Math.max(1, Math.min(16384, Math.floor(0.8 * reserve)))
 }
 
-function userText(m) {
-  if (m?.role !== 'user' || m.attribution === 'agent' || m.hidden || m.synthetic || m.redacted || m.display === false) return ''
-  if (typeof m.content === 'string') return m.content
-  if (!Array.isArray(m.content)) return ''
-  return m.content.filter(b=>b?.type==='text' && !b.hidden && !b.synthetic && !b.redacted && b.display!==false).map(b=>b.text).join('\n')
+// A topic match is a pointer for review, never permission to edit a rule.
+// Only supportsChange can retire or replace it. Never quote an assistant as a user.
+type Reviews = Map<string, number>
+function noteDecision(reviews:Reviews, records:Ledger, branch, index:number, turn:number, text:string) {
+  if (!records.size || !text || text.length>1000 || /[?？]|如果|假如|是否|能否|要不要|[吗么]$|```/.test(text)) return
+  if (!/改回|改成|改为|换成|换回|恢复原|回滚|撤销|取消|放弃|不再|不要再|停用|禁用|关闭|重新开启|停止|暂缓|作废|别再|\b(?:cancel|revert|disable|stop)\b/i.test(text)) return
+  let subject = text
+  // Resolve a short reference only against the preceding visible answer.
+  if (text.length<=64 && /改回去|换回去|恢复原状|回滚到之前|撤销刚才/.test(text)) {
+    for (let i=index-1;i>=0;i--) {
+      const prior = branch[i]
+      if (prior.type==='reset_boundary' || prior.type==='compaction' || userTurn(prior)!==undefined) break
+      const answer = finalAnswer(prior)
+      if (answer) {
+        const paragraphs = answer.slice(-1200).split(/\n\s*\n/)
+        const topic = paragraphs.findLast(p=>/改回|换回|恢复|回滚|撤销/.test(p)) ?? paragraphs.at(-1)!
+        subject += '\n'+topic.slice(-600)
+        break
+      }
+    }
+  }
+  const ids = text.match(/\bP\d{3,}\b/g)
+  if (ids) {
+    for (const id of ids) if (records.has(id)) reviews.set(id,turn)
+    return
+  }
+  const terms = new Set(subject.toLowerCase().match(/[a-z][a-z0-9_-]{2,}/g))
+  const chinese = new Set([...text.matchAll(/(?=([\u3400-\u9fff]{4}))/g)].map(m=>m[1]))
+  if (!terms.size && !chinese.size) return
+  for (const [id,line] of records) {
+    const body = item.exec(line)![3].toLowerCase()
+    const matches = terms.size && body.match(/[a-z][a-z0-9_-]{2,}/g)?.some(word=>terms.has(word))
+    if (matches) reviews.set(id,turn)
+    else if (chinese.size) for (const m of body.matchAll(/(?=([\u3400-\u9fff]{4}))/g)) {
+      if (chinese.has(m[1])) { reviews.set(id,turn); break }
+    }
+  }
 }
+
+function currentReviews(state:ReturnType<typeof inspectBranch>,branch, pendingText?:string) {
+  const reviews = new Map(state.reviews)
+  let turn = state.turn
+  if (state.entry) for (let i=state.cut+1;i<branch.length;i++) {
+    const e = branch[i]
+    if (e.type==='reset_boundary') reviews.clear()
+    const text = userTurn(e)
+    if (text!==undefined) noteDecision(reviews,state.records,branch,i,++turn,text)
+  }
+  if (pendingText) noteDecision(reviews,state.records,branch,branch.length,turn+1,pendingText)
+  return reviews
+}
+
+function reviewNote(reviews:Reviews) {
+  if (!reviews.size) return ''
+  const groups = new Map<number,string[]>()
+  for (const [id,turn] of reviews) {
+    if (!groups.has(turn)) groups.set(turn,[])
+    groups.get(turn)!.push(id)
+  }
+  const index = [...groups].map(([turn,ids])=>`${ids.join('、')} → #${turn}`).join('；')
+  return `旧要求与后续用户发言有关（${index}）。冲突处以用户最新明确决定为准，不沿用已放弃的方案。指代不清先核对上下文或用 forge_recall turn 回查。本索引不代表授权或验收，其余限制继续有效。`
+}
+
+const sameEnding = (a:string,b:string)=>a.replace(/[。：]$/,'')===b.replace(/[。：]$/,'')
 
 // Fail closed on ambiguous evidence. Even an exact sentence like “继续其他工作”
 // does not justify removing a constraint. This checks wording, not intent.
 function supportsChange(quote: string, id: string, previous: string, users: string[]) {
-  if (!previous || quote.length < 4 || /[?？]|^(?:如果|假如|比如|例如|不要|请勿|不能|禁止|并未|尚未|不确认|不同意)/.test(quote)) return false
+  if (!previous || quote.length < 4 || /[?？]|如果|假如|是否|能否|要不要|[吗么]$|^(?:比如|例如|不要|请勿|不能|禁止|并未|尚未|不确认|不同意)/.test(quote)) return false
   const requirement = item.exec(previous)?.[3] || ''
   const terms = requirement.matchAll(/(?=([\u3400-\u9fff]{2}))|([a-zA-Z0-9_-]{3,})/g)
   const related = quote.includes(id) || Array.from(terms).some(m=>quote.includes(m[1] || m[2]))
-  if (/没(?:有)?(?:完成|确认|通过)|未(?:完成|确认|通过)|不(?:同意|允许|确认|批准|接受)|别(?:删|撤|改)|不要|请勿|禁止/.test(quote)) return false
-  if (!related || !/撤|取消|解除|删|去掉|不再|作废|改|调整|更换|换成|变更|恢复|允许|开启|启用|通过|完成|结束|确认|同意|采纳|批准|验收|放弃|\b(?:drop|remove|cancel|done|confirm|approve|change|replace|accept)\b/i.test(quote)) return false
+  if (/没(?:有)?(?:完成|确认|通过|关闭|停用)|未(?:完成|确认|通过|关闭|停用)|不(?:同意|允许|确认|批准|接受|关闭|停用)|别(?:删|撤|改|关|停)|不要|请勿|禁止/.test(quote)) return false
+  if (!related || !/撤|取消|解除|删|去掉|不再|作废|改|调整|更换|换成|变更|恢复|允许|开启|启用|关闭|停用|通过|完成|结束|确认|同意|采纳|批准|验收|放弃|\b(?:drop|remove|cancel|done|confirm|approve|change|replace|accept)\b/i.test(quote)) return false
   const normalize = (s: string)=>s.trim().replace(/[。.!！]+$/,'')
   return users.some(text=>text.split(/(?<=[。！？!?])|\r?\n/).some(line=>normalize(line)===normalize(quote)))
 }
 
 // No model gets authority to delete a previous line just by omitting it.
 // A change must refer to the old ID and cite an actual new user utterance.
-export function reconcile(prior: Ledger, summary: string, users: string[], retired: Ledger = new Map(), delta=false) {
+export function reconcile(prior: Ledger, summary: string, users: string[], retired: Ledger = new Map(), delta=false, latest?:Reviews, turn=users.length) {
   const main = summary.split(splitTurn, 1)[0].trim()
   const found = section.exec(main)
   const records: Ledger = new Map()
   const changes = new Set<string>()
+  const rejected = new Set<string>()
+  let malformed = false
   const warnings: string[] = []
   const details: string[] = []
   const headings = [...main.matchAll(/^## (.+)$/gm)]
@@ -81,28 +141,38 @@ export function reconcile(prior: Ledger, summary: string, users: string[], retir
     details.push('摘要结构不完整')
   }
   if (found) {
+    // Older projections appended rejected text here. It is diagnostic data,
+    // not another delta, even when the summarizer copied it back verbatim.
+    let appendix = false
     for (const raw of found[1].split(/\r?\n/)) {
       const line = raw.trim()
       if (!line || /^(- )?无[。.]?$/.test(line)) continue
+      if (line === '待核实的原摘要条目') { appendix = true; continue }
+      if (appendix) { details.push('已隔离旧摘要附注：'+line); continue }
       const row = item.exec(line)
-      if (!row || records.has(row[1])) {
-        warnings.push('条目格式或编号异常')
-        details.push('条目格式或编号异常：'+line.slice(0,80))
+      if (!row || records.has(row[1]) || rejected.has(row[1])) {
+        const id = /^[-*]\s*\[(P\d{3,})\]/.exec(line)?.[1]
+        if (id) { rejected.add(id); records.delete(id) }
+        malformed = true
+        details.push('条目格式或编号异常：'+line)
         continue
       }
       records.set(row[1],`- [${row[1]}][${row[2]}] ${row[3].trim()}`)
     }
+    if (malformed) warnings.push('条目格式或编号异常')
   }
   if (complete && !warnings.length) {
     const progress = main.split('\n'+labels[0])[1]?.split('\n## ')[0] ?? ''
     for (const match of progress.matchAll(/^- P0变更 (P\d{3,})\s*[|｜]\s*(.+)$/gm)) {
       const quote = match[2].trim().replace(/^[「“"]|[」”"]$/g,'')
       const id = match[1]
-      if (supportsChange(quote,id,prior.get(id) || retired.get(id) || '',users)) changes.add(id)
+      // A quote from before a newer, possibly contrary decision is insufficient.
+      const offset = (latest?.get(id) ?? 0) - (turn-users.length) - 1
+      if (supportsChange(quote,id,prior.get(id) || retired.get(id) || '',offset>0 ? users.slice(offset) : users)) changes.add(id)
     }
   }
   const ignored: string[] = []
-  const identity = (line:string)=>item.exec(line)?.[3].trim().replace(/\s+/g,' ').replace(/[。.!！]+$/,'')
+  const identity = (line:string)=>item.exec(line)?.[3].trim().replace(/\s+/g,' ').replace(/[。.!！：]+$/,'')
   // Match the original or its exact displayed form. Never collapse two
   // different new quotations just because their introductory text matches.
   const forms = (line:string)=>[identity(line),identity(conciseRequirement(line))]
@@ -114,11 +184,13 @@ export function reconcile(prior: Ledger, summary: string, users: string[], retir
   for (const [id,line] of records) {
     if (!prior.has(id) && !changes.has(id) && (retired.has(id) || retiredText.has(identity(line)))) {
       records.delete(id)
+      rejected.add(id)
       ignored.push(id)
     } else if (!prior.has(id) && !changes.has(id)) {
       const old = priorText.get(identity(line))
       if (old && !changes.has(old) && item.exec(prior.get(old)!)?.[2]===item.exec(line)?.[2]) {
         records.delete(id)
+        rejected.add(id)
         details.push(`沿用原编号 ${old}（忽略重复编号 ${id}）`)
       }
     }
@@ -131,7 +203,10 @@ export function reconcile(prior: Ledger, summary: string, users: string[], retir
   const rewritten: string[] = []
   for (const [id,line] of prior) {
     if (records.get(id) === line || changes.has(id)) continue
-    if (records.has(id) && records.get(id) === conciseRequirement(line)) {
+    const incoming = records.get(id)
+    // Only compare terminal prose punctuation. Never normalize a value,
+    // path, question mark, source label or the original stored wording.
+    if (incoming && (sameEnding(incoming,line) || sameEnding(incoming,conciseRequirement(line)))) {
       records.set(id,line)
       continue
     }
@@ -140,7 +215,7 @@ export function reconcile(prior: Ledger, summary: string, users: string[], retir
     if (delta && !altered) continue
     restored.push(id)
     details.push((altered ? '恢复无依据改写 ' : '恢复缺失 ') + id)
-    if (altered) rewritten.push(id)
+    if (altered) { rewritten.push(id); rejected.add(id) }
   }
   if (rewritten.length) warnings.push(groupWarning('恢复无依据改写', rewritten))
   const preserved: string[] = []
@@ -150,15 +225,16 @@ export function reconcile(prior: Ledger, summary: string, users: string[], retir
     if (row?.[2] !== '用户已确认') continue
     for (const [oldId,old] of prior) {
       const before = item.exec(old)
-      if (!before || before[2] === '用户已确认' || before[3] !== row[3] || changes.has(oldId)) continue
+      if (!before || before[2] === '用户已确认' || identity(old) !== identity(line) || changes.has(oldId)) continue
       records.delete(id)
+      rejected.add(id)
       if (!preserved.includes(oldId)) preserved.push(oldId)
       details.push(`保留待确认状态 ${oldId}（拒绝 ${id}）`)
       break
     }
   }
   if (preserved.length) warnings.push(groupWarning('保留待确认状态', preserved))
-  return {records,warnings:[...new Set(warnings)],restored,changes,details:[...new Set(details)],complete,rewritten}
+  return {records,warnings:[...new Set(warnings)],restored,changes,details:[...new Set(details)],complete,rewritten,rejected}
 }
 
 // Reconstruct only along the active branch. No separate mutable global file,
@@ -166,28 +242,42 @@ export function reconcile(prior: Ledger, summary: string, users: string[], retir
 export function inspectBranch(branch) {
   let records: Ledger = new Map(), users: string[] = [], warnings: string[] = [], details: string[] = []
   let entry, lastBody = '', fallback = ''
+  let rejected = new Set<string>()
+  let highestId = 0
   const memory = newMemory()
   const retired: Ledger = new Map(), executed: Ledger = new Map()
-  for (const e of branch) {
-    if (e.type === 'message' && !e.hidden && !e.redacted && !e.synthetic && e.display!==false) {
-      const text = userText(e.message).replace(/<(system-reminder|system-notice)>[\s\S]*?<\/\1>/g,'')
-      if (text) users.push(text)
+  const reviews:Reviews = new Map()
+  let turn = 0
+  const cut = branch.findLastIndex(e=>e.type==='compaction')
+  for (let i=0;i<=cut;i++) {
+    const e = branch[i]
+    if (e.type==='reset_boundary') { reviews.clear(); users = []; continue }
+    const text = userTurn(e)
+    if (text!==undefined) {
+      noteDecision(reviews,records,branch,i,++turn,text)
+      users.push(text)
     }
     if (e.type !== 'compaction') continue
     entry = e
     const main = (e.summary || '').split(splitTurn,1)[0].trim()
     const delta = e.method === 'soft' && e.preserveData?.forgeCompaction?.version === 2
-    const result = reconcile(records, e.summary || '', users, retired, delta)
+    const result = reconcile(records, e.summary || '', users, retired, delta, reviews, turn)
     fallback = result.complete ? '' : lastBody
     if (result.complete) lastBody = main.slice(main.indexOf('\n'+labels[0])+1)
     const previous = new Map(executed)
     for (const id of result.changes) {
+      reviews.delete(id)
       executed.delete(id)
       if (records.has(id) && !result.records.has(id)) retired.set(id,records.get(id)!)
       if (result.records.has(id)) retired.delete(id)
     }
     records = result.records
     warnings = result.warnings
+    rejected = result.rejected
+    for (const line of main.matchAll(/^[-*]\s*\[(P\d{3,})\]/gm)) {
+      const id = Number(line[1].slice(1))
+      if (Number.isSafeInteger(id)) highestId = Math.max(highestId,id)
+    }
     // Under v2, absent IDs are unchanged, not a repair or a reason to
     // repeat the ledger a second time in the next summarization request.
     details = result.details.slice()
@@ -204,7 +294,16 @@ export function inspectBranch(branch) {
       }
       progressExecuted.set(id,line)
     }
-    if (delta && (warnings.length || conflicting.size)) progressExecuted.clear()
+    if (delta) {
+      for (const id of conflicting) rejected.add(id)
+      for (const id of progressExecuted.keys()) {
+        if (!result.complete || rejected.has(id)) {
+          progressExecuted.delete(id)
+          rejected.add(id)
+          details.push('隔离不可靠执行状态 '+id)
+        }
+      }
+    }
     for (const [id,line] of progressExecuted) {
       if (records.has(id) && !result.changes.has(id)) executed.set(id,line)
     }
@@ -224,19 +323,18 @@ export function inspectBranch(branch) {
       updates:progressExecuted,previous,users,delta,valid:eligible,rewritten:new Set([...result.rewritten,...conflicting])})
     users = []
   }
-  return {entry,memory,records,warnings,details:[...new Set(details)],retired,executed,fallback}
+  return {entry,memory,records,warnings,details:[...new Set(details)],retired,executed,fallback,rejected,highestId,cut,turn,reviews}
 }
 
 export function guardedSummary(summary: string, state: P0State, force=false) {
   if (!force && !state.warnings.length && !state.details?.length) return summary
-  if (!force && !state.records.size && !state.retired?.size) return summary
   const active = state.executed ?? new Map<string,string>()
   const seen = new Set<string>()
   const kept: string[] = []
   let changed = false
   for (const line of summary.split('\n')) {
     const row = execution(line.trim())
-    if (!row || (!active.has(row.id) && !state.records.has(row.id) && !state.retired?.has(row.id))) {
+    if (!row || (!active.has(row.id) && !state.records.has(row.id) && !state.retired?.has(row.id) && !state.rejected?.has(row.id))) {
       kept.push(line)
       continue
     }
@@ -257,10 +355,8 @@ export function guardedSummary(summary: string, state: P0State, force=false) {
   const original = section.exec(summary)
   const replacement = heading+'\n'+([...state.records.values()].join('\n') || '无')+'\n\n'
   if (!original) return replacement+summary
-  // Keep nonstandard lines visible for review without treating them as verified.
-  const unparsed = original[1].split(/\r?\n/).filter(l=>l.trim() && !item.test(l.trim()) && !/^(- )?无[。.]?$/.test(l.trim()))
-  const rest = summary.replace(new RegExp(section.source,'gm'),'').trimStart()
-  return replacement+(unparsed.length ? '待核实的原摘要条目\n'+unparsed.join('\n')+'\n\n' : '')+rest
+  // Rejected lines stay in the immutable journal and /forge-p0 详情 only.
+  return replacement+summary.replace(new RegExp(section.source,'gm'),'').trimStart()
 }
 
 // Only fold a trailing source quotation after a self-contained requirement.
@@ -370,20 +466,6 @@ async function reserveHistory(prep, branch, model, signal:AbortSignal) {
   return {budget,kept,limit,first:ids[start]}
 }
 
-// Persist only the budget and boundary. Rebuild once from the active branch
-// after resume. Never append quoted history to the next summarizer's input.
-async function historyFor(state,ctx) {
-  const plan = state.entry.preserveData.forgeCompaction.retention
-  const branch = ctx.sessionManager.getModelBranch?.() ?? ctx.sessionManager.getBranch()
-  const cut = branch.findIndex(e=>e.id===plan.first)
-  if (cut<1 || plan.first!==state.entry.firstKeptEntryId || !Number.isSafeInteger(plan.budget) || plan.budget<=0) return ''
-  // Native tokenizers are virtual modules provided by the running FOMP.
-  const {countTokens, Encoding} = await import('@oh-my-pi/pi-natives')
-  const {tokenizerEncodingForModel} = await import('@oh-my-pi/pi-agent-core')
-  const encoding = tokenizerEncodingForModel(ctx.model) ?? Encoding.O200kBase
-  return renderHistory(branch,cut,plan.budget,text=>countTokens(text,encoding))
-}
-
 export default function forgeCompaction(pi) {
   registerRecall(pi,(ctx,value)=>{
     const {saved,warnings,memory,records,executed} = current(ctx,true)
@@ -394,13 +476,27 @@ export default function forgeCompaction(pi) {
     return [...saved.values()]
   })
   let pending, cached
-  function current(ctx,verify=false) {
+  function current(ctx,verify=false,liveUser?) {
     const manager = ctx.sessionManager
     const sid = manager.getSessionId()
     const branch = manager.getBranch()
     const last = branch.findLast(e=>e.type==='compaction')
     if (verify || !cached || cached.sid !== sid || cached.entry?.id !== last?.id || cached.entry?.summary !== last?.summary) {
       cached = {sid, ...projectMemory(inspectBranch(branch),sid)}
+    }
+    // The immutable compaction can stay cached while new user decisions arrive.
+    // Rebuild only the uncompressed suffix on a new turn or branch rewind.
+    const lastUser = branch.findLast(e=>e.type==='compaction' || e.type==='reset_boundary' || e.message?.role==='user')
+    const key = lastUser?.id ?? lastUser
+    // FOMP's first context event precedes journaling the current user turn.
+    // Later calls already include it in the branch. Never count it twice.
+    const recordedAt = lastUser?.type==='message' ? lastUser.message.timestamp : Date.parse(lastUser?.timestamp)
+    const pendingText = liveUser && (!Number.isFinite(recordedAt) || liveUser.timestamp>recordedAt)
+      ? userTurn({type:'message',message:liveUser}) : undefined
+    if (cached.reviewKey!==key || cached.pendingText!==pendingText || cached.note===undefined) {
+      cached.reviewKey = key
+      cached.pendingText = pendingText
+      cached.note = reviewNote(currentReviews(cached,branch,pendingText))
     }
     return cached
   }
@@ -428,7 +524,8 @@ export default function forgeCompaction(pi) {
         return
       }
       if (/^(?:详情|详细|detail|details)$/i.test(String(args ?? '').trim())) {
-        ctx.ui.notify('P0 详细记录'+(state.details?.length ? '\n'+state.details.join('\n') : '：无'),'info')
+        const details = state.note ? [...state.details,state.note] : state.details
+        ctx.ui.notify('P0 详细记录'+(details.length ? '\n'+details.join('\n') : '：无'),'info')
         return
       }
       const note = state.entry?.preserveData?.forgeCompaction ? state.warnings.join('，') : '等待本分支首次增强压缩'
@@ -462,7 +559,7 @@ export default function forgeCompaction(pi) {
     const route = ctx.agent?.kind==='main' && process.env.FORGE_COMPACTION_MODEL
     const target = route && route!=='parent'
       ? ctx.modelRegistry.getAvailable().find(m=>`${m.provider}/${m.id}`===route) : ctx.model
-    const snapshot = pending = {sid,signal:event.signal,state,previous:prep.previousSummary,
+    const snapshot = pending = {sid,signal:event.signal,state,previous:prep.previousSummary,review:reviewNote(currentReviews(state,branch)),
       cap:summaryBudget(settings,target?.maxTokens),retention:undefined}
     if (!Object.isFrozen(prep) && (branchRetention(branch) ?? originalTurnsDefault())) {
       return reserveHistory(prep,branch,ctx.model,event.signal).then(plan=>{snapshot.retention=plan})
@@ -477,9 +574,9 @@ export default function forgeCompaction(pi) {
     const chars = ledger.reduce((n,[,line])=>n+line.length+1,0)
     const bodyChars = Math.max(1600, Math.min(4500,capacity.targetMain-chars))
     let prompt = buildCompactionPrompt(cap,bodyChars)
-    const ids = [...state.records.keys(),...state.retired.keys()]
-    if (ids.length) {
-      const next = ids.reduce((n,id)=>Math.max(n, Number(id.slice(1))+1),1)
+    if (snapshot.review) prompt += '\n'+snapshot.review
+    if (state.highestId) {
+      const next = state.highestId+1
       prompt += '\n新增编号从 P'+String(next).padStart(3,'0')+' 开始，已用编号不得复用。'
     }
     if (!previous && state.summary) prompt += '\n本次使用下列已校验基线，仅作记录：\n'+state.summary
@@ -504,9 +601,11 @@ export default function forgeCompaction(pi) {
     const index = messages.findLastIndex(m=>m.role==='compactionSummary')
     if (index < 0) return
     const message = messages[index]
-    const state = current(ctx)
+    const live = messages.findLastIndex(m=>m.role==='user')
+    const state = current(ctx,false,live>index ? messages[live] : undefined)
     if (!state.entry || message.summary !== state.entry.summary) return
     function project(summary:string) {
+      if (state.note) summary = state.note+'\n'+summary
       if (summary === message.summary) return
       const next = messages.slice()
       next[index] = {...message,summary}
@@ -516,7 +615,7 @@ export default function forgeCompaction(pi) {
     const encoding = ctx.model?.tokenizer
     if (!state.history || state.encoding!==encoding) {
       state.encoding = encoding
-      state.history = historyFor(state,ctx).then(text=>state.summary+text)
+      state.history = historyFor(state.entry,ctx).then(text=>state.summary+text)
     }
     return state.history.then(project)
   })

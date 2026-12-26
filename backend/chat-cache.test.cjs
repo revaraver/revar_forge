@@ -142,6 +142,29 @@ test('读历史期间保留流式尾段，去掉快照已包含的消息和中�
   assert.deepEqual(entry.store.messages.map(f=>f.message.content),['first and second'])
 })
 
+test('回退后分屏共享快照，补齐同一回复的末帧、工具输出与结束状态', async t => {
+  const partial = {role:'assistant',timestamp:11,content:'开头',stopReason:'stop'}
+  const {cache,send,params,count} = await fixture(t,{},[partial])
+  const a = params('a'), old = await cache.connect(a)
+  const close = cache.attach(old,{repaint(){}})
+  send({type:'reload',id:a.id,rewind:true})
+  const left = cache.connect({...a,existingOnly:true}), right = cache.connect({...a,existingOnly:true})
+  const emit = frame => send({type:'rpc',id:a.id,frame})
+  emit({type:'message_update',messageId:1,message:{...partial,content:'开头和中间'}})
+  emit({type:'message_end',messageId:1,message:{...partial,content:'完整回复',stopReason:'toolUse'}})
+  emit({type:'tool_stream_update',toolCallId:'call',delta:'一'})
+  emit({type:'tool_stream_update',toolCallId:'call',delta:'二'})
+  emit({type:'session_settled'})
+  const next = await left
+  assert.equal(await right,next)
+  assert.equal(count(),2)
+  assert.deepEqual(old.store.messages,[])
+  assert.deepEqual(next.store.messages.map(f=>f.message?.content || f.delta || f.type),['完整回复','一','二','session_settled'])
+  assert.equal(next.store.messages[0].type,'message_end')
+  close()
+  assert.equal(cache.peek(a),next)
+})
+
 test('失效前发出的慢请求不可覆盖新进程', async t => {
   const {cache, send, params} = await fixture(t)
   const a = params('a')

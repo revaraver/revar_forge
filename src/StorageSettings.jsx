@@ -3,7 +3,7 @@ import {ChevronDown,ChevronRight,FolderOpen,RefreshCw,ShieldCheck,Trash2} from '
 import {confirmAction} from './confirmAction.js'
 import './storage-settings.css'
 
-const {call}=window.forge
+const {call,on}=window.forge
 const categories=[['mainBytes','主会话'],['childBytes','子代理'],['logBytes','工具日志'],['blobBytes','附件'],['otherBytes','其他']]
 const cleanLabel='清理所选缓存'
 const total=items=>items.reduce((n,item)=>n+item.bytes,0)
@@ -98,7 +98,103 @@ const Database=React.memo(function Database({db}){
   </>
 })
 
-export default function StorageSettings({StorageRow,pretty,toast}){
+const indexPhases={idle:'未建立',running:'建立中',ready:'已就绪',partial:'部分完成',error:'建立失败',cancelled:'已取消'}
+const indexUnavailable='当前后台不支持搜索索引。请在任务空闲后，到「运行状态」选择「完整重启」。'
+function indexError(error,pretty){
+  const text=pretty(error)
+  return /未知操作|上一版后台|无效的桌面操作|不支持.*searchIndex|不支持的 revar_forge 操作|unknown (method|operation|action)|unsupported|no handler registered/i.test(text)?indexUnavailable:text
+}
+
+function IndexSource({item,label,pretty,refresh}){
+  const [busy,wait]=useState(''),[error,fail]=useState('')
+  const {source,phase,enabled,total,done,failed,messages,bytes,updated}=item
+  const external=source!=='omp',running=phase==='running'
+  const segments=source==='hermes'&&item.segments
+  const missing=segments&&segments.total-segments.indexed
+  const coverageWarning=phase==='ready'&&(missing>0||segments?.partial>0)
+  const critical=!!error||phase==='error'
+  const retryable=!critical&&!running&&(failed>0||missing>0||(!external&&phase==='partial'))
+  const buildLabel=phase==='error'||failed?'重试':external&&phase==='idle'?'建立索引':'补齐'
+  async function act(action){
+    wait(action);fail('')
+    try{
+      if(action==='clear'&&!await confirmAction('清理索引',`清理 ${label} 的搜索索引？`,
+        '仅删除 Forge 为此来源生成的正文索引，并停止自动维护。原对话和附件会保留。重新建立后可再次搜索正文。'))return
+      await call('searchIndex',{action,source})
+      refresh()
+    }catch(e){fail(indexError(e,pretty))}
+    finally{wait('')}
+  }
+  const button=(action,text)=><button className="minor" data-action={action} disabled={!!busy} onClick={()=>act(action)}>
+    {busy===action?<RefreshCw className="spin"/>:action==='clear'&&<Trash2/>}{text}
+  </button>
+  return <div className="st-index-source" role="group" aria-label={label} data-source={source} data-phase={phase} data-retryable={retryable||undefined} aria-busy={running||!!busy}>
+    <div className="st-copy">
+      <strong>{label}</strong><span className="st-index-phase" title={updated?`更新于 ${new Date(updated).toLocaleString()}`:undefined}>{coverageWarning?'索引可用':indexPhases[phase]}</span>
+      {enabled&&<span> · 自动维护</span>}
+      <p>{done.toLocaleString()} / {total.toLocaleString()} 个对话 · {messages.toLocaleString()} 条消息 · {storageSize(bytes)}
+        {failed>0&&<span className="st-index-warning"> · {failed.toLocaleString()} 个失败</span>}
+      </p>
+      {segments&&<p className="st-index-segments">
+        <span>历史段已收录 {segments.indexed.toLocaleString()} / {segments.total.toLocaleString()}</span>
+        {segments.partial>0&&<span>其中 {segments.partial.toLocaleString()} 段可能不完整</span>}
+        {missing>0&&<span className="st-index-warning">{missing.toLocaleString()} 段未收录</span>}
+        <span>同一对话压缩后可分为多个历史段。</span>
+      </p>}
+      {running&&<progress aria-label={`${label} 索引进度`} max={total||1} value={total?done:undefined}/>}
+    </div>
+    <div className="pf-process-actions">
+      {running?external&&button('cancel','取消'):<>
+        {button('build',buildLabel)}
+        {(!external||phase!=='idle')&&button('rebuild','重建')}
+        {external&&(enabled||messages>0||bytes>0)&&button('clear','清理索引')}
+      </>}
+    </div>
+    {(error||item.error)&&<p role={critical?'alert':'status'}>{error||item.error}</p>}
+  </div>
+}
+
+function SearchIndexSettings({visibleSources,pretty}){
+  const [sources,setSources]=useState(null),[error,fail]=useState('')
+  const [request,refresh]=React.useReducer(n=>n+1,0)
+  useEffect(()=>{
+    let active=true,reading=false,dirty=false,timer
+    async function load(){
+      reading=true;dirty=false
+      try{
+        const result=await call('searchIndex',{action:'status'})
+        if(!active)return
+        if(!result?.sources)throw Error(indexUnavailable)
+        setSources(result.sources);fail('')
+      }catch(e){if(active)fail(indexError(e,pretty))}
+      finally{
+        reading=false
+        if(active&&dirty)schedule()
+      }
+    }
+    function schedule(){
+      if(reading){dirty=true;return}
+      if(!timer)timer=setTimeout(()=>{timer=null;load()},200)
+    }
+    const off=on(e=>{if(e.type==='searchIndex')schedule()})
+    load()
+    return ()=>{active=false;clearTimeout(timer);off()}
+  },[request,pretty])
+  return <section aria-label="搜索索引" className="st-index">
+    <div className="st-heading"><h3>搜索索引</h3>
+      <button className="icon" aria-label="刷新搜索索引状态" title="刷新搜索索引状态" onClick={refresh}><RefreshCw/></button>
+    </div>
+    <p>无需先归档。你可以搜索用户和助手的可见正文，也可以让 AI 帮你搜索。索引未完成时，正文结果可能不全。</p>
+    <p>Forge 随写入自动维护，旧对话可手动补齐。外部来源只读，建立索引后才会自动维护。</p>
+    {error?<p role="alert">{error} <button className="st-more" onClick={refresh}>重试</button></p>:
+      !sources?<p role="status">正在读取索引状态…</p>:visibleSources.map(([key,label])=>{
+        const item=sources.find(row=>row.source===key)
+        return item?<IndexSource key={key} {...{item,label,pretty,refresh}}/>:<p key={key} role="alert">{label} 的索引状态不可用。</p>
+      })}
+  </section>
+}
+
+export default function StorageSettings({StorageRow,pretty,toast,visibleSources}){
   const [data,setData]=useState(null),[busy,wait]=useState('scan'),[error,fail]=useState('')
   const [selected,select]=useState([]),[notice,report]=useState(null),[check,setCheck]=useState(null)
   function message(e){
@@ -154,6 +250,9 @@ export default function StorageSettings({StorageRow,pretty,toast}){
         <div><dt>历史备份</dt><dd>{storageSize(total(data.backups))}</dd></div>
         <div><dt>磁盘可用</dt><dd>{data.freeBytes==null?'—':storageSize(data.freeBytes)}</dd></div>
       </dl>
+    </>}
+    <SearchIndexSettings {...{visibleSources,pretty}}/>
+    {data&&<>
       <section aria-label="可清缓存">
         <div className="st-heading"><h3>可清缓存</h3>
           <span>已选 {chosen.length} 项 · 预计释放 {estimate}</span>

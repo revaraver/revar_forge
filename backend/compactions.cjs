@@ -34,7 +34,7 @@ async function nativeRecords(file) {
     const parent = Object.hasOwn(entry, 'parentId') ? entry.parentId : leaf
     leaf = entry.id ?? nodes.size
     const record = entry.type === 'compaction' ? {
-      id:`native-${leaf}`, status:'done', ended:Date.parse(entry.timestamp), ...fields(entry)
+      id:`native-${leaf}`, nativeEntryId:entry.id, status:'done', ended:Date.parse(entry.timestamp), ...fields(entry)
     } : null
     nodes.set(leaf, {parent, record})
   })
@@ -130,7 +130,7 @@ function updateMetrics(row, frame) {
   if (Number.isFinite(frame.durationMs)) row.durationMs = frame.durationMs
 }
 
-module.exports = function ({dataDir, broadcast, call}) {
+module.exports = function ({dataDir, broadcast, call, storage}) {
   const sessions = new Map(), pending = new Map(), scans = new Map()
   const dir = path.join(dataDir,'compactions')
   const journal = sid => path.join(dir,createHash('sha256').update(sid).digest('hex')+'.jsonl')
@@ -152,6 +152,33 @@ module.exports = function ({dataDir, broadcast, call}) {
       sessions.set(id,s)
     }
     return s
+  }
+  function recordContext(id,{type,sid,entryId,firstKeptEntryId,snapshot}) {
+    if (type === 'compactionIdentity') {
+      // RPC completion and the extension use independent pipes. Attach the
+      // native ID on either side of completion without changing the card ID.
+      const s = sessions.get(id)
+      if (!entryId || s?.sid !== sid) return
+      const row = s.running || s.latest
+      if (!row || row.nativeEntryId || (!s.running && row.status !== 'done')) return
+      if (row.firstKeptEntryId && firstKeptEntryId && row.firstKeptEntryId !== firstKeptEntryId) return
+      row.nativeEntryId = entryId
+      row.firstKeptEntryId ??= firstKeptEntryId
+      if (!s.running) publish(s,row)
+      return
+    }
+    if (!snapshot?.entryId || !storage) return
+    const notice = {type:'compactionContext',id,sid,entryId:snapshot.entryId,firstKeptEntryId:snapshot.firstKeptEntryId}
+    return storage.saveContext(sid,snapshot).then(saved=>{
+      if (saved) broadcast(notice)
+    },error=>broadcast({type:'rpc',id,frame:{type:'notice',level:'warning',message:`保存压缩上下文失败：${error.message}`}}))
+  }
+  async function compactionContext({id,sid,entryId,firstKeptEntryId}) {
+    if (!sid || (!entryId && !firstKeptEntryId)) return null
+    const saved = await storage?.readContext(sid,{entryId,firstKeptEntryId})
+    if (saved) return saved
+    // No connection or new model call just to inspect an old card.
+    return entryId ? call('compactionExcerpt',{id,sid,entryId}) : null
   }
   function remember(id,{sid,state,messages}) {
     const s = bind(id,sid || state.sessionId || id)
@@ -250,5 +277,5 @@ module.exports = function ({dataDir, broadcast, call}) {
     if (!scans.has(key)) scans.set(key,call('projectRows').then(rows => projectStats(rows.filter(require('./scopes.cjs').inProject(dataDir,key,worker.cwd)),key)).finally(() => scans.delete(key)))
     return scans.get(key)
   }
-  return {observe,remember,compactions,projectUsage}
+  return {observe,remember,compactions,compactionContext,recordContext,projectUsage}
 }

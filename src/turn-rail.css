@@ -1,19 +1,39 @@
 .ot-viewport { display:flex; flex-direction:column; position:relative; flex:1; min-height:0; }
 .oc-empty .ot-viewport { display:none; }
-.ot-viewport:has(.ot-turn-rail) .oc-flow { --oc-gutter:clamp(20px,4cqw,48px); }
+.ot-viewport:has(.ot-turn-rail) .oc-flow { --oc-gutter:clamp(26px,4cqw,48px); }
 .ot-turn-rail { position:absolute; inset:0 auto 0 0; width:26px; display:flex; align-items:center; pointer-events:none; z-index:2; }
-.ot-markers { position:relative; width:100%; max-height:90%; pointer-events:auto; overflow-y:auto; scrollbar-width:none; overscroll-behavior:contain; opacity:.65; transition:opacity .2s; }
+.ot-markers { position:relative; width:100%; max-height:90%; pointer-events:auto; overflow-y:auto; scrollbar-width:none; overscroll-behavior:contain; overflow-anchor:none; opacity:.65; transition:opacity .2s; }
 .ot-turn-rail:is(:hover,:focus-within) .ot-markers { opacity:1; }
-.oc-chat .ot-markers button { display:flex; height:13px; width:100%; background:transparent; padding:0; }
-.ot-markers button i { width:6px; height:6px; background:var(--muted); opacity:.45; border-radius:8px; transition:transform .2s,opacity .2s,background-color .2s; }
-.oc-chat .ot-markers [data-grouped=true] { height:17px; }
-.ot-markers [data-grouped=true] i { width:4px; height:12px; }
-.ot-markers button:is(:hover,:focus-visible,[aria-current=true]) i { background:var(--text); opacity:1; transform:scale(1.2); }
+/* Keep the hit area full width. At a hundred million turns and beyond the glyph fills the available track. */
+.oc-chat .ot-markers button { display:flex; height:max(13px,var(--mark-h) + 5px); width:100%; background:transparent; padding:0; }
+.ot-markers button { --mark-w:20px; --mark-h:21px; --mark-r:6px; --mark-scale:1.1; }
+.ot-markers [data-turn-unit="1"] { --mark-w:6px; --mark-h:6px; --mark-scale:1.2; }
+.ot-markers [data-turn-unit="10"] { --mark-w:4px; --mark-h:12px; --mark-scale:1.2; }
+.ot-markers [data-turn-unit="100"] { --mark-w:7px; --mark-h:13px; --mark-scale:1.2; }
+.ot-markers [data-turn-unit="1000"] { --mark-w:10px; --mark-h:15px; --mark-r:4px; --mark-scale:1.2; }
+.ot-markers [data-turn-unit="10000"] { --mark-w:14px; --mark-h:17px; --mark-r:5px; --mark-scale:1.2; }
+.ot-markers [data-turn-unit="100000"] { --mark-w:16px; --mark-h:18px; }
+.ot-markers [data-turn-unit="1000000"] { --mark-w:18px; --mark-h:19px; }
+.ot-markers [data-turn-unit="10000000"] { --mark-w:19px; --mark-h:20px; }
+.ot-markers button i { width:var(--mark-w); height:var(--mark-h); background:var(--muted); opacity:.45; border-radius:var(--mark-r); transition:transform .2s,opacity .2s,background-color .2s; }
+.ot-markers button:is(:hover,:focus-visible,[aria-current=true]) i { background:var(--text); opacity:1; transform:scale(var(--mark-scale)); }
 .ot-turn-card { position:absolute; left:calc(100% + 6px); width:min(302px,100cqw - 46px); transform:translateY(-50%); background:var(--panel); border:1px solid var(--edge); border-radius:12px; box-shadow:var(--shadow); pointer-events:auto; max-height:min(98%,320px); overflow:auto; padding:4px; animation:forge-appear .12s ease-out; }
 .oc-chat .ot-turn-card button { flex-direction:column; align-items:stretch; width:100%; text-align:left; padding:7px; line-height:1.45; font-size:var(--ui-size); }
 .ot-turn-card strong,.ot-turn-card span { font-weight:450; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
 .ot-turn-card span { color:var(--subtext); font-size:var(--compact-size); -webkit-line-clamp:3; }
 .ot-turn-card small { display:flex; justify-content:space-between; color:var(--muted); font-size:var(--small-size); }
 .ot-turn-card[data-grouped=true] strong { display:block; white-space:nowrap; text-overflow:ellipsis; }
-.ot-turn-card strong small { display:inline-block; width:32px; font-variant-numeric:tabular-nums; }
-@container conversation (max-width:410px){.ot-turn-rail{width:18px}}
+.ot-turn-card strong small { display:inline-block; min-width:32px; padding-right:8px; font-variant-numeric:tabular-nums; }
+.ot-turn-card { overscroll-behavior:contain; }
+.ot-turn-card .ot-turn-range { padding:4px 7px; font-variant-numeric:tabular-nums; }
+.oc-chat .ot-turn-card .ot-turn-subgroup { flex-direction:row; justify-content:space-between; align-items:center; font-variant-numeric:tabular-nums; }
+.ot-turn-subgroup i { color:var(--muted); font-style:normal; }
+@container conversation (max-width:410px){
+  .ot-viewport:has(.ot-turn-rail) .oc-flow { --oc-gutter:20px; }
+  .ot-turn-rail { width:18px; }
+  .ot-markers button { --mark-w:16px; }
+  .ot-markers [data-turn-unit="10000"] { --mark-w:12px; }
+  .ot-markers [data-turn-unit="100000"] { --mark-w:13px; }
+  .ot-markers [data-turn-unit="1000000"] { --mark-w:14px; }
+  .ot-markers [data-turn-unit="10000000"] { --mark-w:15px; }
+}

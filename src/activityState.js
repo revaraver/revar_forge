@@ -36,8 +36,19 @@ export function inboxState([id, updated, unread, failed, completed, reason, kind
 export function inboxRecord([id, item]) {
   return [id, item.updated, item.unread, !!item.error, !!item.completed, item.error || '', item.error ? item.failureKind || 'execution' : '']
 }
-export function acknowledged(state, opened) {
+// Older daemons reported a Windows shutdown as an execution error even for
+// idle workers. Never infer a successful turn from opening the file alone.
+const windowsExit = 'OMP 进程已退出 (1073807364)'
+export function workerFailureKind(state, event) {
+  const kind = event.failureKind || 'execution'
+  if (kind !== 'execution' || event.error !== windowsExit) return kind
+  if (state?.completed && !state.busy && !state.waiting) return
+  return 'interrupted'
+}
+export function acknowledged(state, opened, lastReplyAt) {
   if (!opened || !state || state.busy || state.waiting) return
-  if (state.error && ['open','legacy'].includes(state.failureKind)) return {error:'',failureKind:'',unread:false}
+  const idleExit = state.failureKind === 'execution' && state.error === windowsExit &&
+    lastReplyAt > 0 && lastReplyAt <= state.updated
+  if (idleExit || (state.error && ['open','legacy'].includes(state.failureKind))) return {error:'',failureKind:'',unread:false}
   if (state.unread) return {unread:false}
 }

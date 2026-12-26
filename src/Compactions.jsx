@@ -1,5 +1,6 @@
-import React, { useLayoutEffect, useMemo, useState } from 'react'
+import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react'
 import { AlertCircle, Ban, CheckCircle2, ChevronRight, ChevronsDownUp, LoaderCircle } from 'lucide-react'
+import CompactionContext from './CompactionContext.jsx'
 import './compactions.css'
 
 const timestamp = t => typeof t === 'number' ? t : Date.parse(t)
@@ -9,13 +10,14 @@ const stages = { preparing:'准备上下文', summarizing:'生成摘要', compac
 
 function fromSummary(m,index) {
   return {
-    id:`native-${m.id ?? index}`, status:'done', at:index, ended:timestamp(m.timestamp),
+    id:`native-${m.id ?? index}`, nativeEntryId:m.id, status:'done', at:index, ended:timestamp(m.timestamp),
     summary:m.summary || m.shortSummary, tokensBefore:m.tokensBefore, tokensAfter:m.tokensAfter,
     method:m.method, warning:m.warning, durationMs:m.durationMs, firstKeptEntryId:m.firstKeptEntryId
   }
 }
 function sameCommit(a,b) {
   if (b.status !== 'done') return false
+  if (a.nativeEntryId && b.nativeEntryId) return a.nativeEntryId === b.nativeEntryId
   if (a.firstKeptEntryId && b.firstKeptEntryId && a.firstKeptEntryId !== b.firstKeptEntryId) return false
   if (a.summary && b.summary && a.summary === b.summary) return true
   return a.ended && b.ended && Math.abs(a.ended-b.ended) < 1500
@@ -37,9 +39,10 @@ function pairCommits(commits, candidates) {
       const text = commit.summary && commit.summary === row.summary
       // Nearby completions can be distinct. Conflicting summaries need a
       // shared retained entry to corroborate a time-only match.
+      const exact = commit.nativeEntryId && commit.nativeEntryId === row.nativeEntryId
       const sharedEntry = commit.firstKeptEntryId && commit.firstKeptEntryId === row.firstKeptEntryId
-      if (!text && commit.summary && row.summary && !sharedEntry) continue
-      pairs.push({commit,row,rank:delta < 1500 ? (text ? 0 : 1) : 2,delta})
+      if (!exact && !text && commit.summary && row.summary && !sharedEntry) continue
+      pairs.push({commit,row,rank:exact ? -1 : delta < 1500 ? (text ? 0 : 1) : 2,delta})
     }
   }
   pairs.sort((a,b) => a.rank-b.rank || a.delta-b.delta)
@@ -132,10 +135,11 @@ export function useCompactions({id,sid,store,readonly}) {
     function render() {
       const byId = new Map(records.map(row => [row.id,row]))
       for (const row of live.values()) {
-        const previous = byId.get(row.id)
+        let previous = byId.get(row.id)
         if (!previous && row.status === 'done') {
-          const duplicate = records.find(r => r.id.startsWith('native-') && sameCommit(r,row) && Math.abs(r.ended-row.ended) < 1500)
-          if (duplicate) byId.delete(duplicate.id)
+          previous = records.find(r => r.id.startsWith('native-') && byId.has(r.id) && sameCommit(r,row) &&
+            (r.nativeEntryId && row.nativeEntryId || Math.abs(r.ended-row.ended) < 1500))
+          if (previous) byId.delete(previous.id)
         }
         byId.set(row.id,{...mergeFields(previous,row),at:row.boundary})
       }
@@ -193,7 +197,14 @@ function Duration({record:r}) {
   return <time title="完成时间">{new Date(r.ended).toLocaleTimeString('zh-CN')}</time>
 }
 const tokens = n => n >= 1000 ? `${+(n/1000).toFixed(1)}K` : n.toLocaleString('zh-CN')
-export function CompactionCard({record:r,forcedOpen = false,onToggle}) {
+function CompactionDetails({record:r,id,sid,onToggle,onLocateTurn}) {
+  const locate = useCallback(turn => onLocateTurn(turn,r.at),[onLocateTurn,r.at])
+  return <CompactionContext key={`${sid}/${id}/${r.nativeEntryId}/${r.firstKeptEntryId}`}
+    id={id} sid={sid} entryId={r.nativeEntryId} firstKeptEntryId={r.firstKeptEntryId} onToggle={onToggle} onLocateTurn={onLocateTurn && locate}>
+    {r.summary ? <div className="occ-summary" tabIndex={0}>{r.summary}</div> : <div>此记录未附带摘要</div>}
+  </CompactionContext>
+}
+export function CompactionCard({record:r,id,sid,forcedOpen = false,onToggle,onLocateTurn}) {
   const running = r.status === 'running'
   const [expanded,setExpanded] = useState(false)
   const open = expanded || forcedOpen || running
@@ -235,8 +246,8 @@ export function CompactionCard({record:r,forcedOpen = false,onToggle}) {
       </div>}
       {r.error && <div className="occ-message">{r.error}</div>}
       {r.warning && <div className="occ-message">{r.warning}</div>}
-      {r.summary && <div className="occ-summary" tabIndex={0}>{r.summary}</div>}
-      {r.status === 'done' && !r.summary && <div>此记录未附带摘要</div>}
+      {r.status === 'done' ? <CompactionDetails key={forcedOpen ? 'search' : 'read'} record={r} id={id} sid={sid}
+        onToggle={onToggle} onLocateTurn={onLocateTurn}/> : r.summary && <div className="occ-summary" tabIndex={0}>{r.summary}</div>}
     </div>}
   </section>
 }

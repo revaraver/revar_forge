@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { isAbsolute, join, win32 } from 'node:path'
 
 // Development builds copy this ignored file. Release packages omit it.
-function readSettings() {
+export function readSettings() {
   let raw
   try { raw = readFileSync(new URL('./sidecars/comfy.local', import.meta.url), 'utf8') }
   catch (error) {
@@ -16,6 +16,7 @@ function readSettings() {
 }
 
 const { guardDir, backgroundProcess, launchScript } = readSettings()
+export { guardDir }
 export const guardApi = localApi('17890', 'GPU 守卫')
 
 export function guardEnabled(port) {

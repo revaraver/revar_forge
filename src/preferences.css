@@ -1,5 +1,7 @@
 .pf-shade,.hub-shade{position:fixed;inset:36px 0 0;display:grid;place-items:center;z-index:110;background:#0008}
 .pf-scroll{contain:layout paint;scrollbar-gutter:stable}
+.pf-font-sample{display:block;color:var(--text);font-size:var(--ui-size);line-height:var(--chat-line);margin-bottom:3px}
+.pf-control input.pf-font-input{width:200px;max-width:100%}
 .pf-services article{padding:13px 16px;margin-top:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
 .pf-services article header,.pf-service-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pf-services article header{justify-content:space-between}

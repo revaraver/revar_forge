@@ -192,7 +192,7 @@ function receive(entry, event) {
 }
 export const chats = createChatCache(window.forge, initial, receive)
 
-function Conversation({ session, sid, readonly, archive, connected, openTab, toast, onFork, initialDraft, onDraftUsed, onInherit, onLocateSession, activate, startupDialogs }) {
+function Conversation({ session, sid, readonly, archive, connected, openTab, toast, onFork, initialDraft, onDraftUsed, onInherit, onLocateSession, activate, startupDialogs, refreshing, focusOnOpen }) {
   const { id, cwd } = session
   const identity = sid || id
   const [snapshot] = useState(() => connected.store ? null : initial(connected))
@@ -202,30 +202,36 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
   const transition = store.moving
   const frameId = useRef(0)
   const callbacks = useRef(null)
-  callbacks.current = { toast, openTab, onFork, onInherit }
+  callbacks.current = { toast, openTab, onFork, onInherit, refreshing }
+  const current = useCallback(entry => !callbacks.current.refreshing && chats.peek({ id, cwd, sid: identity }) === entry, [id, cwd, identity])
   const ensure = useCallback(async model => {
-    if (!offline) return connected
-    try { return await activate(model) }
+    if (callbacks.current.refreshing) throw Error('正在更新对话')
+    if (!offline) {
+      if (!current(connected)) throw Error('会话已变化，请重新选择')
+      return connected
+    }
+    let entry
+    try { entry = await activate(model) }
     catch (error) {
       const message=error.message.replace(/^Error invoking remote method '.*?': Error: /,'')
         .replace(/^Could not restore model (.+)$/i,'模型不可用 · $1')
       window.dispatchEvent(new CustomEvent('forge:chat-error',{detail:{id,kind:'execution',message}}))
       throw Error(message)
     }
-  },[id,offline,activate,connected])
+    if (!current(entry)) throw Error('会话已变化，请重新选择')
+    return entry
+  },[id,offline,activate,connected,current])
   const rpc = useCallback(async (type, args = {}) => {
-    let target = store
-    if (offline) {
-      const model = type === 'set_model' ? {provider:args.provider,id:args.modelId} : undefined
-      const entry = await ensure(model)
-      if (model && entry.store.state.model?.id === model.id && entry.store.state.model?.provider === model.provider) return
-      target = entry.store
-    }
+    const model = offline && type === 'set_model' ? {provider:args.provider,id:args.modelId} : undefined
+    const entry = offline ? await ensure(model) : connected
+    if (!current(entry)) throw Error('会话已变化，请重新选择')
+    const target = entry.store
+    if (model && target.state.model?.id === model.id && target.state.model?.provider === model.provider) return
     if (type === 'set_thinking_level' && ['ultra','persistent'].includes(args.level) && target.state.model?.provider === 'magpie' && !target.state.forgeEffort) {
       throw Error('当前后台尚未加载受管思考档位。请等待任务结束后完整重启。')
     }
     return window.forge.call('rpc', { id, cmd: { type, ...args } })
-  }, [id,offline,ensure,store])
+  }, [id,offline,ensure,connected,current])
   const repaint = useCallback(() => {
     if (!frameId.current) frameId.current = requestAnimationFrame(() => { frameId.current = 0; setVersion(n => n + 1) })
   }, [])
@@ -233,18 +239,19 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
     // A selection can connect an offline conversation and replace its store
     // before the RPC completes. Publish the receipt to the live views.
     const entry = offline ? await ensure() : connected
-    const target = entry.store || store
+    if (!current(entry)) return
+    const target = entry.store
     const ticket = target.refreshTicket = Symbol()
     const { queue, busy, background, compacting } = target
     const state = await window.forge.call('rpc', {id,cmd:{type:'get_state'}})
-    if (ticket !== target.refreshTicket || target.failed || state.sessionId && state.sessionId !== identity) return
+    if (!current(entry) || ticket !== target.refreshTicket || target.failed || state.sessionId && state.sessionId !== identity) return
     target.state = state
     if (target.queue === queue) target.queue = state.queuedMessages
     if (target.background === background) target.background = state.hasPendingAsyncWork && !state.isStreaming
     if (target.busy === busy) target.busy = state.isStreaming || state.isSettled === false
     if (target.compacting === compacting) target.compacting = state.isCompacting
     for (const view of entry.views) view.repaint()
-  }, [id, offline, ensure, store, identity, connected])
+  }, [id, offline, ensure, identity, connected, current])
   const compactions = useCompactions({id,sid:identity,store,rpc,refresh,readonly:readonly||offline,version})
   const links = useChatLinks({ id: identity, file: session.file, cwd, openTab, toast, onLocateSession })
   const removeRequest = useCallback(rid => {
@@ -252,20 +259,18 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
     repaint()
   }, [store, repaint])
   const respond = useCallback(async (rid, payload) => {
+    if (callbacks.current.refreshing || (!offline && !current(connected))) throw Error('会话已变化，请重新选择')
     await window.forge.call('ui', { id, response: { type: 'extension_ui_response', id: rid, ...payload } })
     removeRequest(rid)
-  }, [id, removeRequest])
+  }, [id, removeRequest, offline, current, connected])
   const [editor, setEditor] = useState(null)
   function consumeEditor() {
     if (branchDrafts.get(identity) === editor) branchDrafts.delete(identity)
     setEditor(null)
   }
   useLayoutEffect(() => {
-    if (offline) {
-      const off = chats.attach(connected,{repaint})
-      return () => { off(); cancelAnimationFrame(frameId.current); frameId.current = 0 }
-    }
-    if (readonly) {
+    if (refreshing) return
+    if (readonly && !offline) {
       if (!store.history) return
       const view={repaint}
       connected.views.add(view)
@@ -280,13 +285,15 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
     const off = chats.attach(connected, view)
     // Only one composer should append the restored text and images to the
     // shared persisted draft, even if a reload mounts two panes together.
-    const restored = branchDrafts.get(identity)
+    const restored = !readonly && !store.moving && branchDrafts.get(identity)
     if (restored && connected.views.size === 1) setEditor(restored)
-    // Resume immediately from the live store. Reconcile model, usage and todos
-    // asynchronously without requesting the transcript or blocking the editor.
-    if (store.visited && !store.draining && !store.pending.length) refresh().catch(notify)
-    store.visited = true
-    rpcJobs()
+    // Opening a persisted branch is a history read, including when the first
+    // pane needs to consume a prompt with pictures. Do not wake the worker.
+    if (!offline && !store.moving) {
+      if (store.visited && !store.draining && !store.pending.length) refresh().catch(notify)
+      store.visited = true
+      rpcJobs()
+    }
     async function rpcJobs() {
       try {
         const jobs = await window.forge.call('jobs', { id, summary: true })
@@ -308,36 +315,36 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       cancelAnimationFrame(frameId.current)
       frameId.current = 0
     }
-  }, [id, identity, connected, store, readonly, rpc, refresh, repaint, removeRequest])
+  }, [id, identity, connected, store, readonly, offline, refreshing, rpc, refresh, repaint])
 
-  const branch = useCallback(async (message, action, review) => {
-    let entry
-    try { entry = await ensure() } catch (error) { return toast(error.message) }
-    if (message.deferred && offline) {
-      const index=store.messages.indexOf(message)
-      message=entry.store.messages[index]
-      if (!message || message.timestamp!==store.messages[index]?.timestamp) return toast('历史已变化，请重新选择')
-    }
+  const branch = useCallback((message, action, review) => {
+    if (readonly || callbacks.current.refreshing) return
     return rewindChat({
-      api: window.forge, entry, messageText, drafts: branchDrafts, ui: callbacks.current, title: session.title,
-      current: () => chats.peek({ id, cwd, sid: identity }) === entry
+      api: window.forge, entry: connected, activate: ensure, current, messageText,
+      drafts: branchDrafts, ui: callbacks.current, title: session.title
     }, message, action, review)
-  }, [ensure, offline, store, toast, cwd, session.title, id, identity])
+  }, [ensure, connected, current, readonly, session.title])
   const open = useCallback(tab => callbacks.current.openTab(tab), [])
   const inherit = useCallback(text => callbacks.current.onInherit(text), [])
-  const pending = store.pending[0] || (offline && startupDialogs?.[0])
+  const pending = !refreshing && (store.pending[0] || (offline && startupDialogs?.[0]))
   const busy = store.busy || store.compacting || !!store.recovery?.busy
   const phase = store.compacting ? (compactions.some(c => c.status === 'running') ? null : '正在压缩上下文') : pending ? '等待回复' :
     store.outgoing?.connecting ? '正在连接 OMP，消息待发送' : store.recovery?.busy ? store.recovery.message :
     store.retrying ? '正在重试' : store.background ? '后台任务运行中' : null
-  const timeline = useTimeline({ session, sid: identity, store, version, readonly, compactions, ensure:offline ? ensure : undefined, branch, open, inherit:session.source==='omp-legacy'?undefined:inherit, toast, onLocateSession, moving: !!transition,
+  const timeline = useTimeline({ session, sid: identity, store, version, readonly, refreshing, compactions, ensure:offline ? ensure : undefined, branch, open, inherit:session.source==='omp-legacy'?undefined:inherit, toast, onLocateSession, moving: !!transition,
     inlineProgress: !phase && !transition && !store.compacting })
   const { scroll, jump, above } = timeline
+  const locateTurn = useCallback((turn, boundary) => {
+    const row = timeline.model.users[turn - 1]
+    if (!row || row.index >= boundary) return toast(`当前分支的压缩前历史中未找到第 ${turn} 轮`)
+    timeline.close()
+    timeline.show({ key: row.key })
+  }, [timeline.model.users, timeline.show, timeline.close, toast])
   const [fuseHost,setFuseHost]=useState(null)
   // Pending input stays outside the OMP journal so message indices, bookmarks
   // and compaction boundaries never need to be shifted when the echo arrives.
   const sendPrompt = async (params, preview, typedText) => {
-    if (store.moving) throw Error('请等会话切换完成后再发送')
+    if (store.moving || callbacks.current.refreshing || (!offline && !current(connected))) throw Error('请等会话切换完成后再发送')
     const { message, images, streamingBehavior } = params
     let target = store
     const local = preview && {
@@ -365,6 +372,7 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
         // The snapshot predates this prompt. Move the preview to the live
         // store before dispatch, so even a synchronous echo can consume it.
         const entry = await ensure()
+        if (!current(entry) || entry.store.moving) throw Error('请等会话切换完成后再发送')
         target = entry.store
         if (local) {
           local.connecting = false
@@ -394,8 +402,10 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
   // is still open. Keep explicit phases and their actions in the status row.
   const status = phase || (store.compacting || timeline.liveReply || timeline.model.thinkingLive || timeline.model.rows.some(r => r.total && r.live)
     ? null : store.awaiting ? '正在等待回复' : '正在处理')
-  return <section className={'oc-chat' + (empty ? ' oc-empty' : '')} {...links} onKeyDown={timeline.keyDown}>
-    <Timeline timeline={timeline} empty={empty} renderCompaction={(record, forcedOpen, onToggle) => <CompactionCard key={record.id} record={record} forcedOpen={forcedOpen} onToggle={onToggle}/>} header={<>
+  return <section className={'oc-chat' + (empty ? ' oc-empty' : '')} inert={refreshing} {...links} onKeyDown={timeline.keyDown}>
+    <Timeline timeline={timeline} empty={empty} renderCompaction={(record, forcedOpen, onToggle) =>
+      <CompactionCard key={record.id} record={record} id={id} sid={identity} forcedOpen={forcedOpen}
+        onToggle={onToggle} onLocateTurn={locateTurn}/>} header={<>
       {archive?.notice && <div className="oc-notice">{archive.notice}</div>}
       {archive?.artifacts?.length > 0 && <div className="oc-artifacts">{archive.artifacts.map(a => <a key={a.path} href="#" data-forge-ref={a.path} title={a.path}><Paperclip/>{a.name}</a>)}</div>}
     </>}>
@@ -403,9 +413,10 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       {store.outgoing && !store.outgoing.queue && <div className={'ot-unit ot-outgoing' + (timeline.items.length ? ' ot-question' : '')}>
         <div className="ot-content"><ChatMessage message={store.outgoing.bubble} disabled/></div>
       </div>}
-      {(transition || (status && (busy || waiting || pending || store.background || store.retrying))) && <div className="oc-status" role="status"><span className="ot-shimmer">{transition || status}</span>{store.background && <button onClick={() => openTab({ kind: 'overview', title: '概览' })}>查看任务<ArrowUpRight/></button>}</div>}
+      {!refreshing && !transition && status && (busy || waiting || pending || store.background || store.retrying) && <div className="oc-status" role="status"><span className="ot-shimmer">{status}</span>{store.background && <button onClick={() => openTab({ kind: 'overview', title: '概览' })}>查看任务<ArrowUpRight/></button>}</div>}
     </Timeline>
     <div className="oc-footer">
+      {!refreshing && (transition || store.forking) && <div className="oc-status" role="status"><span className="ot-shimmer">{transition || store.forking}</span></div>}
       {timeline.goToReply && <button className="oc-reply-start" title="回到最新回复开头" aria-label="回到最新回复开头" disabled={timeline.seekingReply} onClick={timeline.goToReply}>
         {timeline.seekingReply ? <LoaderCircle className="oc-spin"/> : <ArrowUp/>}
       </button>}
@@ -416,13 +427,13 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       {!readonly && !store.failed && store.recovery && !store.recovery.busy && <div className="oc-notice" role="alert">{store.recovery.message}
         {store.recovery.confirm && <button className="minor" disabled={busy} onClick={()=>rpc('forge_resume_interrupted',{token:store.recovery.confirm}).catch(e=>toast(e.message))}>已核对，继续</button>}
       </div>}
-      {!readonly && <div className="oc-running">
+      {!readonly && !refreshing && <div className="oc-running">
         {!offline && <ProgressShelf {...{session,sid,rpc,openTab,toast,store}}/>}
         <FuseShelf {...{session,sid,toast,ensure}} host={fuseHost} onInspect={(group,agentId)=>open({kind:'fuseCaptain',group,agentId})}/>
       </div>}
       {readonly ? <ArchiveBar source={session.source} archive={archive} openTab={openTab} onInherit={onInherit} scroll={scroll}/> :
-        <ChatComposer ensure={ensure} isCurrent={() => chats.peek({id,cwd,sid:identity}) === connected}
-          model={model} level={composerEffort(connected, session.config)} offline={offline} setFuseHost={setFuseHost} session={session} sid={sid} state={store.state} lastAssistant={store.lastAssistant} busy={busy} queue={store.queue} rpc={rpc} refresh={refresh} initialDraft={editor?.text ?? initialDraft} initialImages={editor?.images} onDraftUsed={editor ? consumeEditor : onDraftUsed} toast={toast} openTab={openTab} sendPrompt={sendPrompt} submitting={store.outgoing?.queue ? store.outgoing : null} onCompact={compact} disabled={store.draining || !!transition || store.failed} pending={!!pending}/>}
+        <ChatComposer ensure={ensure} isCurrent={() => current(connected)} focusOnOpen={focusOnOpen} refreshing={refreshing}
+          model={model} level={composerEffort(connected, session.config)} offline={offline} setFuseHost={setFuseHost} session={session} sid={sid} state={store.state} lastAssistant={store.lastAssistant} busy={busy} queue={store.queue} rpc={rpc} refresh={refresh} initialDraft={!refreshing && (editor?.text ?? initialDraft)} initialImages={!refreshing && editor?.images} onDraftUsed={editor ? consumeEditor : onDraftUsed} toast={toast} openTab={openTab} sendPrompt={sendPrompt} submitting={store.outgoing?.queue ? store.outgoing : null} onCompact={compact} disabled={refreshing || store.draining || !!transition || store.failed} pending={!!pending}/>}
     </div>
   </section>
 }

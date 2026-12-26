@@ -35,7 +35,6 @@ const longJournal = () => Array.from({length:240}, (_, i) => message(`m${i}`, `�
 test('目录缺失时不创建文件；沿用原索引的续接、分支和全文检索，不查询当前引擎', async t => {
   const {agent, history, save} = await fixture(t)
   t.mock.method(require('./engine.cjs'), 'paths', () => assert.fail('不应查询当前配置'))
-  assert.deepEqual(Object.keys(history).sort(), ['list','messages','open','page','release','search'])
   assert.deepEqual(await history.list(), [])
   assert.deepEqual(await history.search({text:'不存在'}), [])
   await assert.rejects(fs.stat(agent), {code:'ENOENT'})

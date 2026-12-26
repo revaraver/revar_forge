@@ -195,6 +195,7 @@ async function main(args) {
     if(previous){
       const history=path.join(release,`update-v${previous.version}.json`)
       if(!stat(history))fs.writeFileSync(history,JSON.stringify(previous,null,2)+'\n',{flag:'wx'})
+      if(files.length)await require('./verify-release.cjs').verify(previous.version,stage)
     }
     for(const name of [file,...files,'update.json'])fs.renameSync(path.join(stage,name),path.join(release,name))
     console.log('已完成压缩和签名验证',path.join(release,file),path.join(release,'update.json'))

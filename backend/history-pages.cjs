@@ -8,6 +8,7 @@ const { headings } = require('./outline-headings.mjs')
 const checksum = bytes => createHash('sha256').update(bytes).digest('base64')
 const { Worker, parentPort, workerData } = require('node:worker_threads')
 const { asMessage, hydrateImages } = require('./history.cjs')
+const { publicText, countHits, visible } = require('./conversation-journal.cjs')
 const { withHistoryFile, sqlJournalStat } = require('./sql-history-reader.cjs')
 const pageSize = 96
 const key = m => `${m.role}/${m.timestamp}/${m.toolCallId || ''}`
@@ -77,10 +78,19 @@ function rewindRecord({type,id,message:m}, {target,files}) {
   if (match || (files && human)) return {id,match,visible,turn:m.timestamp==null ? null : String(m.timestamp)}
 }
 function indexJournal(file, sid, rewind) {
-  return withHistoryFile(file,workerData.legacy,handle=>indexHandle(handle,sid,rewind))
+  return withHistoryFile(file,workerData.legacy,handle=>indexHandle(handle,sid,rewind,workerData.offline))
 }
-async function indexHandle(handle, sid, rewind) {
-  let offset = 0, header, since
+// A search worker already runs off the main thread. Project each entry while
+// scanning, retaining only text and empty position markers for the active leaf.
+async function legacyBranch({file,id}, legacy, project) {
+  return withHistoryFile(file,legacy,async handle=>{
+    const {nodes,leaf,size}=await indexHandle(handle,id,undefined,true,project)
+    if (size!==legacy.stat.size) throw Error('历史文件已变化，请刷新会话')
+    return branch(nodes,leaf)
+  })
+}
+async function indexHandle(handle, sid, rewind, offline, project) {
+  let offset = 0, header, since, leaf, fallback
   const nodes = new Map()
   const intents = {}
   function accept(bytes) {
@@ -94,23 +104,28 @@ async function indexHandle(handle, sid, rewind) {
       header = entry
       return
     }
-    if (!rewind && entry.type === 'custom' && entry.customType === 'tool_execution_start' &&
+    if (!rewind && !project && entry.type === 'custom' && entry.customType === 'tool_execution_start' &&
         typeof entry.data?.toolCallId === 'string' && typeof entry.data?.intent === 'string' && entry.data.intent.trim()) {
       intents[entry.data.toolCallId] = entry.data.intent.trim()
     }
     // V1 journals are linear and have no entry IDs. Use numeric positions
     // only for offline reading. A rewind still requires real OMP entry IDs.
-    const legacy=workerData.offline && (header.version??1)===1 && entry.id==null && !Object.hasOwn(entry,'parentId')
+    const legacy=offline && (header.version??1)===1 && entry.id==null && !Object.hasOwn(entry,'parentId')
     if (legacy) entry.id=nodes.size
     else if (typeof entry.id!=='string' || !entry.id || nodes.has(entry.id)) throw Error('旧版或重复的条目编号')
     let record
     if (rewind) record=rewindRecord(entry,rewind)
-    else {
+    else if (project) {
+      const m=asMessage(entry)
+      if (m) record=project(entry,m) || true
+    } else {
       const m = asMessage(entry)
       record = m && {id:entry.id,start,length:bytes.length,hash:checksum(bytes),stub:stub(m),key:key(m)}
+      if (record && (m.role==='user' || m.role==='assistant') && visible(entry) && visible(m) &&
+          (typeof m.content==='string' ? m.content : Array.isArray(m.content) && m.content.some(b=>b.type==='text' && b.text && visible(b)))) record.body=true
     }
     const node={parent: Object.hasOwn(entry,'parentId') ? entry.parentId : since, record}
-    if (workerData.offline) {
+    if (offline && !project) {
       // An automatic retry is temporary. Older journals omit the fallback flag.
       if (entry.type==='model_change' && entry.resolvedModelIsFallback!==true &&
           (!entry.role || entry.role==='default') && typeof entry.model==='string') {
@@ -126,6 +141,8 @@ async function indexHandle(handle, sid, rewind) {
     }
     nodes.set(entry.id,node)
     since = entry.id
+    leaf = entry.activeLeafId === undefined ? since : entry.activeLeafId
+    if (leaf === since) fallback = leaf
   }
   // A single attachment can span many chunks. Join a split line only once.
   const fragments=[]
@@ -144,7 +161,8 @@ async function indexHandle(handle, sid, rewind) {
   }
   if(fragments.length)accept(Buffer.concat(fragments))
   if(!header)throw Error('无法识别 OMP 会话文件')
-  return {nodes,since,digest:handle.digest,size:offset-(fragments.length?1:0),intents}
+  if(leaf!=null&&!nodes.has(leaf))leaf=fallback
+  return {nodes,since,leaf,digest:handle.digest,size:offset-(fragments.length?1:0),intents}
 }
 if (parentPort && workerData?.indexHistory) {
   indexJournal(workerData.file, workerData.sid, workerData.rewind).then(data=>parentPort.postMessage(data))
@@ -170,8 +188,8 @@ function branch(nodes,leaf,state) {
   }
   return records.reverse()
 }
-async function readRange(index,from,to) {
-  const records=index.records.slice(from,to)
+async function readRange(index,from,to,bodyRecords) {
+  const records=bodyRecords || index.records.slice(from,to)
   return withHistoryFile(index.file,index.legacy,async handle=>{
     // A checkout or checkpoint can change the whole journal digest while
     // preserving old rows. A different SQL snapshot must at least have grown.
@@ -181,7 +199,8 @@ async function readRange(index,from,to) {
     for(let i=0;i<records.length;) {
       const start=records[i].start
       let next=i+1
-      while(next<records.length && records[next].start+records[next].length-start<4*1024*1024) next++
+      while(next<records.length && records[next].start+records[next].length-start<4*1024*1024 &&
+        (!bodyRecords || records[next].start-records[next-1].start-records[next-1].length<65536)) next++
       const last=records[next-1], data=Buffer.allocUnsafe(last.start+last.length-start)
       let pos=0
       while(pos<data.length){
@@ -198,12 +217,19 @@ async function readRange(index,from,to) {
         if(!legacy && entry.id!==record.id) throw Error('历史位置已变化，请刷新会话')
         const m=asMessage(entry)
         if(!m || key(m)!==record.key) throw Error('历史消息已变化，请刷新会话')
+        if(bodyRecords){
+          messages.push(publicText(entry,m))
+          continue
+        }
         if(index.intents && m.role==='assistant' && Array.isArray(m.content)){
           for(const b of m.content){
             if(b?.type==='toolCall' && !b.intent && b.id && index.intents[b.id]) b.intent=index.intents[b.id]
           }
         }
-        if(index.textOnly)m.journalEntryId=record.id
+        if(index.textOnly){
+          m.journalEntryId=record.id
+          if(!visible(entry))m.hidden=true
+        }
         messages.push(m)
       }
     }
@@ -283,7 +309,14 @@ async function locateRewind(root,{sessionFile:file,sessionId:sid},target,files,g
   }
   return {entryId,leafId,turns}
 }
-function createHistoryPages(root,{legacyAgent}={}) {
+// The page token owns the selected leaf. A SQL hit may belong to another
+// branch, and a working file can already contain a newer, unindexed tail.
+function bodyIds(records) {
+  const ids=Object.create(null)
+  for(let i=0;i<records.length;i++)if(records[i].body)ids[records[i].id]=i
+  return ids
+}
+function createHistoryPages(root,{legacyAgent,searchBody}={}) {
   const indices=new Map()
   async function prepare(owner,snapshot,getEntries) {
     const file=snapshot.state?.sessionFile, context=snapshot.messages
@@ -313,7 +346,8 @@ function createHistoryPages(root,{legacyAgent}={}) {
       if(context.length<records.length || records.some((r,i)=>key(context[i])!==r.key))return false
       tail=context.slice(records.length)
     }
-    const index={file,owner,records,digest,size,intents}, before=records.length<=pageSize*2 ? 0 : pageStart(records,records.length)
+    const index={file,owner,records,digest,size,intents,sid:snapshot.sid}, before=records.length<=pageSize*2 ? 0 : pageStart(records,records.length)
+    snapshot.bodyIds=bodyIds(records)
     const recent=marker ? await readRange(index,before,records.length) : context.slice(before,records.length)
     if (intents) {
       for (const m of recent.concat(tail)) {
@@ -341,19 +375,20 @@ function createHistoryPages(root,{legacyAgent}={}) {
     const stat=await journalStat(root,file,legacyAgent)
     if(!stat)throw Error('无法确认会话日志位置，请刷新会话')
     const legacy=legacyAgent && {agent:legacyAgent,stat}
-    const {nodes,since,digest,size,intents}=await scan(file,sid,undefined,true,legacy)
+    const {nodes,leaf,digest,size,intents}=await scan(file,sid,undefined,true,legacy)
     const state={sessionId:sid,sessionFile:file}
-    const records=branch(nodes,since,state)
-    const index={file,owner,records,digest,size,intents,offline:true,textOnly,legacy}
+    const records=branch(nodes,leaf,state)
+    const index={file,owner,records,digest,size,intents,sid,offline:true,textOnly,legacy}
     const before=records.length<=pageSize*2 ? 0 : pageStart(records,records.length)
     const recent=await readRange(index,before,records.length)
     if(!textOnly)await hydrateImages(recent,legacyAgent)
     const last=recent.findLast(m=>m.role==='assistant' && m.model && m.model!=='<synthetic>' && m.provider)
     if(last)state.model ??= {provider:last.provider,id:last.model}
-    if(!before)return {state,messages:recent}
+    const ids=textOnly || legacy ? undefined : bodyIds(records)
+    if(!before)return {state,messages:recent,bodyIds:ids}
     const token=randomUUID()
     indices.set(token,index)
-    return {state,messages:records.slice(0,before).map(r=>r.stub).concat(recent),historyPage:{token,before}}
+    return {state,messages:records.slice(0,before).map(r=>r.stub).concat(recent),historyPage:{token,before},bodyIds:ids}
   }
   async function page(owner,{token,before}) {
     const index=indices.get(token)
@@ -363,10 +398,49 @@ function createHistoryPages(root,{legacyAgent}={}) {
     if(!index.textOnly)await hydrateImages(messages,index.legacy?.agent)
     return {from,messages}
   }
+  async function find(owner,{token,text,before,since=0}) {
+    const index=indices.get(token)
+    if(!index || index.owner!==owner || !Number.isSafeInteger(before) || before<0 || before>index.records.length) throw Error('会话历史索引已失效，请重新加载窗口')
+    if(typeof text!=='string' || !text.trim() || !Number.isFinite(since))throw Error('无效的搜索条件')
+    const query=text.toLowerCase(), candidates=[]
+    for(let i=0;i<before;i++){
+      const record=index.records[i]
+      if(!record.body)continue
+      const at=record.stub.timestamp
+      if(since && at && new Date(at).getTime()<since)continue
+      candidates.push(i)
+    }
+    if(!candidates.length)return []
+    const {records,sid}=index
+    const last=records[candidates.at(-1)]
+    const saved=searchBody && !legacyAgent && query.length<=512 && !query.includes('\0') && await searchBody({
+      text,id:sid,fromByte:records[candidates[0]].start,toByte:last.start+last.length
+    })
+    if(indices.get(token)!==index)throw Error('会话历史索引已失效，请重新加载窗口')
+    const covered=saved?.ready ? saved.indexedBytes : 0
+    const hits=new Map(saved?.hits?.map(h=>[h.eid,h.count]))
+    const missing=[]
+    for(const i of candidates){
+      const r=records[i]
+      if(r.start+r.length>covered)missing.push(r)
+    }
+    // Read only text-bearing records outside the committed prefix, with the
+    // same source, hash and branch checks as a page. Never hydrate attachments.
+    if(missing.length){
+      const bodies=await readRange(index,0,0,missing)
+      for(let i=0;i<missing.length;i++)hits.set(missing[i].id,countHits(bodies[i].toLowerCase(),query))
+    }
+    const result=[]
+    for(const i of candidates){
+      const count=hits.get(records[i].id)
+      if(count)result.push({index:i,count})
+    }
+    return result
+  }
   function release(owner,token) {
     if(token){if(indices.get(token)?.owner===owner)indices.delete(token);return}
     for(const [key,index] of indices)if(index.owner===owner)indices.delete(key)
   }
-  return {prepare,offline,page,release}
+  return {prepare,offline,page,find,release}
 }
-module.exports={createHistoryPages,locateRewind,journalMessages}
+module.exports={createHistoryPages,locateRewind,journalMessages,legacyBranch}

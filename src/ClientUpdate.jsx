@@ -1,6 +1,24 @@
 import React,{useEffect,useState} from 'react'
 import {Download,RefreshCw} from 'lucide-react'
+import currentNotes from './release-notes.txt?raw'
+import './client-update.css'
 const {call,on}=window.forge
+
+function UpdateNotes({version}){
+  const [notes,setNotes]=useState()
+  useEffect(()=>{
+    let active=true
+    call('clientUpdate',{action:'notes'}).then(value=>{
+      if(active)setNotes(value?.version===version?value:null)
+    },()=>{if(active)setNotes(null)})
+    return ()=>{active=false}
+  },[version])
+  return <details className="pf-update-notes" open>
+    <summary>v{version} 更新说明 · GitHub</summary>
+    <div>{notes?.body??(notes===undefined?'正在获取更新说明…':'暂时无法获取更新说明，仍可下载更新。')}</div>
+    {notes?.truncated&&<small>仅显示前 4000 个字符，完整说明见 GitHub 发布页。</small>}
+  </details>
+}
 
 export default function ClientUpdate({Row,toast}){
   const [state,set]=useState(null),[plan,planChanged]=useState(null)
@@ -24,7 +42,8 @@ export default function ClientUpdate({Row,toast}){
     unpacking:delta?'正在重建并校验新版程序…':'正在校验并解压更新…',ready:`v${version} 已就绪，安装会完整重启。`}
   const hint=installing?(plan.stage==='waiting'?'等待所有任务、终端和原生会话结束后安装。':'正在准备安装…'):
     [message||descriptions[stage],!release&&stage!=='saved'&&'仅下载便携包，保留本地开发改动。'].filter(Boolean).join(' ')
-  return <Row name={`revar_forge v${current} · ${release?'正式版':'开发版'}`} desc={<span role="status">{hint}</span>}>
+  return <>
+  <Row name={`revar_forge v${current} · ${release?'正式版':'开发版'}`} desc={<span role="status">{hint}</span>}>
     <div className="pf-process-actions">
       {installing?plan.stage==='waiting'&&<button className="minor" onClick={()=>call('cancelDesktopPlan').catch(toast)}>取消等待</button>:
       stage==='ready'?<>
@@ -39,4 +58,10 @@ export default function ClientUpdate({Row,toast}){
       </>}
     </div>
   </Row>
+  {version&&<UpdateNotes key={version} version={version}/>}
+  <details className="pf-update-notes">
+    <summary>本版更新说明 · v{current}</summary>
+    <div>{currentNotes.trim()}</div>
+  </details>
+  </>
 }

@@ -20,23 +20,45 @@ function visible(value) {
     (value.attribution === undefined || value.attribution === 'user')
 }
 
-function publicText(entry, message, check) {
+function publicText(entry, message = entry.message, check) {
+  if (entry.type !== 'message' || !message) return ''
   const { role, content } = message
   if (role !== 'user' && role !== 'assistant') return ''
   if (!visible(entry) || !visible(message)) return ''
   if (typeof content === 'string') return content
-  check(Array.isArray(content), 'invalid message content')
+  if (!Array.isArray(content)) {
+    check?.(false, 'invalid message content')
+    return ''
+  }
   const parts = []
   for (const block of content) {
-    check(object(block) && nonempty(block.type), 'invalid content block')
-    if (block.type !== 'text' || !visible(block)) continue
-    check(typeof block.text === 'string', 'invalid text block')
-    parts.push(block.text)
+    check?.(object(block) && nonempty(block.type), 'invalid content block')
+    if (block?.type !== 'text' || !visible(block)) continue
+    if (typeof block.text === 'string') parts.push(block.text)
+    else check?.(false, 'invalid text block')
   }
   return parts.join('\n')
 }
 
-function inspectJournal(buffer) {
+function messageTimestamp(entry) {
+  const value = entry.message?.timestamp ?? entry.timestamp
+  const time = typeof value === 'string' ? Date.parse(value) : value
+  return Number.isSafeInteger(time) ? time : null
+}
+
+function bodySnippet(text, pos, length) {
+  return text.slice(Math.max(0, pos - 64), pos + length + 64)
+}
+
+function countHits(lowerText, query) {
+  let count = 0
+  if (query) {
+    for (let pos = lowerText.indexOf(query); pos >= 0; pos = lowerText.indexOf(query, pos + query.length)) count++
+  }
+  return count
+}
+
+function inspectJournal(buffer, { leafId, visit } = {}) {
   if (!Buffer.isBuffer(buffer)) throw new TypeError('Expected a journal Buffer')
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const events = []
@@ -92,15 +114,22 @@ function inspectJournal(buffer) {
       text = publicText(entry, entry.message, check)
     }
     const event = { id, parentId, role, text, offset, length: end - offset, active: false }
+    if (text) event.timestamp = messageTimestamp(entry)
     nodes.set(id, event)
     events.push(event)
     // OMP session-entries.ts: late usage can restore a captured leaf, including null.
     leaf = entry.activeLeafId === undefined ? id : entry.activeLeafId
     check(leaf === null || nonempty(leaf), 'invalid activeLeafId')
     if (leaf === id) fallback = id
+    // Consumers can annotate the index without keeping decoded media or tool results.
+    visit?.(event, entry)
   }
   check(header, 'missing session header')
-  if (leaf !== null && !nodes.has(leaf)) leaf = fallback
+  if (leafId !== undefined) {
+    // A connected session can navigate without appending a journal record.
+    if (leafId !== null && !nodes.has(leafId)) throw Error('无法确认当前分支，请刷新会话')
+    leaf = leafId
+  } else if (leaf !== null && !nodes.has(leaf)) leaf = fallback
   for (let node = nodes.get(leaf); node; node = nodes.get(node.parentId)) node.active = true
   return {
     id: header.id, cwd: header.cwd, title: slot || rename || header.title || '',
@@ -108,4 +137,4 @@ function inspectJournal(buffer) {
   }
 }
 
-module.exports = { inspectJournal }
+module.exports = { inspectJournal, visible, publicText, messageTimestamp, bodySnippet, countHits }
