@@ -6,6 +6,7 @@ const run=require('node:util').promisify(execFile)
 const {generateKeyPairSync,createPrivateKey,createHash,sign}=require('node:crypto')
 const {verifyManifest,signedBytes,deltaName,deltaIndex,compareVersions,baseBytes,verifyBase,BASE_FILE,MAX_CATALOG}=require('../../backend/update-fetch.cjs')
 const {bundled,catalogBytes,verifyCatalog}=require('../../backend/update-catalog.cjs')
+const {historyName,historyBytes,verifyHistory}=require('../../backend/update-history.cjs')
 const {unpackRelease}=require('../../backend/update-unpack.cjs')
 const {digestTree,hashFile}=require('../../backend/update-helper.cjs')
 const {createDelta,applyDelta}=require('../../backend/update-delta.cjs')
@@ -181,6 +182,28 @@ function releasePlan(dir,version,full,requested,publicKey){
   return {history,baselines}
 }
 
+// The initial full release has no predecessor. Every later index carries all
+// subsequent Stable notes, regardless of which delta bases were requested.
+function releaseHistory(dir,history,described,publicKey,signer){
+  const {version,sha256,notes}=described
+  const entries=[{version,body:notes}]
+  if(history.length>1){
+    const prior=history[0].version
+    const read=name=>JSON.parse(fs.readFileSync(regular(path.join(dir,name)),'utf8'))
+    const manifest=verifyManifest(read(`update-v${prior}.json`),publicKey)
+    const previous=verifyHistory(read(historyName(prior)),publicKey,manifest)
+    if(previous.entries.length!==history.length-1||previous.entries.some((row,i)=>row.version!==history[i].version)){
+      throw Error('上版签名说明与正式版本目录不一致')
+    }
+    entries.push(...previous.entries)
+  }
+  const fields={version,sha256,entries}
+  const index=verifyHistory({...fields,signature:signer(historyBytes(fields))},publicKey,described)
+  const text=JSON.stringify(index)+'\n'
+  if(Buffer.byteLength(text)>8*1024*1024)throw Error('正式版更新说明超过客户端下载上限')
+  return text
+}
+
 async function buildDelta(stage,work,previous,full,tree){
   const from=previous.version,version=full.version
   // Read only the signed, previously distributed ZIP. Never use a working
@@ -250,6 +273,11 @@ async function main(args) {
     const baseline=await manifestFor(base,version,BASE_FILE)
     fs.writeFileSync(path.join(stage,'nightly-base.json'),JSON.stringify(baseline,null,2)+'\n')
     const files=[retained,'update-v2.json',BASE_FILE,'nightly-base.json']
+    if(history.length){
+      const name=historyName(version)
+      fs.writeFileSync(path.join(stage,name),releaseHistory(release,history,described,require(publicFile),signMessage))
+      files.push(name)
+    }
     const tree=baselines.length?await digestTree(source):null
     if(baselines.length===1){
       const delta=await verifyBaseline(stage,baselines[0],manifest,tree)
@@ -286,4 +314,4 @@ async function main(args) {
 }
 
 if(require.main===module)main(process.argv.slice(2)).catch(error=>{console.error(error.message);process.exitCode=1})
-module.exports={verifyBaseline,releasePlan,releaseCatalog}
+module.exports={verifyBaseline,releasePlan,releaseCatalog,releaseHistory}

@@ -14,6 +14,8 @@ revar_forge 是一款 Windows x64 桌面工作台，内置基于 [Oh My Pi](http
 
 在「设置 → 关于」查看项目、作者和「本版更新说明」，选择「更新通道」后点击「检查更新」。核对下载量和更新路径，下载完成后点击「安装并重启」。切换通道本身不会安装更新。
 
+跨版本更新时，说明按从新到旧的顺序列出当前版本之后的改动，可点击版本号收起或展开。下载完整包也可以查看中间版本的说明。切换通道时会合并重复条目，降级只显示所选版本的说明。若累计说明不可用，仍可查看目标版的签名说明并继续更新。
+
 | 通道 | 更新方式 |
 | --- | --- |
 | Stable 正式版（默认） | 后续正式版按相邻版本提供差分。跨多个版本时，客户端依次重建并校验，最后只安装一次。 |
@@ -97,12 +99,14 @@ Stable 和 Nightly 均不捆绑外部插件。在「设置 → 配置与插件 �
 
 日常改动和 PR 以 `nightly` 为目标，`main` 保存正式版源码。在源码目录执行 `npm run nightly:prepare` 自动列出变更并检查新增文件。直接在当前分支提交，运行 `npm run nightly:check` 检查已跟踪文件。
 
-执行 `git push origin nightly` 触发 [GitHub Actions](.github/workflows/nightly.yml) 测试、构建、重建校验和预发行。只在本地提交不会触发 CI。提交标题会用于预发行说明，请简述用户可见的变化。每个 Nightly 都直接基于对应的 Stable 构建，运行环境或锁定依赖变更时先更新正式基线。
+执行 `git push origin nightly` 只触发 [GitHub Actions](.github/workflows/nightly.yml) 测试、构建和重建校验。确认要发布时，在 Actions → Nightly → Run workflow 选择 `nightly` 分支并手动运行。没有新提交时跳过发布。
+
+请在提交说明中简述用户可见的变化。两次发布之间的提交会合并展示。每个 Nightly 都直接基于对应的 Stable 构建，沿用上次发布的编号加一，换正式基线后从 `.1` 开始。构建失败不占编号。运行环境或锁定依赖变更时先更新正式基线。
 
 ### 制作与发布正式版
 
 1. 同步 `package.json`、锁文件中的正式版本号和 [本版更新说明](src/release-notes.txt)。首次准备桌面壳时，依次运行 `npm run build:test-ui`、`npm ci --prefix tools/windows` 和 `npm run build:exe`。按 [引擎锁文件](tools/engine/primary-lock.json) 准备正式引擎。
-2. 先运行 `npm run build:release` 组装正式程序，再运行 `npm run package:release` 生成签名发布资产。v0.5.0 从完整 ZIP 开始。后续默认自动选择上一正式版生成相邻差分并验证重建结果。请保留每版的 ZIP、签名清单和版本目录供下次打包。
+2. 先运行 `npm run build:release` 组装正式程序，再运行 `npm run package:release` 生成签名发布资产。v0.5.0 从完整 ZIP 开始。后续自动选择上一正式版生成相邻差分并验证重建结果，同时累积各版本的说明。请保留每版的 ZIP、签名清单、版本目录和 `history-v*.json` 供下次打包。
 3. 运行 `npm run release:preview` 在本地预览发布内容。确认 GitHub 上的 `main` 已更新到同一正式版本后，再运行 `npm run release:publish` 发布。发布后将 `main` 合入 `nightly`，供后续预览版使用。
 
 正式签名私钥留在维护者本机，Nightly 使用独立的签名密钥。插件、用户数据、`forge.local.json`、安装包和签名私钥均不得提交到公开源码仓库。

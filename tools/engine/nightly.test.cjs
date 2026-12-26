@@ -160,9 +160,10 @@ test('先验证整个运行环境清单，拒绝穿越、Windows 路径别名与
 test('构建拒绝跨基准版本及与源码锁不同的基线，失败不产生差分文件', async t => {
   const { baseFile, work } = await fixture(t)
   const dest = join(work, 'out.delta')
+  const build = version => main(['build', baseFile, put(work, 'plan.json', { version, notes: '预览', previous: [] }), dest])
   for (const version of ['99.1.1-nightly.1', nightly(0), nightly('01'), from]) {
-    await assert.rejects(main(['build', baseFile, version, dest]), /版本/)
+    await assert.rejects(build(version), /版本/)
   }
-  await assert.rejects(main(['build', baseFile, nightly(1), dest]), /运行环境或依赖/)
-  assert.deepEqual(fs.readdirSync(work), ['nightly-base.delta'])
+  await assert.rejects(build(nightly(1)), /运行环境或依赖/)
+  assert.deepEqual(fs.readdirSync(work), ['nightly-base.delta', 'plan.json'])
 })

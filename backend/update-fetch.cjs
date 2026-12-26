@@ -313,6 +313,15 @@ function fetchCatalog({ version, fetch = globalThis.fetch, signal }) {
   return receive(assetURL(version, 'versions.json'), { fetch, signal, catalog: true }, MAX_CATALOG)
 }
 
+const historyName = version => `history-v${version}.json`
+function fetchHistory({version, fetch = globalThis.fetch, signal}) {
+  const nightly = nightlyBase(version)
+  if (!nightly) versionParts(version)
+  const name = historyName(version)
+  const url = nightly ? NIGHTLY + name : assetURL(version, name)
+  return receive(url, {fetch, signal, optional:true}, 8 * 1024 * 1024)
+}
+
 async function checkRelease({ current, publicKey, fetch = globalThis.fetch, signal }) {
   versionParts(current)
   const version = await latestRelease({ fetch, signal })
@@ -375,6 +384,6 @@ async function downloadRelease({ manifest, publicKey, nightlyKey, dest, fetch = 
   }
 }
 
-module.exports = { checkRelease, fetchRelease, latestRelease, fetchCatalog, MAX_CATALOG, verifySignature, checkDelta, downloadRelease, verifyManifest,
+module.exports = { checkRelease, fetchRelease, latestRelease, fetchCatalog, fetchHistory, historyName, MAX_CATALOG, verifySignature, checkDelta, downloadRelease, verifyManifest,
   isVersion, compareVersions, desktopFetch, signedBytes, packageName, deltaName, deltaIndex,
   nightlyBase, nightlyBytes, verifyNightly, baseBytes, verifyBase, BASE_FILE, verifyStep, fetchNightly, fetchNightlyBase }

@@ -108,7 +108,7 @@ async function checkRelease(root,version){
     if(!stat.isFile()||!stat.size||stat.size>limit)throw Error('更新包缺少或损坏 '+name)
   }
   async function text(name){
-    await required(name,1024*1024)
+    await required(name,name==='package.json'?16*1024*1024:1024*1024)
     return fs.promises.readFile(file(name),'utf8')
   }
   for(const [name,main] of [['package.json','desktop.cjs'],['resources/app/package.json','launch.cjs']]){

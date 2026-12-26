@@ -4,7 +4,7 @@ const assert=require('node:assert/strict')
 const fs=require('node:fs')
 const os=require('node:os')
 const path=require('node:path')
-const {destination,copier,application,checkProgram,runtimeFile}=require('./release.cjs')
+const {destination,replaceRelease,copier,application,checkProgram,runtimeFile}=require('./release.cjs')
 const {generate}=require('./adapter.cjs')
 
 function fixture(t) {
@@ -30,6 +30,61 @@ test('发布拒绝混入同步参数及指向现有安装的目录联接',t=>{
   assert.equal(output,path.join(parent,'revar_forge'))
   fs.symlinkSync(live,output,'junction')
   assert.throws(()=>destination(root,args),/目录联接/)
+})
+
+function releaseStage(root,revision){
+  const stage=fs.mkdtempSync(path.join(root,'.forge-runtime-stage-'))
+  put(stage,'.forge-standalone',revision+'\n')
+  put(stage,'package.json',JSON.stringify({name:'revar_forge',forgeChannel:'release'}))
+  put(stage,'runtime/engine',revision)
+  put(stage,'runtime/lock.json',JSON.stringify({revision,managedRoots:fs.readdirSync(stage).sort()}))
+  return stage
+}
+
+test('发布成功只清理本次换下的完整发布包，保留既有暂存目录和日常安装',t=>{
+  const root=fixture(t),output=destination(root,['--release'])
+  const first=releaseStage(root,'first'),old=first+'-previous',live=path.join(root,'revar_forge')
+  for(const dir of [old,live])put(dir,'user.txt','keep')
+  replaceRelease(root,first)
+  const stage=releaseStage(root,'second')
+  replaceRelease(root,stage)
+  assert.equal(fs.readFileSync(path.join(output,'runtime/engine'),'utf8'),'second')
+  assert.equal(fs.existsSync(stage+'-previous'),false)
+  for(const dir of [old,live])assert.equal(fs.readFileSync(path.join(dir,'user.txt'),'utf8'),'keep')
+})
+
+test('新包切换失败恢复原发布目录，不把暂存目录联接当成新包',t=>{
+  const root=fixture(t),output=destination(root,['--release']),live=path.join(root,'live')
+  replaceRelease(root,releaseStage(root,'old'))
+  put(live,'user.txt','keep')
+  const stage=path.join(root,'.forge-runtime-stage-abcdef')
+  fs.symlinkSync(live,stage,'junction')
+  assert.throws(()=>replaceRelease(root,stage),/链接/)
+  assert.equal(fs.readFileSync(path.join(output,'runtime/engine'),'utf8'),'old')
+  assert.equal(fs.existsSync(stage+'-previous'),false)
+  assert.equal(fs.readFileSync(path.join(live,'user.txt'),'utf8'),'keep')
+})
+
+test('旧包有自留内容、未知标记、异常清单或链接时仍完成切换并保留旧目录',t=>{
+  const root=fixture(t),output=destination(root,['--release']),live=path.join(root,'live')
+  put(live,'user.txt','keep')
+  replaceRelease(root,releaseStage(root,'old'))
+  for(const change of [
+    dir=>put(dir,'user.txt','keep'),
+    dir=>put(dir,'package.json','{"name":"other","forgeChannel":"release"}'),
+    dir=>put(dir,'package.json','{"name":"revar_forge"}'),
+    dir=>put(dir,'.forge-standalone','other'),
+    dir=>put(dir,'runtime/lock.json','{'),
+    dir=>fs.symlinkSync(live,path.join(dir,'runtime','linked'),'junction'),
+    dir=>fs.linkSync(path.join(live,'user.txt'),path.join(dir,'runtime','linked.txt'))
+  ]){
+    change(output)
+    const stage=releaseStage(root,'new'),previous=stage+'-previous'
+    replaceRelease(root,stage)
+    assert.equal(fs.readFileSync(path.join(output,'runtime/engine'),'utf8'),'new')
+    assert.ok(fs.existsSync(path.join(previous,'runtime/engine')))
+    assert.equal(fs.readFileSync(path.join(live,'user.txt'),'utf8'),'keep')
+  }
 })
 
 test('只有公开包参与版本更新，包中提供客户端及更新模块并排除测试和备份',t=>{

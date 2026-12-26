@@ -4,6 +4,7 @@ const {join,resolve}=require('node:path')
 const {execFileSync}=require('node:child_process')
 const {verifyManifest,verifyBase,deltaIndex}=require('../../backend/update-fetch.cjs')
 const {verifyCatalog}=require('../../backend/update-catalog.cjs')
+const {historyName,verifyHistory}=require('../../backend/update-history.cjs')
 const {regular,hashFile}=require('../../backend/update-helper.cjs')
 const repo='revaraver/revar_forge'
 
@@ -29,10 +30,17 @@ async function releasePlan(root,key){
     ['version','file','size','sha256'].some(field=>full[field]!==described[field])){
     throw Error('完整包清单、签名说明与 package.json 版本不一致')
   }
-  const [current]=verifyCatalog(read('versions.json'),key,version).rows
+  const {rows}=verifyCatalog(read('versions.json'),key,version)
+  const [current]=rows
   const base=verifyBase(read('nightly-base.json'),key)
   if(base.version!==version)throw Error('Nightly 基线与正式版版本不一致')
   await payload(base)
+  if(rows.length>1){
+    const {entries}=verifyHistory(read(historyName(version)),key,described)
+    if(entries.length!==rows.length-1||entries.some((row,i)=>row.version!==rows[i].version)||entries[0].body!==described.notes){
+      throw Error('累计更新说明与签名版本目录或本版说明不一致')
+    }
+  }
   // A delta-only release keeps the full ZIP locally for the next build.
   if(current.full)await payload(full)
   let tree

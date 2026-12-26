@@ -1,6 +1,7 @@
 'use strict'
 const fs=require('node:fs')
 const path=require('node:path')
+const {isDeepStrictEqual}=require('node:util')
 
 function destination(root,args) {
   if(args.length!==1 || args[0]!=='--release')throw Error('请单独使用 --release 构建发布包')
@@ -13,6 +14,53 @@ function destination(root,args) {
   }
   fs.mkdirSync(dir,{recursive:true})
   return output
+}
+
+// Inspect only the backup just moved by this build. Never follow links, even
+// through runtime/ to read the manifest or inside an otherwise managed root.
+function checkPrevious(dir) {
+  function read(file){
+    const name=path.join(dir,file),stat=fs.lstatSync(name)
+    if(!stat.isFile()||stat.nlink!==1)throw Error('不是独立的普通文件 '+file)
+    return fs.readFileSync(name,'utf8')
+  }
+  if(!fs.lstatSync(dir).isDirectory()||!fs.lstatSync(path.join(dir,'runtime')).isDirectory())throw Error('发布目录异常')
+  const pkg=JSON.parse(read('package.json'))
+  const lock=JSON.parse(read('runtime/lock.json'))
+  if(pkg.name!=='revar_forge'||pkg.forgeChannel!=='release'||lock.localBuild||read('.forge-standalone').trim()!==lock.revision)
+    throw Error('无法确认上一构建为发布包')
+  if(!isDeepStrictEqual(fs.readdirSync(dir).sort(),lock.managedRoots))throw Error('目录内容与发布清单不符')
+  function checkFiles(folder){
+    for(const name of fs.readdirSync(folder)){
+      const file=path.join(folder,name),stat=fs.lstatSync(file)
+      if(stat.isDirectory())checkFiles(file)
+      else if(!stat.isFile()||stat.nlink!==1)throw Error('包含链接或特殊文件 '+file)
+    }
+  }
+  checkFiles(dir)
+}
+
+function replaceRelease(root,stage) {
+  const output=destination(root,['--release']),previous=stage+'-previous'
+  if(path.dirname(stage)!==root||!/^\.forge-runtime-stage-[a-zA-Z0-9]{6}$/.test(path.basename(stage)))throw Error('发布暂存目录异常')
+  const saved=fs.existsSync(output)
+  if(saved){
+    if(fs.lstatSync(previous,{throwIfNoEntry:false}))throw Error('备份路径已被占用 '+previous)
+    fs.renameSync(output,previous)
+  }
+  try{
+    if(!fs.lstatSync(stage).isDirectory())throw Error('发布暂存目录不能是链接')
+    fs.renameSync(stage,output)
+  }catch(error){
+    if(saved)fs.renameSync(previous,output)
+    throw error
+  }
+  if(saved){
+    try{
+      checkPrevious(previous)
+      fs.rmSync(previous,{recursive:true,maxRetries:3})
+    }catch(error){console.warn('上一构建保留在',previous,error.message)}
+  }
 }
 
 function copier(root,stage) {
@@ -91,4 +139,4 @@ function windows(copy) {
   copy('win-runtime/LICENSE','LICENSE.electron')
   copy('win-runtime/locales','locales',rel=>/^[a-z]{2,3}(?:-[A-Za-z0-9]+)?\.pak$/.test(rel))
 }
-module.exports={destination,copier,application,checkProgram,windows,runtimeFile}
+module.exports={destination,replaceRelease,copier,application,checkProgram,windows,runtimeFile}

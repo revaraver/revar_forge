@@ -7,6 +7,8 @@ const {createHash,generateKeyPairSync,sign}=require('node:crypto')
 const {BASE_FILE,baseBytes,signedBytes,packageName,deltaName,deltaIndex}=require('../../backend/update-fetch.cjs')
 const {catalogBytes}=require('../../backend/update-catalog.cjs')
 const {main}=require('./stable-upload.cjs')
+const {historyName,historyBytes,verifyHistory}=require('../../backend/update-history.cjs')
+const {releaseHistory}=require('./publish.cjs')
 
 const {privateKey,publicKey}=generateKeyPairSync('ed25519')
 const sha256=text=>createHash('sha256').update(text).digest('hex')
@@ -32,13 +34,34 @@ function fixture(t,rows=[{version:'0.5.0',full:true,deltas:[]}]){
   index('update-v2.json',{...full,notes})
   index('versions.json',{version,rows},catalogBytes)
   index('nightly-base.json',payload(BASE_FILE,'base'),baseBytes)
+  if(rows.length>1)index(historyName(version),{version,sha256:full.sha256,
+    entries:rows.slice(0,-1).map(({version},i)=>({version,body:i?`发布 ${version}`:notes}))},historyBytes)
   for(const from of deltas){
     index(deltaIndex(from),{...payload(deltaName(version,from),'diff'),from,tree:sha256('tree'),fullSha256:full.sha256})
   }
   const invoke=(args=[],run=()=>assert.fail('离线预览或验证失败时不应调用 gh'))=>main(args,{root,key:publicKey,run})
-  return {invoke,put,index,full}
+  return {invoke,put,index,full,dir}
 }
 const common=['update.json','update-v2.json','versions.json','nightly-base.json',BASE_FILE]
+
+test('从完整基线开始累积签名说明，重打同版不重复，拒绝被替换的上一版',async t=>{
+  const rows=[{version:'0.5.1',full:true,deltas:['0.5.0']},{version:'0.5.0',full:true,deltas:[]}]
+  const {dir,put,index,full,invoke}=fixture(t,rows)
+  const signer=bytes=>sign(null,bytes,privateKey).toString('base64')
+  const first=releaseHistory(dir,rows.slice(1),{...full,notes},publicKey,signer)
+  put(historyName(full.version),first)
+  index('update-v0.5.1.json',full)
+  const second={version:'0.5.2',sha256:sha256('next'),notes:'第二版的改动'}
+  const build=()=>releaseHistory(dir,rows,second,publicKey,signer)
+  const text=build()
+  put(historyName(second.version),text)
+  assert.equal(build(),text)
+  assert.deepEqual(verifyHistory(JSON.parse(text),publicKey,second).entries,[
+    {version:'0.5.2',body:second.notes},{version:'0.5.1',body:notes}])
+  put(historyName(full.version),first.replace('新增功能','被改写'))
+  assert.throws(build,/签名验证失败/)
+  await assert.rejects(invoke(),/签名验证失败/)
+})
 
 test('新基线只预览本版完整包及公开索引，不访问 GitHub',async t=>{
   const {invoke,put}=fixture(t)
@@ -63,7 +86,7 @@ test('仅增量发布按签名目录首行选择补丁，绑定远程 main 的�
   ])
   const run=(args,options)=>{
     if(args[0]==='api')return replies.get(args[1].slice(`repos/${repo}/`.length))
-    assert.deepEqual(args,['release','create','v0.5.2',...common,deltaIndex('0.5.1'),deltaName('0.5.2','0.5.1'),
+    assert.deepEqual(args,['release','create','v0.5.2',...common,historyName('0.5.2'),deltaIndex('0.5.1'),deltaName('0.5.2','0.5.1'),
       '--repo',repo,'--target',commit,'--title','revar_forge v0.5.2','--notes-file','-'])
     assert.equal(options.input,notes)
     return 'created'

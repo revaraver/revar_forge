@@ -85,7 +85,7 @@ async function splitRelease(source, target, from) {
   fs.writeFileSync(join(target, metadata), JSON.stringify({ from, inputs: inputs(), files }), { flag: 'wx' })
 }
 
-async function assemble(stable, target, version, base) {
+async function assemble(stable, target, { version, notes, previous }, base) {
   const { build } = await import('vite')
   const outDir = join(target, 'dist-v2')
   await build({ root, base: './', configFile: false, envFile: false, envPrefix: [], publicDir: false, build: { outDir } })
@@ -94,8 +94,7 @@ async function assemble(stable, target, version, base) {
     'src/attachmentPaths.mjs', 'LICENSE', 'Notice', 'README.md']) copy(file)
   for (const license of ['GoogleSansFlex-OFL.txt', 'SmileySans-OFL.txt']) copy('src/fonts/' + license, 'dist-v2/assets/' + license)
   const pkg = pack.application(root, target, copy, true)
-  const message = require('node:child_process').execFileSync('git', ['log', '-1', '--format=%B'], { cwd: root, encoding: 'utf8', windowsHide: true })
-  write(join(target, 'package.json'), { ...pkg, version, forgeBase: base.from, forgeNotes: require('./nightly-notes.cjs')(message) })
+  write(join(target, 'package.json'), { ...pkg, version, forgeBase: base.from, forgeNotes: notes, forgePreviousNotes: previous })
   fs.writeFileSync(join(target, 'backend/locations.cjs'), "'use strict'\nmodule.exports=require('./engine.cjs').activate()\n")
   copy('tools/engine/launch.cjs', 'resources/app/launch.cjs')
   const shell = read(join(stable, 'resources/app/package.json'))
@@ -114,12 +113,14 @@ async function assemble(stable, target, version, base) {
 }
 
 async function main(args) {
-  const [action, input, version] = args
+  const [action, input, planFile] = args
   if (!((action === 'base' && args.length === 3) || (action === 'build' && args.length === 4))) {
-    throw Error('用法：nightly.cjs base <正式版目录> <基线文件> 或 build <基线文件> <Nightly 版本> <差分文件>')
+    throw Error('用法：nightly.cjs base <正式版目录> <基线文件> 或 build <基线文件> <发布计划 JSON> <差分文件>')
   }
   const source = path.resolve(input), dest = path.resolve(args.at(-1))
   const from = read(join(root, 'package.json')).version
+  const plan = action === 'build' ? read(planFile) : null
+  const version = plan?.version
   if (!isVersion(from) || (action === 'build' && nightlyBase(version) !== from)) throw Error('Nightly 版本与源码基线不匹配')
   await outside(dest, source)
   const work = fs.mkdtempSync(join(path.dirname(dest), '.nightly-'))
@@ -138,7 +139,7 @@ async function main(args) {
     } else {
       const base = await unpackBase({ empty, baseFile: source, dir: stable, from })
       checkSource(base)
-      await assemble(stable, target, version, base)
+      await assemble(stable, target, plan, base)
       await createDelta({ base: stable, target, dest })
       created = true
       await applyDelta({ base: stable, dest, root: restored })

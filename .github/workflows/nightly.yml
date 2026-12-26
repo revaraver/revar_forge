@@ -9,13 +9,22 @@ on:
 permissions:
   contents: read
 
+# Keep one publishing run from selecting a number while another is still building it.
+# Pushes, PRs and checks on other branches never queue behind a release.
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/nightly' && github.repository == 'revaraver/revar_forge' && 'publish-nightly' || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    outputs:
+      built: ${{ steps.delta.outputs.built }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -23,27 +32,31 @@ jobs:
           package-manager-cache: false
       - run: npm run nightly:check
       - run: npm ci --ignore-scripts --no-fund --no-audit
-      - run: node --test backend/update-{fetch,routes,catalog,window,delta}.test.cjs backend/nightly-*.test.cjs tools/engine/{nightly,public-source}.test.cjs
+      - run: node --test backend/update-{fetch,routes,catalog,window,delta,history}.test.cjs backend/nightly-*.test.cjs tools/engine/{nightly*,public-source,stable-upload}.test.cjs
       - name: Build and reconstruct against signed Stable files
+        id: delta
+        env:
+          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/nightly' && github.repository == 'revaraver/revar_forge' && github.token || '' }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: node tools/engine/nightly-release.cjs build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/nightly'
+        if: steps.delta.outputs.built == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/nightly' && github.repository == 'revaraver/revar_forge'
         with:
           name: nightly-delta
-          path: nightly-output/*.delta
+          path: |
+            nightly-output/*.delta
+            nightly-output/plan.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 1
           compression-level: 0
 
   publish:
     needs: build
-    if: github.repository == 'revaraver/revar_forge' && github.event_name != 'pull_request' && github.ref == 'refs/heads/nightly'
+    if: needs.build.outputs.built == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/nightly' && github.repository == 'revaraver/revar_forge'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: nightly
-    concurrency:
-      group: publish-nightly
-      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -51,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

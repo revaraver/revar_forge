@@ -48,7 +48,7 @@ function checkFiles(files) {
 }
 
 async function checkBusiness(dir, version, base) {
-  const pkg = await json(dir, 'package.json')
+  const pkg = await json(dir, 'package.json', 16 * 1024 * 1024)
   checkPackage(pkg, base.from, version)
   const shell = await json(dir, 'resources/app/package.json')
   if (shell.name !== pkg.name || shell.version !== version || shell.main !== 'launch.cjs') throw Error('桌面版本或入口不符')
@@ -128,7 +128,7 @@ async function rebuildNightly({ root, baseFile, dest, dir, version, from, signal
   dir = path.resolve(dir)
   await directory(root)
   await outside(dir, root)
-  const current = await json(root, 'package.json')
+  const current = await json(root, 'package.json', 16 * 1024 * 1024)
   checkPackage(current, from, current.version)
   const work = await fs.mkdtemp(path.join(path.dirname(dir), '.nightly-'))
   const stable = dest === null ? dir : path.join(work, 'stable')
