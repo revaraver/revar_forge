@@ -19,7 +19,7 @@ function openDb() {
   return new DatabaseSync(path.join(process.env.FORGE_DATA,'conversations.sqlite'),{readOnly:true})
 }
 function source(db,file) {
-  return db.prepare(`SELECT f.id,f.size,f.digest,s.stamp FROM sources s
+  return db.prepare(`SELECT f.id,f.sid,f.size,f.digest,s.stamp FROM sources s
     JOIN files f ON f.chat=s.id AND f.sid=s.id WHERE s.file=? COLLATE BINARY`).get(file)
 }
 function blockReader(db,{id,size}) {
@@ -91,6 +91,7 @@ async function openSqlHistoryFile(file) {
     const block=blockReader(db,mapping)
     return {
       close, checkFresh, digest, stat:async()=>stat,
+      projection:sid=>require('./history-projection.cjs').load(db,mapping,sid),
       createReadStream({highWaterMark=BLOCK,signal}={}) {
         const stream=Readable.from(chunks(mapping,block),{objectMode:false,highWaterMark,signal})
         stream.once('close',close)

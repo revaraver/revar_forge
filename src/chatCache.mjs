@@ -139,7 +139,7 @@ export function createChatCache(api, create, receive, {
       }
       if (entry.store.history) {
         const saved = JSON.parse(localStorage.getItem(`forge.chat.scroll.${entry.sid}`) || 'null')
-        if (saved?.key) await entry.store.history.ensure(rowIndex(saved.key)).catch(()=>{})
+        if (saved?.key) await entry.store.history.reveal(rowIndex(saved.key)).catch(()=>{})
         if (entries.get(id) !== entry) throw Error('会话进程已变化，请重新连接')
       }
       entry.loading = null

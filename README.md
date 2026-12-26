@@ -2,170 +2,127 @@
 
 revar_forge 是一款 Windows x64 桌面工作台，内置基于 [Oh My Pi](https://github.com/can1357/oh-my-pi) 的 FOMP 引擎。可以按项目整理对话，在同一窗口查看任务、终端、文件改动和子代理进度，也可以从本机已有的 OMP、Antigravity 或 Hermes 历史接着聊。
 
-**[下载 Windows x64 完整便携版](https://github.com/revaraver/revar_forge/releases/tag/v0.4.0)** · [最新更新](https://github.com/revaraver/revar_forge/releases/latest) · [架构与排查](docs/ARCHITECTURE.md)
+[GitHub Releases](https://github.com/revaraver/revar_forge/releases) · [安装与更新](#安装与更新) · [插件与本地配置](#插件与本地配置) · [开发与发布](#开发与发布) · [架构与排查](docs/ARCHITECTURE.md)
 
-## 第一次使用
+## 安装与更新
 
-首次安装请下载带 Windows x64 完整 ZIP 的正式版本。旧版可在「设置 → 常规 → 检查更新」升级。v0.3.2、v0.3.3 用户需先暂移程序根目录下自行添加的文件和文件夹，升级后放回。
+**v0.5.0 是新的完整包基线。** 首次使用这一系列时，请从 GitHub Releases 的 Assets 下载 `revar_forge-v0.5.0-windows-x64.zip`，核对发布页列出的 SHA-256。GitHub 自动生成的 Source code 压缩包只含源码。
 
-v0.4.0 默认以普通权限启动，便于使用输入法和语音输入。需要提权时，在「设置 → 常规 → 运行权限」选择管理员权限，等任务空闲后完整重启。新后台、终端和插件可能继承管理员权限，请只加载可信内容。Windows 手动提权、快捷方式兼容性设置和启动程序的权限会影响实际权限。v0.3.7 和 v0.3.8 强制管理员启动，从它们更新后若仍显示管理员权限，请完整重启一次。单独运行命令行不会主动提权。
+1. 已有安装时，先选择「全部退出」，等后台和命令行退出，备份完整的 `revar_forge-data/`。将旧程序目录移到一旁，保留原数据目录。
+2. 将 ZIP 完整解压到当前用户可写的位置。让新的 `revar_forge/` 与 `revar_forge-data/` 同级，切勿只替换 EXE。首次启动会创建缺少的数据目录。
+3. 双击 `revar_forge/revar_forge.exe`。无需另装 Node.js、OMP、Hermes 或 Antigravity。查看本机历史无需登录模型服务。
 
-从源码同步到旧的本地独立版时，Forge 只对同一份待切换的启动程序自动尝试一次。切换失败后会尝试用原程序启动，窗口顶部显示「当前为兜底启动」、失败原因和日志位置。点击「知道了」可关闭本次提示。若仍在兜底运行，下次启动会再次提醒。
+在「设置 → 关于」查看项目、作者和「本版更新说明」，选择「更新通道」后点击「检查更新」。核对下载量和更新路径，下载完成后点击「安装并重启」。切换通道本身不会安装更新。
 
-手动压缩完成后可在压缩卡片中打开「完整上下文」。本地预览包含当前系统提示词、已启用工具、摘要和保留消息，无需再发消息。首次主模型请求会替换预览，具体工具、消息及格式以实际请求为准。
+| 通道 | 更新方式 |
+| --- | --- |
+| Stable 正式版（默认） | 后续正式版按相邻版本提供差分。跨多个版本时，客户端依次重建并校验，最后只安装一次。 |
+| Nightly 实验版 | 同一批预览版都基于同一个 Stable。首次按需缓存正式版业务文件，之后可直接更新到最新预览版，跳过中间版本。 |
 
-1. 在发布页的 Assets 中下载 `revar_forge-v版本号-windows-x64.zip`，完整解压到自己有写入权限的目录。GitHub 的 Source code 压缩包只含源码。请勿直接在压缩包内运行。
-2. 打开 `revar_forge` 文件夹，双击 `revar_forge.exe`。无需另装 Node.js、OMP、Hermes 或 Antigravity。查看本机历史无需先登录模型服务。
-3. 要发送消息，在程序目录打开 PowerShell，执行 `.\fomp.cmd login` 登录支持的服务，或通过首页的「打开模型配置目录」配置 `models.yml`。在「设置 → 配置与插件 → 模型与上下文」选择默认模型。需自备模型账号或本地服务，第三方服务可能收费。
-4. 打开工作文件夹，创建对话。全新正式版默认「要求许可」。输入区下方可切换权限。「最大放权」会自动批准工具和文件操作，请仅在可信项目中使用。可选插件需要单独配置和授权。
+安装会等待任务、终端和原生会话结束，期间可以取消等待。Windows 可能在切换程序目录时请求管理员权限。要返回正式版，切回 Stable 并检查更新，也可在「版本管理」选择正式版。**降级只替换程序，不会回退数据。** 试用 Nightly 或降级前请先备份。
 
-**在终端使用 FOMP**　首次使用页或「设置 → 常规」可选择为当前 Windows 用户注册 `rf` 和 `fomp`。注册后重新打开终端，在工作目录输入任一命令。已有同名入口时先检查它指向哪里。未注册也可以在程序目录执行 `.\rf.cmd` 或 `.\fomp.cmd`。不要将 `runtime\omp` 加入 PATH，直接运行其中的程序会绕过 Forge 的配置和会话管理。命令行的默认工具审批与桌面版不同，见下文。
+## 开始对话
 
-**内置扩展**　首次启动桌面端或命令行时，Forge 会在独立配置目录安装中文设置、词典和 Strata 原生视频扩展，无需安装原版 OMP。在 FOMP 终端可输入 `/sz` 或 `/settings-zh 压缩`。更新时保留用户改过的文件。涉及模型请求改写的扩展仍需单独选择安装。
+- 在程序目录打开 PowerShell，运行 `.\fomp.cmd login` 登录支持的服务，或通过首页「打开模型配置目录」配置 `models.yml`。在「设置 → 配置与插件 → 模型与上下文」选择默认模型。需自备模型账号或本地服务，第三方服务可能收费。分发版不包含上游 OMP 专用的 Google AI Ultra OAuth 客户端，可使用自己的 Google API 密钥。
+- 打开工作文件夹，创建对话。新安装的桌面版默认「要求许可」。输入区下方可切换权限，「最大放权」会自动批准工具和文件操作，请仅在可信项目中使用。
+- 程序默认以普通权限启动。确需提权时，在「设置 → 常规 → 运行权限」更改选项，等任务空闲后完整重启。后台、终端和插件可能继承管理员权限。
 
-**Google 登录**　发行版不包含上游 OMP 专用的 Google AI Ultra OAuth 客户端。该登录入口即使被上游列出也无法使用。可以配置自己的 Google API 密钥，或使用其他模型服务。
+### 在终端使用 FOMP
 
-**已有对话**　侧栏默认显示 Forge 及检测到的外部来源。在「设置 → 常规 → 侧栏对话来源」可分别隐藏、恢复自动显示。新安装后刷新侧栏即可重新检测。Hermes 优先读取 `HERMES_HOME` 下的 `state.db`，默认检查 `%LOCALAPPDATA%\hermes` 和用户目录下的 `.hermes`。
+在首次使用页或「设置 → 常规」为当前 Windows 用户注册 `rf` 和 `fomp`，重新打开终端即可在工作目录使用。换过程序目录时可重新注册。未注册也可在程序目录执行 `.\rf.cmd` 或 `.\fomp.cmd`。请勿将 `runtime/omp` 加入 PATH，直接运行其中的程序会绕过 Forge 的配置和会话管理。
 
-外部历史只读。点击「在新对话中继续」并选择 Forge 项目，复制可恢复的用户和助手文字或选区到独立对话。Hermes 的附件、工具状态和思考过程不会迁入。长对话在本地保留文字，模型使用摘录和最近消息。续聊不会自动发送，下一次发送前请确认内容适合交给所选服务。
+**命令行使用引擎自己的权限策略。** 原生默认 `yolo` 会自动批准工具操作。启动前请确认工作目录、环境变量和项目配置。
 
-**查找旧对话**　按 `Ctrl+K` 可在已启用来源中查找标题和正文。点放大镜可以限定当前来源或只搜标题、正文。点击正文结果可打开对话并定位到消息。`Ctrl+F` 在当前对话中查找，默认从最近两天开始，点「搜索更多」可向前扩展。
+### 查找、续聊与回退
 
-记不清名称时，可以输入 4 至 48 个字符。搜索优先显示精确命中，再按文字相似度补充相近结果。相近正文只在已有索引里选取有限的候选，需要与原文有连续三个相同的字符。点击后高亮历史里的实际写法。拼写匹配在本机完成，不用联网或模型，含义相近但写法完全不同的名称可能搜不到。
+- 在「设置 → 常规 → 侧栏对话来源」管理外部来源。外部历史只读。选择「在新对话中继续」可将可恢复的文字或选区复制到 Forge 项目。续聊不会自动发送，下一次发送前请确认内容适合交给所选服务。Hermes 的附件、工具状态和思考过程不会迁入。
+- 按 `Ctrl+K` 搜索已启用来源的标题和正文，按 `Ctrl+F` 在当前对话中查找。可在「设置 → 存储管理 → 搜索索引」为外部历史建立本地正文索引。清理索引会保留原对话和附件。也可以明确要求 AI 用提问中的关键词查找旧对话，返回的片段会进入当前模型的上下文。
+- 输入 `/tree` 查看会话树和切换分支。在已完成的助手回复下选择「回到这条回复之后」可保留该回复并从这里继续。原分支保留，工作区文件保持原样。独立分支的备忘录从分叉时的内容开始，之后分别编辑。
+- 输入 `/compact` 手动压缩。完成后可在压缩卡片打开「完整上下文」，预览系统提示词、工具、摘要和保留消息。下一次主模型请求会替换预览。
 
-标题可直接搜索。打开「设置 → 存储管理 → 搜索索引」，可为已有的 OMP、Antigravity 和 Hermes 历史分别建立正文索引，无需先归档或导入。Forge 自动维护自己的索引，旧数据有遗漏时可点「补齐」。外部索引会在本机 `revar_forge-data/data/search-index` 保存可见正文和定位信息。隐藏来源会暂停维护并将其排除在搜索范围外。清理索引只删除该来源的本地索引，原对话和附件保留。原应用缺少部分历史时，搜索结果可能不全。
- 
- 任务空闲并退出原生会话后，可在「设置 → 存储管理」点击「优化对话数据库」。Forge 会无损重压数据块、复用相同内容、补齐和整理正文索引，回收数据库空闲页。请在数据盘预留数据库大小两倍的临时空间。完成后显示主库和写入日志的合计占用变化。对话、工具输出、附件和压缩交接内容均保留。
+## 插件与本地配置
 
-也可以在普通对话中明确要求 AI 查找以前讨论过的项目，并在提问中写出关键词。`forge_chat` 可用本轮提问里的原词搜索其他对话，凭命中结果回看附近原文。搜索在本地进行，工具返回的片段会进入当前模型的上下文。搜索本身不会向旧对话发消息。
+会话备忘录、历史搜索和对话压缩由 Forge 内置。可在「会话备忘录」中管理笔记、待办、文件和链接。已迁移的备忘录和已安装到 `revar_forge-data/data/plugins/` 的插件随数据目录保留，无需随程序更新重新导入。
 
-Hermes 侧栏读取本机 `state.db`、`projects.db` 和桌面端的项目排序、折叠及置顶偏好。项目概览把「主页」放在前面，每项默认预览最近三条。点击项目名查看全部会话，箭头控制折叠。消息平台单独分组。在 Forge 做的显示调整只保存到 Forge。仅有历史库时，仍可按记录中的仓库和工作目录整理历史。外部来源不会写入原应用或启动它的网关。
+Stable 和 Nightly 均不捆绑外部插件。在「设置 → 配置与插件 → Forge 插件」中管理来源和授权。
 
-Hermes 压缩后的连续历史段会合并为一个对话。并行分支、找不到父记录或无法确认连续关系的可读历史可以独立显示。已有索引在启用该来源后自动补齐。可在「搜索索引」中查看 Hermes 历史段收录情况。原始记录不完整时，已收录的历史段也可能只包含部分正文。
+1. 打开「插件仓库」，填写本机目录或 GitHub 仓库的 HTTPS 地址，点击「添加仓库」。私有仓库请先通过 Git 或 GitHub CLI（`gh`）登录有读取权限的账号，切勿在地址中填写令牌。仓库记录仅保存在本机。
+2. 添加或刷新仓库后，在所需插件旁点击「导入」。也可直接用「导入目录」选择包含 `plugin.json` 的文件夹。添加、刷新仓库都不会自动安装或启用插件。
+3. 「引用原目录」直接使用来源文件，「安装独立副本」将文件复制到用户数据目录。确认来源可信后，按需启用面板和 AI 工具。移除仓库记录会保留文件和已安装的插件。
 
-### 查看消息与回退
+在「OMP 扩展与技能」查看已安装的扩展和技能。新装的扩展在下次启动会话进程时加载。Magpie 插件单独安装和更新，可在「设置 → Magpie」查看登记状态。
 
-用户消息和助手回复下方常显相对时间、本地时分秒和正文字数。悬停时间可查看完整日期。要保留某条已完成的助手回复并撤回后续压缩，选择该回复下的「回到这条回复之后」并确认。原分支保留，工作区文件保持原样。用户消息上的回退仍定位到这条提问之前。
+### 可选的 forge.local.json
 
-打开已有对话后，输入完整的斜杠命令（例如 `/compact` 或 `/tree`）按一次回车即可提交。需要会话进程的命令会等待连接。输入 `/tree` 可查看会话树和切换分支。
+如需预设插件来源或外部服务路径，将 `forge.local.json` 放在 `revar_forge-data/` **同级**。以下示例中的相对路径都以配置文件所在目录为起点，按需保留相应字段即可。
 
-创建独立分支时，主库复用相同的历史数据块，分别记录分支的变化与索引。仅浏览历史无需展开工作文件。实际启动会话进程时，引擎需要一套独立可写的文件，支持 NTFS 压缩的卷会尝试压缩这些临时文件。进程退出且归档成功后，Forge 会回收工作文件。备忘录以分叉时的内容为起点，之后分别编辑。托管附件在不支持写时复制的卷上需要独立副本，外部文件路径仍指向原文件。
-
-### 新安装的默认值
-
-全新数据目录没有预选模型和服务凭据。FOMP 默认思考强度为 `high`，压缩阈值由引擎决定，空闲压缩和异步压缩默认开启。Forge 的普通子代理和压缩模型默认跟随主对话，允许在设置里单独指定。实际能力和上下文窗口由模型及其提供方决定。
-
-在「设置 → 配置与插件 → 模型与上下文」中，给普通子代理、压缩或命名选择固定模型后，可以在对应行单独选择思考强度。沿用父模型或跟随当前对话时不单独指定。普通子代理在下次派发时读取设置，压缩模型和档位在下次连接会话进程时生效。命名是全局设置，也可在「对话命名」中修改，自动命名和 AI 建议标题共用同一选择。Fuse 仍单独配置。
-
-本地软压缩会重新选择下一轮仍需要的要求和进展。已解决、失效或不再相关的记录可自动移出上下文，无需逐项确认。原始对话和旧摘要仍可回查。发送时交接正文连同拆分轮次和文件附录最多 6,144 Token，超限会标明节选。系统提示、工具定义和近期完整消息另计。
-
-「设置 → 配置与插件 → 全局 → 模型与上下文」中的「压缩后注入用户原话」默认关闭。开启后，下一次本地软压缩会从保留最近消息的预算中分出最多 3,072 Token，优先摘录较早的用户发言。新对话和未单独设置的分支都跟随全局。输入 `/forge-p0 原文` 查看当前选择，追加 `on` 或 `off` 固定本分支，追加 `default` 恢复跟随全局。关闭此项仍可回查历史。
-
-桌面的「要求许可」只适用于 Forge 启动的会话。直接通过 `fomp.cmd` 进入原生命令行时使用引擎自己的权限策略，原生默认 `yolo` 会自动批准工具操作。请先确认工作目录和权限。FOMP 有独立的用户配置，但仍会发现本机环境变量、项目配置和指令。
-
-同版本的本机构建和正式包可以沿用同一个 `revar_forge-data`。换程序目录时，先在原程序「全部退出」，再让新程序与原数据目录同级，或在启动时将 `FORGE_PRIVATE_ROOT` 指向原数据目录的绝对路径。解压到其他位置时不会自动搜索旧数据。手动指定过安装路径的插件仍会引用原位置。
-
-## 可选接入 Magpie
-
-在「设置 → Magpie」查看本机 Magpie、插件版本和目标目录。首次启动 Magpie 后，点击「接入 Forge Agent」，已有旧版时选择迁移。Forge 会备份插件登记，保留其他插件和原来的模型选择。更新 Forge 后可在同一页更新插件。重载 Magpie 插件，启动网关，在 Agents 中选择 `revar_forge` 的模型，再回 Forge 刷新模型列表。
-
-`magpie-model-compat` 可选，装在向上游转发请求的 Magpie 网关。朋友直接连接你的网关时无需重复安装。换过安装目录可在「设置 → 常规」强制重新注册 `rf`、`fomp`，将旧的 Forge 命令切换到当前版本。
-
-如需手动生成单文件适配器，可在 `revar_forge.exe` 所在目录打开 PowerShell 执行以下命令。已在设置中接入的用户无需再次登记。
-
-```powershell
-.\runtime\node\node.exe .\magpie-adapter.cjs
+```json
+{
+  "pluginRepositories": ["./plugin-sources"],
+  "paths": {
+    "FORGE_COMFY_ROOT": "./services/ComfyUI_portable",
+    "FORGE_FLOW_ENTRY": "./services/flow/dist/index.js",
+    "FORGE_PROJECTS_ROOT": "./projects"
+  }
+}
 ```
 
-复制执行输出的 `magpie plugin add '…\forge.agent.mjs'` 命令。执行 `magpie plugin list` 查看是否为 `on`，再用 `magpie models revar_forge` 查看可选模型。可以在 Magpie 的 Agents 中为 `revar_forge` 选模型，也可以执行 `magpie revar_forge 提供商/模型ID`，将最后一项换成列表中的实际值。回到 Forge 刷新模型目录。
+`pluginRepositories` 是仓库地址数组。尚未在界面保存仓库列表时，Forge 使用这里的初始列表。**界面中直接输入的相对仓库路径**以 `revar_forge-data/data/` 为起点。`paths` 中的三项分别指定 ComfyUI 根目录、Flow 入口文件和项目中心目录，同名环境变量优先。
 
-适配器文件默认保存在同级 `revar_forge-data/`，使用 `FORGE_PRIVATE_ROOT` 时请在相同环境下生成。换机或改变数据路径后需重新生成并登记。不要复制别人的适配器或含密钥的 `models.yml`。
+## 备份、换机与分享
 
-## 把选定的设置分享给朋友
+- 选择「全部退出」并等进程退出后，复制完整的 `revar_forge-data/`。其中 `data/` 保存对话、备忘录、设置和已安装插件，`home/.omp/agent/` 保存私有引擎配置、扩展和技能，`workspace/` 是默认工作目录。可用 `FORGE_PRIVATE_ROOT` 指向数据目录的绝对路径。
+- 使用了 `forge.local.json` 时请单独备份。换机时保留相对目录结构，另行复制外部项目、媒体、引用的插件目录和项目中心数据。必要时重新登录服务并调整路径。
+- 在「设置 → 配置与插件 → 全局 → 模板与迁移」选择要分享的配置，核对预览和排除项后导出。接收方在同一位置导入并确认同名冲突。扩展和技能可能包含可执行代码，请先核对来源。
+- 分享程序请发送发布页链接。请勿公开自用安装目录、数据目录、模型凭据或本地配置。自动过滤无法识别提示词和脚本中的所有个人信息。
 
-在「设置 → 配置与插件 → 全局 → 模板与迁移」中打开配置分享。选择想带走的提示词、压缩策略、子代理、扩展或技能。核对预览和排除项，再导出分享文件。朋友在同一位置导入，选择需要的项目，检查同名冲突后确认。双方都需使用支持配置分享的版本。这是一次性导入，不会在两台电脑之间持续传输设置。
+## 开发与发布
 
-- 只发送检查过的分享文件。勿发送整个数据目录、模型配置、登录凭据、对话数据库或含个人路径的配置导出。提示词、脚本和技能正文也可能写有个人信息，自动检查无法识别所有隐私。
-- 扩展及技能可能包含可执行代码，确认来源和内容可信后再允许导入。外部依赖、模型服务和本机路径由接收方自行配置。已有会话请等空闲后重启会话进程，终端退出后重新进入。
-- 首页「打开模型配置目录」和 `.\fomp.cmd config path --json` 都可定位私有 `home/.omp/agent/`。其中 `APPEND_SYSTEM.md` 是个人追加提示词，`config.yml` 是引擎配置，`agents/`、`extensions/`、`skills/` 分别存放角色、扩展和技能。Forge 桌面内置的并行派发引导无需另行复制。
+### 日常使用分发版
 
-## 项目中心
+在 Windows x64 上按 [引擎锁文件](tools/engine/lock.json) 选择 Node.js，运行 `npm ci` 安装开发依赖。将完整包中的 `revar_forge/` 放到源码根目录下，使用 `npm start` 或 `revar_forge.cmd` 启动该分发版。
 
-在「配置与插件 → Forge 插件」选择随程序提供的「项目中心」，全局启用 AI 能力后，新会话就能按名称、标签、上级项目或路径查找成果。面板可单独开启，在「项目归档」里只读浏览、筛选和复制路径。新建独立项目时，Agent 会先查重，优先使用项目中心目录。已有文件留在原处，插件或脚本可以归到不同目录的上级项目下。
+修改业务代码后运行 **`npm run sync:release`**。它只同步分发版的业务文件，保留 EXE 和运行环境，不会自动重启。请按改动范围自行操作。
 
-说「归档一下」会按项目保存位置、状态和历史，默认仅登记。需要副本时可指定本地快照，或授权备份到已有的 GitHub 私有仓库。远程备份需要 Git 和已登录的 GitHub CLI，目录需指定包含的文件或子目录。每个项目使用独立的 `forge-archive/<项目 ID>` 分支。已单独登记的嵌套项目、常见凭据文件、缓存及超过 16 MiB 的单文件会跳过。单份快照最多 256 MiB、10,000 个文件。自动过滤无法识别所有敏感内容，首次上传前请核对范围。
+| 改动 | 生效方式 |
+| --- | --- |
+| 渲染界面 | 重新加载窗口 |
+| `desktop.cjs` 或桌面主进程模块 | 重启桌面端 |
+| 会话启动配置、扩展或 AI 插件 | 重启该会话进程 |
+| `daemon.cjs`、`omp.cjs` 等后台模块 | 等任务空闲后完整重启 |
 
-Windows 上若有 `D:\git`，项目中心位于 `D:\git\Revar-Projects`，否则使用 `%LOCALAPPDATA%\Revar-Projects`。搬迁时单独复制该目录，保留 `.revar` 内的项目库和快照。登记在其他位置的源文件需另行备份。
+`npm run build` 仅供内部测试。`npm run check` 可检查桌面入口和后端语法。
 
-## 更新、备份和换机
+### 准备公开源码与 Nightly
 
-「设置 → 常规 → 更新通道」默认使用 Stable。需要试用刚合入的改动时，选 Nightly 并检查更新。首次下载会缓存一份小型正式版业务基线；同一基线下可从任意预览版直接跳到最新版本。要回到正式版，切换到 Stable 后检查并确认安装。更换通道本身不会安装或重启程序。预览版可能改变数据格式，请先备份。
+日常改动和 PR 以 `nightly` 为目标，`main` 保存正式版源码。在源码目录执行 `npm run nightly:prepare` 自动列出变更并检查新增文件。直接在当前分支提交，运行 `npm run nightly:check` 检查已跟踪文件。
 
-在「设置 → 常规」的版本信息下展开本版说明，离线也能查看。自 v0.3.3 起，检查到新版本后会从 GitHub 读取对应版本的公开说明。说明加载失败不影响验签和下载。v0.3.2 用户可在升级前打开 [发布页](https://github.com/revaraver/revar_forge/releases/latest) 查看更新内容。
+执行 `git push origin nightly` 触发 [GitHub Actions](.github/workflows/nightly.yml) 测试、构建、重建校验和预发行。只在本地提交不会触发 CI。提交标题会用于预发行说明，请简述用户可见的变化。每个 Nightly 都直接基于对应的 Stable 构建，运行环境或锁定依赖变更时先更新正式基线。
 
-本机使用的扩展、模型路径及凭据不随公开包分发，也不要求朋友安装。公开版保留通用工作流。
+### 制作与发布正式版
 
-- 在「设置 → 常规 → 检查更新」查看下载量和补丁路径。正式版可以连续应用多个增量包，在临时目录逐步验证，最后只安装一次。请预留下载文件和两份解压目录的空间。同一次下载中断后，直接重试可复用已下载并验证的完整文件。只有发布了 ZIP 的版本才显示完整包下载。
-- 「版本管理」通过正式版附件获取签名目录。网络受限时仍可浏览已验证的缓存或内置目录，恢复联网后点「刷新列表」。下载仍需联网。降级从已签名的完整包开始，必要时叠加补丁重建。原地降级最低支持 v0.3.8，更早版本无法读取分叉存储。降至 v0.3.8 前须以管理员权限运行当前程序。降级只替换程序，无法撤销历史数据变更，请先备份重要数据。
-- 安装会等任务、终端和原生会话结束，保存草稿，完整重启并保留上一个程序目录。可以取消等待。开发版可下载 ZIP 或另存独立版，使用独立数据目录，不覆盖开发安装。
-- 普通模式检查和下载更新不申请提权。确认安装并等任务空闲后，Windows 会按系统策略为切换程序目录的助手请求管理员权限。取消授权会保留当前程序及已准备好的更新。安装或回滚后，由原权限的进程启动桌面。程序与数据仍应放在当前用户可写的位置。
-- 从已安装的 v0.3.4 发起后续更新时，程序根目录额外放置的普通文件、解压的插件包和文件夹会保留原路径。若新版新增同名项，原件留在上一版备份目录，更新结果会提示位置。请勿把个人文件放进 `backend`、`runtime`、`plugins` 等程序自带目录。目录联接、源码目录和内嵌数据目录仍受限制。
-- 从 v0.3.2 或 v0.3.3 首次升级时仍由旧版执行安装。请先将额外文件和文件夹暂移至程序目录外，关闭占用安装目录的程序或终端，更新后再放回。已经下载其他版本的用户可先取消更新，再重新检查。
-- 程序和数据默认在同级的 `revar_forge/` 与 `revar_forge-data/`。备份或搬迁前选择「全部退出」，等后台和命令行都退出后，复制完整数据目录。外部项目和自定义媒体目录需另外备份，换机后可能需要重新登录并重新指定路径。
-- 数据目录包含历史、配置和登录信息，**给朋友分享发布页链接即可**。请勿分享个人数据目录或自用安装目录。Windows 可能对没有 Authenticode 签名的程序显示提示，请核对下载来源和发布页列出的 SHA-256。
+1. 同步 `package.json`、锁文件中的正式版本号和 [本版更新说明](src/release-notes.txt)。首次准备桌面壳时，依次运行 `npm run build:test-ui`、`npm ci --prefix tools/windows` 和 `npm run build:exe`。按 [引擎锁文件](tools/engine/primary-lock.json) 准备正式引擎。
+2. 先运行 `npm run build:release` 组装正式程序，再运行 `npm run package:release` 生成签名发布资产。v0.5.0 从完整 ZIP 开始。后续默认自动选择上一正式版生成相邻差分并验证重建结果。请保留每版的 ZIP、签名清单和版本目录供下次打包。
+3. 运行 `npm run release:preview` 在本地预览发布内容。确认 GitHub 上的 `main` 已更新到同一正式版本后，再运行 `npm run release:publish` 发布。发布后将 `main` 合入 `nightly`，供后续预览版使用。
+
+正式签名私钥留在维护者本机，Nightly 使用独立的签名密钥。插件、用户数据、`forge.local.json`、安装包和签名私钥均不得提交到公开源码仓库。
+
+### 源码导航
+
+| 遇到的问题 | 先看哪里 |
+| --- | --- |
+| 打开慢、发送后无回显、续聊或翻页异常 | [会话](docs/ARCHITECTURE.md#会话) · [src/main.jsx](src/main.jsx) 的 `ChatHost` |
+| 压缩后丢约束、重复执行、找不到冷档 | [P0](docs/ARCHITECTURE.md#p0) · [backend/forge-compaction.ts](backend/forge-compaction.ts) |
+| 历史缺失、工作副本未回收、命令行续聊异常 | [存储](docs/ARCHITECTURE.md#存储) · [backend/conversation-sync.cjs](backend/conversation-sync.cjs) |
+| 移动项目后目录或配置不符 | [树配置](docs/ARCHITECTURE.md#树配置) · [backend/scopes.cjs](backend/scopes.cjs) |
+| 插件来源、路径或授权异常 | [插件](docs/ARCHITECTURE.md#插件) · [仓库](backend/plugin-repositories.cjs) · [路径](backend/plugin-paths.cjs) · [清单](backend/plugin-catalog.cjs) |
+| 备忘录无法加载或保存 | [面板](src/ForgeMemo.jsx) · [读写](backend/memo.cjs) |
+| 派单失败、成员未停止、报告未送达 | [Fuse](docs/ARCHITECTURE.md#fuse) · [backend/fuse.cjs](backend/fuse.cjs) |
+| 更新路径或安装异常 | [更新界面](src/ClientUpdate.jsx) · [客户端](backend/client-update.cjs) · [安装](backend/update-install.cjs) |
+| 同步或发布异常 | [分发版同步](tools/engine/sync-release.cjs) · [公开源码](tools/engine/public-source.cjs) · [打包](tools/engine/publish.cjs) |
 
 ## 许可
 
 项目自有代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)，允许个人和商业使用，对 Anthropic 及许可中定义的其他受限方保留权利。第三方组件沿用各自许可，见包内 `THIRD_PARTY_NOTICES.txt` 和各运行时许可文件。引擎基于 [OMP 19.6.0](https://github.com/can1357/oh-my-pi/tree/f8e5b80af1229795be26731e0904864a0090f3de)，附 [上游许可](tools/engine/LICENSE.omp) 和 [存储补丁](tools/engine/forge-sql.patch)。
 
 内置引擎中的 Gemma 3 分词器数据及 OMP 修改版受 [Gemma 使用条款](https://gemma.ai/resources/terms) 第 3.2 节及其禁止使用政策约束。请阅读 [Notice](Notice) 和随包 `THIRD_PARTY_NOTICES.txt` 内的完整条款。后者还包含 OMP、Bun、JavaScriptCore、TinyCC 等组件的声明和重新链接说明。
-
-## 提交与 Nightly 发布
-
-- 日常改动从 [`nightly`](https://github.com/revaraver/revar_forge/tree/nightly) 分支开始，PR 的目标也选 `nightly`。每次推送或合并后，[Actions](https://github.com/revaraver/revar_forge/actions/workflows/nightly.yml) 在 GitHub 上测试、构建、重建校验，再发布到 [Nightly 预发行页](https://github.com/revaraver/revar_forge/releases/tag/nightly)。一次推送包含多个提交时构建分支末尾的版本。仅在本地提交不会触发构建。PR 只运行只读检查。
-- 提交标题和合并标题用 `类型(范围): 用户能感知的变化`，例如 `fix(chat): 对齐不同回复的时间`。类型用 `feat`、`fix`、`perf`、`refactor`、`test`、`docs` 或 `ci`。一项独立改动一次提交。正文交代兼容性、数据影响和验证方法。建议 Squash 合并，标题会显示在预发行说明中。
-- `main` 保存稳定代码。只有发布正式版才修改 `package.json`、锁文件中的版本和 `src/release-notes.txt`。以 `0.4.0` 为例，Actions 自动生成 `0.4.1-nightly.N`，N 为工作流运行编号，允许跳号。每个补丁独立基于 `0.4.0`，`0.4.1` 正式版优先级更高。运行环境和锁定依赖发生变化时，先由维护者发布新的正式基线。
-- 发布正式版时，把已验收改动合入 `main`，用本机正式密钥签名并发布正式资产，随 `update.json` 上传 `versions.json`、带签名说明的 `update-v2.json`、`nightly-base.json` 和 `nightly-base.delta`，再把 `main` 合入 `nightly`。Nightly 使用 GitHub 环境 `nightly` 中的独立 `NIGHTLY_SIGNING_KEY`，把提交标题和正文写入 `nightly-v2.json`。签名任务只运行 `main` 上的发布脚本。正式私钥保留在维护者本机。
-
-## 开发导航
-
-`.forge-runtime-*`、`dist-v2/`、`win-runtime/` 是本地构建或运行目录。日常使用 `npm run build` 同步独立版，运行中的应用按下方说明分级重启。
-
-| 遇到的问题 | 先看哪里 |
-| --- | --- |
-| 打开慢、发送后无回显、续聊或翻页异常 | [会话](docs/ARCHITECTURE.md#会话) · `src/main.jsx` 的 `ChatHost` |
-| 压缩后丢约束、重复执行、找不到冷档 | [P0](docs/ARCHITECTURE.md#p0) · `backend/forge-compaction.ts` |
-| 历史缺失、工作副本未回收、命令行续聊异常 | [存储](docs/ARCHITECTURE.md#存储) · `backend/conversation-sync.cjs` |
-| 移动项目后目录或配置不符 | [树配置](docs/ARCHITECTURE.md#树配置) · `backend/scopes.cjs` |
-| 插件装了却没工具、面板打不开 | [插件](docs/ARCHITECTURE.md#插件) · `backend/plugin-catalog.cjs` |
-| 派单失败、成员未停止、报告未送达 | [Fuse](docs/ARCHITECTURE.md#fuse) · `backend/fuse.cjs` |
-
-## 开发与安装数据
-
-- `npm ci` 安装开发依赖。`npm start`、`revar_forge.cmd` 与 `win-runtime/` 的旧入口均启动独立版。独立版缺失时停止，避免误开系统 OMP。
-- 源码树的 [backend/locations.cjs](backend/locations.cjs) 使用 `FORGE_DATA` 和 `FORGE_OMP`。窗口通过 `window.forge` 通信。首次升级时自动迁移旧版布局、设置和草稿，原有历史工具记录与配置导出文件仍可读取。
-- 独立版程序在 `.forge-runtime-standalone/`。包内 `locations.cjs` 调用 [engine.cjs](backend/engine.cjs) 的 `activate()`，默认数据根为程序包同级的 `revar_forge-data/`，可用 `FORGE_PRIVATE_ROOT` 指定。
-- 数据根内的 `data/` 存主库、配置和已安装插件，`home/.omp/agent/` 是私有 OMP 配置与扩展目录，`workspace/` 是默认工作目录。构建和同步只发布程序，安装数据独立保留。
-
-## 独立版怎样构建和更新
-
-- **准备桌面壳**　在 Windows x64 下按 `tools/engine/lock.json` 选择 Node。首次构建时依次运行 `npm run build:test-ui`、`npm ci --prefix tools/windows`、`npm run build:exe` 生成 `win-runtime/`。
-- **准备引擎**　`npm run engine:prepare` 准备固定上游源码和 `omp.exe`。将对应正式包的 `runtime/omp/fomp.exe` 复制到 `.forge-runtime-engine/19.6.0/release/fomp.exe`。构建按 `tools/engine/primary-lock.json` 中的 `releaseSha256` 验证。开发者本机另有的开发引擎不能用来生成正式包。
-- **从源码重建**　安装 Bun 1.4.5，从 `@oh-my-pi/pi-natives-win32-x64@19.6.0` 取出 `pi_natives.win32-x64.node` 放到 `.forge-runtime-engine/19.6.0/`。运行 `node tools/engine/rebuild-primary.cjs --release`。脚本核对原生模块与补丁，使用 `forge-sql.patch`，并通过 `release-engine.mjs` 构建插件排除 OMP 专用登录模块。字节码构建的摘要可能不同，脚本只生成候选文件，验证后再更新缓存和锁。
-- **首次打包或换运行环境**　`npm run build:standalone` 组装桌面壳、Node、引擎和依赖。包内入口为 `revar_forge.exe`、`rf.cmd` 和 `fomp.cmd`。
-- **更新已有独立版**　`npm run sync:standalone` 校验并复用现有引擎和 Node。[构建脚本](tools/engine/build.cjs) 在暂存区重建前端，更新桌面、后端、清单内插件、压缩扩展和锁文件。
-- **分发**　`npm run build:release` 生成独立的 `.forge-runtime-release/revar_forge/` 和第三方声明。维护者使用本机签名密钥运行 `npm run package:release` 生成 ZIP 和 `update.json`。保留上次签名清单及 ZIP 时还会生成针对上一版的 `.delta` 和 `delta-v旧版本.json`，重建目录校验通过后才可随完整包发布。可用 `npm run package:release -- --from x.y.z` 指定已留存的旧版基线。客户端只接受官方仓库中签名验证通过的更新。
-
-同步只更新当前源码根目录下的 `.forge-runtime-standalone/`，不影响另行复制的安装包。`npm run build` 同时把同一份界面资源复制到 `dist-v2/` 供离屏测试。`npm run build:test-ui` 仅生成测试界面。
-
-## 改动何时生效
-
-- 渲染层改动发布后选“重新加载窗口”。`desktop.cjs` 或主进程加载的模块改动选“重启桌面端”，后台和终端仍在运行。
-- 单个会话的启动配置或 AI 插件变更可重启该会话进程。`daemon.cjs`、`omp.cjs` 等后台代码变更选“完整重启”，同步文件本身不会重启进程。
-- P0 源码由独立版构建脚本打包为 `runtime/forge-compaction.ts`。独立版启动时 `privateRuntime` 校验并更新私有扩展，新启动的会话进程加载它。
-
-## 快速验证
-
-`npm run check` 做语法检查。用 `node --test backend/engine.test.cjs` 验证路径和受管扩展。独立版用 `npm run test:standalone` 验证命令行与后台，用 `npm run test:standalone-ui` 验证桌面界面。
-
-维护者可用 `npm run release:check -- --from 0.3.3 --from 0.3.2` 一次完成打包测试、正式构建、签名和隔离升级验证。将版本号换成已发布且本地留有签名清单和 ZIP 的基线。生成增量时，打包脚本会用旧版客户端离线验证完整包和增量重建、程序切换、个人配置保留及分享包导入，通过后才替换分发文件。单独复核可运行 `node tools/engine/verify-release.cjs 旧版本号`。命令不上传文件。只发增量时给打包命令加 `--delta-only`，让 `versions.json` 正确标记完整包不可用。两种发布方式都上传上述清单、Nightly 基线和已生成的各组 `.delta` 与 `delta-v旧版本.json`。默认还需上传 ZIP。保留本地 ZIP、更新清单和 `versions-v版本号.json` 供下一次打包。

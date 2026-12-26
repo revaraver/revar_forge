@@ -85,7 +85,6 @@ function privateRuntime(base=app, env=process.env) {
   const dirs=paths(primary?{FORGE_SQL_PRIMARY:'1',FORGE_DATA:dataDir}:{},home)
   const work=path.join(storage,'workspace')
   const ext=path.join(base,'runtime','forge-compaction.ts')
-  verify(ext,lock.extensionSha256)
   // Reject a redirected parent before creating any of its children.
   for(const d of [storage,dataDir,home,dirs.root,dirs.agent,path.join(dirs.agent,'extensions')]){
     const stat=fs.lstatSync(d,{throwIfNoEntry:false})
@@ -93,7 +92,7 @@ function privateRuntime(base=app, env=process.env) {
     if(!(stat||fs.lstatSync(d)).isDirectory())throw Error('独立配置目录不能是链接或文件 '+d)
   }
   fs.mkdirSync(work,{recursive:true})
-  require('./bundled-extensions.cjs').installBundled(base,dirs.agent,dataDir,ext,lock)
+  require('./bundled-extensions.cjs').installBundled(dirs.agent,dataDir,ext,lock.extensionSha256)
   const seed=(file,value)=>{
     try{fs.writeFileSync(file,JSON.stringify(value),{flag:'wx'})}catch(e){if(e.code!=='EEXIST')throw e}
   }
@@ -105,7 +104,7 @@ function privateRuntime(base=app, env=process.env) {
     ? path.resolve(archive,'../..') : systemHome
   const legacyAgent=env.FORGE_LEGACY_OMP_AGENT || path.join(originalHome,'.omp','agent')
   const update=env=>{
-    for(const k of Object.keys(env))if(/^(ORBIT_|FORGE_(DATA|OMP|NODE|PRIVATE_ROOT|JOB_PIPE|CHANGES_PIPE|CHANGE_WORKER|APPROVAL_MODE|FUSE_HOST|FUSE_CAPTAIN|EDITOR_MODE|EDITOR_ARGS|PLUGIN_RUNTIME|SOURCE_ROOT)$|ELECTRON_RUN_AS_NODE$)/i.test(k))delete env[k]
+    for(const k of Object.keys(env))if(/^(ORBIT_|FORGE_(DATA|OMP|NODE|PRIVATE_ROOT|JOB_PIPE|CHANGES_PIPE|CHANGE_WORKER|APPROVAL_MODE|FUSE_HOST|FUSE_CAPTAIN|EDITOR_MODE|EDITOR_ARGS|PLUGIN_RUNTIME)$|ELECTRON_RUN_AS_NODE$)/i.test(k))delete env[k]
     return Object.assign(env,{FORGE_CONFIG_ROOT:dirs.root,
       FORGE_DATA:dataDir,FORGE_OMP:ompPath,FORGE_NODE:node,FORGE_PRIVATE_ROOT:storage,FORGE_AGY_ARCHIVE:archive,
       FORGE_SQL_PRIMARY:primary?'1':'0',FORGE_LEGACY_OMP_AGENT:legacyAgent})

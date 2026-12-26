@@ -12,12 +12,6 @@ const {paths,engineEnv} = require('./engine.cjs')
 const { locateRewind, journalMessages } = require('./history-pages.cjs')
 const { promisify, stripVTControlCharacters } = require('node:util')
 
-// FOMP can cache and relocate extensions. Resolve the actual checkout in the daemon.
-const appRoot = path.resolve(__dirname,'..')
-const checkout = fs.existsSync(path.join(appRoot,'.forge-standalone')) ? path.dirname(appRoot) : appRoot
-const forgeSource = ['tools/engine/build.cjs','src/main.jsx','backend/forge-changes.ts'].every(name => fs.existsSync(path.join(checkout,name)))
-  ? checkout.replaceAll('\\','/') : ''
-
 const execute = promisify(execFile)
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const DIALOGS = new Set(['select', 'confirm', 'input', 'editor', 'ask', 'form'])
@@ -901,8 +895,6 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     env.FORGE_DATA=dataDir
     env.FORGE_COMPACTION_MODEL=config.compactionModel || 'parent'
     env.FORGE_COMPACTION_EFFORT=config.compactionThinkingLevel || ''
-    if(forgeSource)env.FORGE_SOURCE_ROOT=forgeSource
-    else delete env.FORGE_SOURCE_ROOT
     if(captain)env.FORGE_FUSE_CAPTAIN='1'
     else delete env.FORGE_FUSE_CAPTAIN
     delete env.PI_TERMINAL_OWNER_PID
@@ -1100,7 +1092,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
           const undo=forkPolicy?.(cwd,sid,next)
           let rollbackMemo
           try {
-            rollbackMemo=await require('../plugins/conversation-memo/index.cjs').forkMemo(dataDir,sid,next)
+            rollbackMemo=await require('./memo.cjs').forkMemo(dataDir,sid,next)
             check()
             const args={...params,projectId}
             return storage?.primary ? await storage.createFork(args) : await require('./fork-conversation.cjs').nativeFork(sessions,args)
@@ -1160,7 +1152,9 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       }
       const error = await worker.closed.promise
       if (error) throw error
-      await storage?.sweepIdle()
+      // Publish the final journal and sidecars before a move or reconnect. Idle
+      // reclamation probes leases across sessions and belongs to the storage timer.
+      if (storage?.primary && !isShuttingDown()) await (worker.finalCheckpoint ??= storage.checkpoint(true))
     }
   }
   // Private broker operations. Check the entire set before closing any worker,

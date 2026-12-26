@@ -80,17 +80,6 @@ test('忙时降级只确认一次，同时提示目标版本、备份和数据�
   assert.deepEqual(f.writes,[['prepare',[]],['finish','update']])
 })
 
-test('降级到 v0.3.8 时明确要求管理员运行',async()=>{
-  const f=scenario([0],{workers:[]},()=>({current:'0.4.0',version:'0.3.8',downgrade:true}))
-  await f.plan.request('update')
-  const [dialog]=f.dialogs
-  assert.deepEqual(dialog.buttons,['取消','降级并重启'])
-  assert.match(dialog.detail,/备份/)
-  assert.match(dialog.detail,/v0\.3\.8 无法以普通权限运行.*管理员身份启动/)
-  assert.doesNotMatch(dialog.detail,/仍以普通权限启动/)
-  assert.deepEqual(f.writes,[])
-})
-
 test('安装期间新增任务或关闭超时，均不强制停止',async()=>{
   const f=scenario([1],{workers:[]})
   f.status=()=>({...f.state,workers:f.dialogs.length?[worker]:[]})

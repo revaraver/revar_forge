@@ -42,7 +42,7 @@ function publish(base,key){
   const current=verifyNightly({...described,signature:sign(null,nightlyBytes(described),key).toString('base64')})
   const modern=join(dir,'nightly-v2.json')
   fs.writeFileSync(modern,JSON.stringify(current,null,2)+'\n')
-  fs.writeFileSync(notes,`基于 [Stable v${from}](https://github.com/${repo}/releases/tag/v${from}) 的独立增量。\n\n${changes}\n\n提交 [${commit.slice(0,10)}](https://github.com/${repo}/commit/${commit}) · [累计改动](https://github.com/${repo}/compare/v${from}...${commit})\n\n在「设置 → 常规 → 更新通道」选择 Nightly，检查更新。不需要安装之前的预览版。请先备份数据。\n`)
+  fs.writeFileSync(notes,`基于 [Stable v${from}](https://github.com/${repo}/releases/tag/v${from}) 的独立增量。\n\n${changes}\n\n提交 [${commit.slice(0,10)}](https://github.com/${repo}/commit/${commit}) · [累计改动](https://github.com/${repo}/compare/v${from}...${commit})\n\n请先备份数据。打开「设置 → 关于」，在「更新通道」选择 Nightly，然后点击「检查更新」。无需安装之前的预览版。\n`)
   fs.writeFileSync(index,JSON.stringify(signed,null,2)+'\n')
   const releases=api('releases?per_page=100')
   if(releases.find(r=>!r.draft&&!r.prerelease)?.tag_name!==`v${from}`)throw Error('请先将最新正式版合入 nightly')

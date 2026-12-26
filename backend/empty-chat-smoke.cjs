@@ -69,7 +69,24 @@ async function openDaemon(dataDir,onEvent) {
     await until('private daemon exit',()=>disconnected && !fs.existsSync(descriptor),15000)
     for (const result of releases) if (result.status==='rejected') throw result.reason
   }
-  return {call,close,pipe:broker.pipe}
+  async function closeAndReclaim() {
+    // Exercise the real idle sweep without a timer race or a second SQL writer.
+    await close()
+    assert(!fs.existsSync(descriptor))
+    const runtime = require(path.join(backend,'locations.cjs'))
+    assert.equal(runtime.dataDir,dataDir)
+    assert.equal(runtime.primary,true)
+    const storage = require(path.join(backend,'conversation-sync.cjs'))({dataDir,sessionDir:runtime.sessions,
+      legacyDir:path.join(runtime.agent,'sessions'),ompPath:runtime.ompPath})
+    try {
+      await storage.ready
+      await storage.sweepIdle()
+      const status = storage.status()
+      assert.equal(status.mode,'sqlite',status.error)
+      assert(!status.error,status.error)
+    } finally { await storage.close() }
+  }
+  return {call,close,closeAndReclaim,pipe:broker.pipe}
 }
 
 async function main() {

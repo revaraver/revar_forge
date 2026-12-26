@@ -120,30 +120,40 @@ function servers(file, notes, native = false) {
   return list
 }
 
+function pluginManifest(dir, diagnostics) {
+  const manifest = json(join(dir, 'plugin.json'), diagnostics)
+  if (!manifest || !safeName(basename(dir)) || !str(manifest.name)) {
+    diagnostics.push('插件目录或 plugin.json 中的 name 无效')
+    return
+  }
+  const name = str(manifest.name)
+  const title = str(manifest.displayName) || str(manifest.title) || name
+  return { name, title, description: str(manifest.description), version: str(manifest.version), author: str(manifest.author?.name || manifest.author) }
+}
+
 function inspect(dir, source) {
   const id = basename(dir)
   const diagnostics = []
   const base = { id, path: dir, source, title: id, diagnostics, panels: [], skills: [], rules: [], mcp: [], agents: [] }
-  const manifest = json(join(dir, 'plugin.json'), diagnostics)
-  if (!manifest || !safeName(id) || !str(manifest.name)) {
-    diagnostics.push('插件目录或 plugin.json 中的 name 无效')
-    return { ...base, invalid: true }
-  }
-  const name = str(manifest.name)
-  const title = str(manifest.displayName) || str(manifest.title) || name
+  const manifest = pluginManifest(dir, diagnostics)
+  if (!manifest) return { ...base, invalid: true }
   for (const p of directories(join(dir, 'sidecars'), diagnostics)) {
     const s = json(join(p, 'sidecar.json'), diagnostics)
     if (!s) continue
     if (s.has_web_ui === false || !(s.has_web_ui || s.ui_config?.views?.length)) { diagnostics.push(`${basename(p)} 没有声明网页面板`); continue }
-    base.panels.push({ id: basename(p), path: p, title: str(s.ui_config?.display_name) || str(s.display_name) || basename(p) })
+    // Older development trees still contain a manifest-only shortcut to the native view.
     if (source === 'forge' && id === 'conversation-memo' && basename(p) === 'memo_panel' &&
-        s.native === 'memo' && !s.command && !s.args) base.nativeMemo = true
+        s.native === 'memo' && !s.command && !s.args) {
+      base.legacyMemo = true
+      continue
+    }
+    base.panels.push({ id: basename(p), path: p, title: str(s.ui_config?.display_name) || str(s.display_name) || basename(p) })
   }
   for (const file of ['mcp_config.json', 'mcp.json', '.mcp.json']) base.mcp.push(...servers(join(dir, file), diagnostics))
   for (const kind of ['skills', 'rules', 'agents']) base[kind] = markdown(dir, kind, diagnostics)
   for (const key of ['hooks.json', 'commands', 'workflows']) if (fs.existsSync(join(dir, key))) diagnostics.push(`${key} 属于原宿主，未自动执行`)
   if (!base.panels.length && !kinds.some(k => base[k].length)) diagnostics.push('未发现可加载的面板、MCP、技能、规则或子代理')
-  return { ...base, name, title, description: str(manifest.description), version: str(manifest.version), author: str(manifest.author?.name || manifest.author) }
+  return { ...base, ...manifest }
 }
 
 // Standalone sync may leave the retired Studio bundle and its path pin behind.
@@ -193,7 +203,11 @@ function discover(target = {}) {
 }
 function selectPlugins({ cwd, config, dataDir, grant, paths }, notes) {
   const { installed, forge } = pluginRoots(dataDir)
-  const roots = [[installed, 'installed'], [forge, 'forge']]
+  const installedRoot = fs.lstatSync(installed, { throwIfNoEntry:false })
+  const usable = !installedRoot || installedRoot.isDirectory()
+  const roots = usable ? [[installed, 'installed']] : []
+  // An in-place extraction may leave the previous distribution's plugin tree.
+  if (!fs.existsSync(join(__dirname, '..', '.forge-standalone')) || require('../package.json').forgeChannel !== 'release') roots.push([forge, 'forge'])
   if (!process.env.FORGE_PRIVATE_ROOT) {
     const gem = settings()
     roots.push([join(gem, 'config', 'plugins'), 'global'], [join(gem, 'plugin-pool'), 'pool'])
@@ -217,24 +231,37 @@ function selectPlugins({ cwd, config, dataDir, grant, paths }, notes) {
     list.unshift(match < 0 ? { path: dir, source: 'import' } : list.splice(match, 1)[0])
     candidates.set(id, list)
   }
-  return [...candidates].map(([id, [winner, ...alternatives]]) => {
+  const plugins = []
+  for (const [id, [winner, ...alternatives]] of candidates) {
+    // A stale junction must not prevent other plugins or settings from loading.
+    if (same(winner.path, join(installed, id)) && (!usable || fs.lstatSync(winner.path, { throwIfNoEntry:false })?.isSymbolicLink())) {
+      notes.push(`${id} 的安装目录无效或包含链接，已跳过`)
+      continue
+    }
     const plugin = inspect(winner.path, winner.source)
+    if (plugin.legacyMemo && !plugin.panels.length && !kinds.some(k => plugin[k].length)) continue
     plugin.alternatives = alternatives
     plugin.paths = paths
     const state = config.plugins?.[id]
     plugin.pinned = !!state?.path
-    plugin.independent = ['installed', 'forge', 'import'].includes(plugin.source)
-    // Old flags are keyed only by ID. A newly discovered Forge copy must be
-    // selected explicitly before it can take over a legacy grant.
-    plugin.needsSelection = !plugin.nativeMemo && plugin.independent && !plugin.pinned
-    plugin.panel = !plugin.invalid && (plugin.nativeMemo ? state?.panel !== false : !plugin.needsSelection && grant(id, 'panel') === true)
-    plugin.ai = plugin.invalid || plugin.nativeMemo || plugin.needsSelection ? false : grant(id, 'ai')
+    // A same-ID package must never inherit the old native memo switch, even in a legacy root.
+    plugin.independent = id === 'conversation-memo' || ['installed', 'forge', 'import'].includes(plugin.source)
+    plugin.needsSelection = plugin.independent && !plugin.pinned
+    plugin.panel = !plugin.invalid && !plugin.needsSelection && grant(id, 'panel') === true
+    plugin.ai = plugin.invalid || plugin.needsSelection ? false : grant(id, 'ai')
     if (!plugin.needsSelection && ((state?.panel && !plugin.panel) || (state?.ai && !plugin.ai))) {
       plugin.diagnostics.push('同名插件的旧开关与此目录不匹配。请核对路径后重新开启或恢复继承。')
     }
     if (alternatives.length) plugin.diagnostics.push(`发现 ${alternatives.length} 个同名来源，当前仅选用 ${winner.path}`)
-    return plugin
-  })
+    plugins.push(plugin)
+  }
+  // The slash reserves this key for the application. A plugin directory cannot claim it.
+  const id = 'builtin/memo', title = '会话备忘录'
+  const legacy = config.plugins?.['conversation-memo']
+  const panel = config.plugins?.[id]?.panel ?? (!!legacy?.path || legacy?.panel !== false)
+  plugins.push({ id, title, source: 'builtin', nativeMemo: true, path: '', panel, ai: false,
+    panels: [{ id: 'memo_panel', title }], diagnostics: [], skills: [], rules: [], mcp: [], agents: [] })
+  return plugins
 }
 
 function localRoots(cwd) {
@@ -374,4 +401,4 @@ function buildCatalog(scoped, defaults = {}) {
   return { plugins, native, optional, diagnostics }
 }
 
-module.exports = { pluginRoots, pluginScope, catalog, discover, inspect, digest, kinds, read, rooted, agentDir }
+module.exports = { pluginRoots, pluginScope, catalog, discover, inspect, pluginManifest, digest, kinds, read, rooted, agentDir }

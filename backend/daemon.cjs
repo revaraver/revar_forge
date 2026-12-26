@@ -38,7 +38,7 @@ async function call(method,params={}) {
   if (!Object.hasOwn(methods,method) || ['observe','remember','close'].includes(method)) throw Error('未知操作 '+method);
   if(method==='termClose'||method==='forceWorker')return waitForClose(methods[method](params),method==='termClose'?'终端':'OMP 进程');
   const value=await methods[method](params);
-  if(storage && ['projectEdit','scopeMigrate','move','release','connect'].includes(method))storage.schedule(true,300);
+  if(storage && ['projectEdit','scopeMigrate','move','connect'].includes(method))storage.schedule(true,300);
   if(method==='connect'){
     if(params.id!==value.sid)methods.scopeMigrate({id:params.id,sid:value.sid});
     workspace.remember(params.id,value.messages);
@@ -52,6 +52,7 @@ methods.brokerPermissions=require('./process-permissions.cjs');
 methods.conversationStorageStatus=()=>storage?.status()??{mode:'jsonl'};
 if(primary){
   methods.prepareConversation=async({id})=>{await storage.checkout(id);return true};
+  methods.prepareHistory=({id})=>storage.prepareHistory(id);
   methods.removeArchivedConversation=params=>storage.removeArchived(params);
 }
 methods.refreshConversationStorage=async()=>{await storage?.checkpoint(true);return methods.conversationStorageStatus()};
@@ -76,7 +77,7 @@ ctx.pluginInUse=omp.pluginInUse;
 ctx.editFuseProject=omp.editFuseProject;
 changes = require('./changes.cjs')({...ctx,fuseParent:omp.fuseParent});
 Object.assign(methods,workspace,require('./services.cjs')(ctx),history,require('./agy.cjs'),omp,
-  require('../plugins/conversation-memo/index.cjs')(ctx),require('./scopes.cjs')(ctx),require('./plugins.cjs')(ctx),require('./sidecars.cjs')(ctx),changes,
+  require('./memo.cjs')(ctx),require('./scopes.cjs')(ctx),require('./plugins.cjs')(ctx),require('./sidecars.cjs')(ctx),changes,
   {compactions:compactions.compactions,compactionContext:compactions.compactionContext,projectUsage:compactions.projectUsage});
 const server = net.createServer(socket=>{
   peers.add(socket);
@@ -130,13 +131,16 @@ methods.shutdown=async()=>{
   try{
     if(storage?.status().nativeClients)throw Error('请先退出独立版原生 CLI');
     if (workspace.liveTerminals()||ctx.modes.size) throw Error('仍有任务或终端在运行，请先停止。');
+    storage?.setDraining(true);
     await waitForClose(omp.drain(),'OMP 进程');
+    // A refused MCP stop must leave the change bridge and search available.
     await services.close();
-    await changes.close();
-    await ctx.conversationSearch?.close();
+    const results=await Promise.allSettled([changes.close(),ctx.conversationSearch?.close()]);
+    for(const result of results)if(result.status==='rejected')throw result.reason;
+    // Search may still have a job using the single database writer until close resolves.
     await storage?.close();
     setTimeout(shutdown,100);
-  }catch(error){shuttingDown=false;throw error;}
+  }catch(error){shuttingDown=false;storage?.setDraining(false);throw error;}
 };
 let lastConnected=Date.now();
 setInterval(async()=>{

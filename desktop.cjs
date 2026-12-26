@@ -335,7 +335,7 @@ async function desktopAction(action,planned=false){
 }
 const panels=require('./backend/panel-host.cjs')({dataDir,call});
 const historyPages=require('./backend/history-pages.cjs').createHistoryPages(require('./backend/engine.cjs').paths().sessions,
-  {searchBody:params=>call('searchBody',params)});
+  {searchBody:params=>call('searchBody',params),prepareHistory:id=>call('prepareHistory',{id})});
 const legacyHistory=standalone && legacyAgent && path.isAbsolute(legacyAgent) && path.relative(privateAgent,legacyAgent)
   ? require('./backend/legacy-history.cjs').createLegacyHistory(legacyAgent) : null;
 const {detectArchiveSources,hermesHome}=require('./backend/archive-sources.cjs');
@@ -546,7 +546,7 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
     case 'agentView':return agentView(w,p);
     case 'desktopAction':return p.action==='reload'?reloadWindow(w):desktopAction(p.action);
     case 'workerControl':return processControls.run(p);
-    case 'removeArchivedConversation':case 'prepareConversation':throw Error('仅供桌面端内部使用');
+    case 'removeArchivedConversation':case 'prepareConversation':case 'prepareHistory':throw Error('仅供桌面端内部使用');
     case 'deleteSession':{
       if(w!==mainWindow||desktopPlan.state||windowReloads.size||processControls.has(p.id))throw Error('正在处理其他窗口或进程操作，请稍后重试');
       return deletion.remove(p);
@@ -573,6 +573,7 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
       }
       return {home:os.homedir(),defaultWork:standalone?loc.work:os.homedir(),privateAgent,ompPath,dataDir,standalone,version:require('./package.json').version,reloaded,canDeleteSession:true,clientUpdates:true,
         shellFallback:standalone?process.forgeShellFallback:undefined,
+        ompResourceMigration:standalone && require('./backend/omp-resources.cjs').migrationAvailable,
         archiveSources:standalone?archiveSources():undefined};
     }
     case 'magpieSetup':

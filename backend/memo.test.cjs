@@ -6,7 +6,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const { randomUUID } = require('node:crypto')
-const createMemo = require('../plugins/conversation-memo/index.cjs')
+const createMemo = require('./memo.cjs')
 const { forkMemo } = createMemo
 
 function fixture(t) {
@@ -479,7 +479,11 @@ if (process.env.FORGE_MEMO_CHROME) test('React 面板交互、档案只读、旧
   const disabled = { plugins: { 'conversation-memo': { panel: false } } }
   await render({ scope: { config: disabled } })
   await page.getByText('面板未启用').waitFor()
+  await render({ session: { id: 'native', config: { plugins: { 'builtin/memo': { panel: false } } } } })
+  await page.getByText('面板未启用').waitFor()
   assert.deepEqual(calls, [])
+  await render({ scope: { config: { plugins: { 'conversation-memo': { panel: false, path: 'external' } } } } })
+  await page.getByText('pinned.txt').waitFor()
   await render({ tab: { kind: 'sidecar', pluginId: 'conversation-memo' } })
   await page.getByText('pinned.txt').waitFor()
   await click('刷新')

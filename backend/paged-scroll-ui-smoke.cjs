@@ -39,8 +39,9 @@ function installPages({messages,rows,starts,token}){
       if(method==='compactions')return structuredClone({rows,native})
       if(method==='releaseHistory')return
       if(method==='historyPage'){
-        if(args.token!==token || args.before!==cursor || !cursor || trace.release)fail(`Invalid page request ${JSON.stringify(args)}`)
-        const before=cursor,from=starts[starts.indexOf(before)-1]
+        const restoring=sessionStorage.getItem('restorePaged')
+        if(args.token!==token || (!restoring && args.before!==cursor) || args.before>cursor || !args.before || trace.release)fail(`Invalid page request ${JSON.stringify(args)}`)
+        const before=args.before,from=starts.findLast(i=>i<before && (!restoring || i<=Math.max(0,before-96)))
         trace.requests.push(before)
         // Pause IPC, not rendering, so the test can measure the last old frame.
         if(trace.hold)await new Promise(resolve=>{trace.release=resolve})
@@ -189,6 +190,7 @@ async function outline(page,scroll,{starts}){
   await settle(page)
   await visible(title)
   assert(Math.abs((await title.boundingBox()).y-y)<=1,'reload lost the reading position')
+  assert.equal(await page.evaluate(()=>window.paging.requests.length),1,'reload should seek to the saved page')
 }
 
 async function test(){

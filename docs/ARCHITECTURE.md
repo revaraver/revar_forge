@@ -33,7 +33,8 @@
 - **主库在哪里**　独立版 `daemon.cjs` 启动 `conversation-sync.cjs` 单写线程。`conversation-primary.cjs` 的 `openPrimary` 首次校验并导入私有 `home/.omp/agent/sessions/`，冻结旧原件。持久副本在 `data/conversations.sqlite`。外部原版 OMP 历史另由 `legacy-history.cjs` 只读打开。
 - **为什么还有 JSONL**　`omp.cjs` 的 `Worker.start` 先检查租约，再由 `checkout` 将已有会话展开到 `data/runtime/sessions/`。`checkpoint` → `conversation-index.cjs` 的 `NativeIndex.sync`、`commitFile` → `conversation-store.cjs` 的 `ConversationStore` 写回主库。
 - **附件或侧文件缺失**　`commitFile` 调 `conversation-bundle.cjs` 的 `captureJournal` 收集关联文件，`conversation-journal.cjs` 的 `inspectJournal` 校验日志。查 `conversation-sync.test.cjs`。
-- **冷恢复慢**　`conversation-primary.cjs` 的 `checkout` 验证数据块与完整文件，`restoreSidecars` 并行展开附属文件，最后发布主日志。用 `node tools/session-lab/fixtures/many-files.cjs` 分开测量首次导入、恢复、写回、回收和再次打开。样本由脚本合成。
+- **打开长对话慢**　首次打开时后台并行建立分页索引，后续复用未变的页。翻页只读取目标范围的正文，搜索仍覆盖已索引的历史。快照不匹配时优先读取工作日志。
+- **冷恢复慢**　`conversation-primary.cjs` 的 `checkout` 并行准备主日志和附属文件，校验后最后发布主日志。用 `node tools/session-lab/fixtures/many-files.cjs` 分开测量首次导入、恢复、写回、回收和再次打开。样本由脚本合成。退出时同步更改，近期工作副本保留供下次复用。
 - **回收或恢复异常**　`reclaim` 在写回成功并排除占用后调用 `retire` 回收工作副本。命令行 `tools/engine/fomp.cjs` 用 `nativeHistoryOpen`、`nativeHistoryClose` 通知后台。查 `conversation-primary.test.cjs`、`conversation-sync.test.cjs`。
 - **列表与正文不一致**　`history.cjs` 的 `createProjectIndex` 合并活动日志与 SQL 目录，同一 `sid` 优先活动日志。`sql-history-reader.cjs` 的 `withHistoryFile` 校验 SQL 快照，过期时从工作文件重读。查 `primary-history.test.cjs`、`sql-history-reader.test.cjs`。
 

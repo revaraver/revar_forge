@@ -88,6 +88,31 @@ function rewindRecord(entry, {target,files}) {
   }
   if (match || (files && human)) return {id,match,visible,turn:m.timestamp==null ? null : String(m.timestamp)}
 }
+// Shared with the SQL page builder. Keep tool previews and branch settings
+// identical on the native fallback and on the indexed path.
+function projectEntry(entry,start,length,hash,intents) {
+  const m=asMessage(entry)
+  const record=m && {id:entry.id,start,length,hash,stub:stub(m),key:key(m)}
+  if (record && (m.role==='user' || m.role==='assistant') && visible(entry) && visible(m) &&
+      (typeof m.content==='string' ? m.content : Array.isArray(m.content) && m.content.some(b=>b.type==='text' && b.text && visible(b)))) record.body=true
+  const node={parent:entry.parentId,record}
+  if(entry.type==='custom' && entry.customType==='tool_execution_start' &&
+     typeof entry.data?.toolCallId==='string' && typeof entry.data.intent==='string' && entry.data.intent.trim()) {
+    intents[entry.data.toolCallId]=entry.data.intent.trim()
+  }
+  if (entry.type==='model_change' && entry.resolvedModelIsFallback!==true &&
+      (!entry.role || entry.role==='default') && typeof entry.model==='string') {
+    const slash=entry.model.indexOf('/')
+    if (slash>0) node.model={provider:entry.model.slice(0,slash),id:entry.model.slice(slash+1)}
+  }
+  if (entry.type==='thinking_level_change') node.level=entry.configured || entry.thinkingLevel
+  if (entry.type==='custom' && entry.customType==='forge-effort') {
+    node.level=entry.data?.level
+    const route=entry.data?.route, slash=route?.indexOf('/')
+    if (slash>0) node.model={provider:route.slice(0,slash),id:route.slice(slash+1)}
+  }
+  return node
+}
 function indexJournal({file, sid, legacy, ...options}) {
   return withHistoryFile(file,legacy,handle=>indexHandle(handle,sid,options))
 }
@@ -115,42 +140,19 @@ async function indexHandle(handle, sid, {rewind, offline, project, tree}) {
       header = entry
       return
     }
-    if (!tree && !rewind && !project && entry.type === 'custom' && entry.customType === 'tool_execution_start' &&
-        typeof entry.data?.toolCallId === 'string' && typeof entry.data?.intent === 'string' && entry.data.intent.trim()) {
-      intents[entry.data.toolCallId] = entry.data.intent.trim()
-    }
     // V1 journals are linear and have no entry IDs. Use numeric positions
     // only for offline reading. A rewind still requires real OMP entry IDs.
     const legacy=offline && (header.version??1)===1 && entry.id==null && !Object.hasOwn(entry,'parentId')
     if (legacy) entry.id=nodes.size
     else if (typeof entry.id!=='string' || !entry.id || nodes.has(entry.id)) throw Error('旧版或重复的条目编号')
-    let record
-    if (tree) record=treeRecord(entry)
-    else if (rewind) record=rewindRecord(entry,rewind)
+    let node={}
+    if (tree) node.record=treeRecord(entry)
+    else if (rewind) node.record=rewindRecord(entry,rewind)
     else if (project) {
       const m=asMessage(entry)
-      if (m) record=project(entry,m) || true
-    } else {
-      const m = asMessage(entry)
-      record = m && {id:entry.id,start,length:bytes.length,hash:checksum(bytes),stub:stub(m),key:key(m)}
-      if (record && (m.role==='user' || m.role==='assistant') && visible(entry) && visible(m) &&
-          (typeof m.content==='string' ? m.content : Array.isArray(m.content) && m.content.some(b=>b.type==='text' && b.text && visible(b)))) record.body=true
-    }
-    const node={parent: Object.hasOwn(entry,'parentId') ? entry.parentId : since, record}
-    if (offline && !project) {
-      // An automatic retry is temporary. Older journals omit the fallback flag.
-      if (entry.type==='model_change' && entry.resolvedModelIsFallback!==true &&
-          (!entry.role || entry.role==='default') && typeof entry.model==='string') {
-        const slash=entry.model.indexOf('/')
-        if (slash>0) node.model={provider:entry.model.slice(0,slash),id:entry.model.slice(slash+1)}
-      }
-      if (entry.type==='thinking_level_change') node.level=entry.configured || entry.thinkingLevel
-      if (entry.type==='custom' && entry.customType==='forge-effort') {
-        node.level=entry.data?.level
-        const route=entry.data?.route, slash=route?.indexOf('/')
-        if (slash>0) node.model={provider:route.slice(0,slash),id:route.slice(slash+1)}
-      }
-    }
+      if (m) node.record=project(entry,m) || true
+    } else node=projectEntry(entry,start,bytes.length,checksum(bytes),intents)
+    node.parent=Object.hasOwn(entry,'parentId') ? entry.parentId : since
     nodes.set(entry.id,node)
     since = entry.id
     leaf = entry.activeLeafId === undefined ? since : entry.activeLeafId
@@ -339,15 +341,34 @@ function bodyIds(records) {
   for(let i=0;i<records.length;i++)if(records[i].body)ids[records[i].id]=i
   return ids
 }
-function createHistoryPages(root,{legacyAgent,searchBody}={}) {
+function createHistoryPages(root,{legacyAgent,searchBody,prepareHistory}={}) {
   const indices=new Map()
+  async function historyIndex(file,sid,stat,options) {
+    if(!legacyAgent && prepareHistory && stat.size>=1024*1024 && process.env.FORGE_SQL_PRIMARY==='1') {
+      try {
+        // A matching SQL snapshot needs no round trip to the storage writer.
+        // A newer, uncommitted working file must be scanned directly.
+        const readIndex=()=>withHistoryFile(file,null,handle=>handle.projection ? handle.projection(sid) : null)
+        const cached=await readIndex()
+        if(cached)return cached
+        if(cached===undefined && await prepareHistory(sid)) {
+          const index=await readIndex()
+          if(index)return index
+        }
+      } catch(error) {
+        // An older broker or a failed cache write must not hide a readable journal.
+        console.warn('历史索引不可用，按日志读取',error.message)
+      }
+    }
+    return scan(file,sid,options)
+  }
   async function prepare(owner,snapshot,getEntries) {
     const file=snapshot.state?.sessionFile, context=snapshot.messages
     const marker=context.findLast(m=>m.role==='compactionSummary')
     if (!file || (!marker && context.length<=pageSize*2)) return false
     const stat=await journalStat(root,file)
     if(!stat || (!marker && stat.size<512*1024))return false
-    const {nodes,since,digest,size,intents}=await scan(file,snapshot.sid)
+    const {nodes,since,digest,size,intents}=await historyIndex(file,snapshot.sid,stat)
     if(!since)return false
     // OMP owns the active leaf. A journal's final line may be on a sibling.
     const latest=await getEntries(since)
@@ -398,7 +419,7 @@ function createHistoryPages(root,{legacyAgent,searchBody}={}) {
     const stat=await journalStat(root,file,legacyAgent)
     if(!stat)throw Error('无法确认会话日志位置，请刷新会话')
     const legacy=legacyAgent && {agent:legacyAgent,stat}
-    const {nodes,leaf,digest,size,intents}=await scan(file,sid,{offline:true,legacy})
+    const {nodes,leaf,digest,size,intents}=await historyIndex(file,sid,stat,{offline:true,legacy})
     const state={sessionId:sid,sessionFile:file}
     const records=branch(nodes,leaf,state)
     const index={file,owner,records,digest,size,intents,sid,offline:true,textOnly,legacy}
@@ -466,4 +487,4 @@ function createHistoryPages(root,{legacyAgent,searchBody}={}) {
   }
   return {prepare,offline,page,find,release}
 }
-module.exports={createHistoryPages,locateRewind,journalMessages,journalTree,legacyBranch}
+module.exports={createHistoryPages,locateRewind,journalMessages,journalTree,legacyBranch,projectEntry}

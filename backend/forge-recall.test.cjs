@@ -23,7 +23,7 @@ test('原文可跨摘要检索，用户优先，去重并在同类中按新到�
 })
 
 test('仅查传入分支，无跨会话缓存，按字面匹配中英文、路径及多个关键词',()=>{
-  const a=[user('D:/Git/TEST.ts [x]+ 继续'),compact,current]
+  const a=[user('example/Git/TEST.ts [x]+ 继续'),compact,current]
   const b=[user('另一条会话'),compact,current]
   const args={query:'git/test.TS 继续'}
   assert.match(recall(a,args,bytes).text,/\[x\]\+/)

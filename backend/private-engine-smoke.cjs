@@ -10,6 +10,7 @@ const {randomUUID} = require('node:crypto')
 const {once} = require('node:events')
 const {setTimeout:delay} = require('node:timers/promises')
 const {profile,respond,text,tools,call:toolCall} = require('./fuse-smoke.cjs')
+const {openDaemon} = require('./empty-chat-smoke.cjs')
 
 function inside(root,file) {
   assert(path.isAbsolute(file),file)
@@ -77,7 +78,7 @@ async function main() {
   const backend = path.join(pkg,'backend')
   const original = process.cwd(), id = randomUUID()
   const prompt = `Offline check ${id}`, answer = `Private reply ${randomUUID()}.`
-  let answered = false, recall = false, client, disconnected = false
+  let answered = false, recall = false, daemon
   const note = `Check the missing test case ${randomUUID()} before finishing.`
   const revision = `Reviewed reply ${randomUUID()}.`
   let readOnly=false, unexpectedRequests=0
@@ -142,14 +143,8 @@ async function main() {
     assert(fs.statSync(locations.ompPath).isFile())
     assert(!fs.existsSync(descriptor))
 
-    const call = require(path.join(backend,'client.cjs'))(event=>{
-      if(event.type==='disconnect') disconnected = true
-    })
-    const status = await call('brokerStatus')
-    const broker = JSON.parse(fs.readFileSync(descriptor,'utf8'))
-    assert.equal(path.relative(backend,broker.root),'')
-    assert.equal(status.legacy,false)
-    client = call
+    daemon = await openDaemon(dataDir,()=>{})
+    const call = (method,params)=>daemon.call(method,params)
     const game=await call('projectEdit',{action:'create',name:'游戏开发',cwd})
     const leaf=await call('projectEdit',{action:'create',name:'数值设计',parentId:game.projectId})
     await call('scopeUpdate',{scope:'project',projectId:game.projectId,patch:{fontSize:19}})
@@ -175,15 +170,14 @@ async function main() {
     const row = (await call('history')).find(r=>r.id===id)
     assert(row,'Session missing from private history')
     assert.equal(row.file,live.file)
-    assert(!fs.existsSync(row.file),'runtime journal remained after release')
     const legacy=path.join(agent,'sessions')
     const legacyEntries=()=>fs.existsSync(legacy)?fs.readdirSync(legacy,{recursive:true}).sort():[]
     const beforeCli=legacyEntries()
     assert(!beforeCli.some(f=>f.endsWith('.jsonl')))
     async function sqlHistory() {
-      const synced=await call('refreshConversationStorage')
+      const synced=await call('conversationStorageStatus')
       assert.equal(synced.mode,'sqlite',synced.error)
-      assert.equal(synced.pending,0,synced.error)
+      assert(!synced.error,synced.error)
       assert.equal(synced.nativeClients,0)
       inside(dataDir,synced.file)
       const sql=new (require('node:sqlite').DatabaseSync)(synced.file,{readOnly:true})
@@ -206,8 +200,14 @@ async function main() {
       assert(hasReply(messages) && revised(messages),`${source} missing original or revised reply`)
     }
     const afterClose=await sqlHistory()
-    assert.deepEqual(afterClose.slice(0,beforeClose.length),beforeClose,'messages lost at shutdown')
+    assert.deepEqual(afterClose.slice(0,beforeClose.length),beforeClose,'messages lost at release')
     checkHistory(afterClose.map(entry=>entry.message),'SQL')
+    async function reclaim() {
+      await daemon.closeAndReclaim()
+      assert(!fs.existsSync(row.file),'runtime journal remained after idle sweep')
+      daemon = await openDaemon(dataDir,()=>{})
+    }
+    await reclaim()
     readOnly=true
     const messages=await readCliHistory({pkg,base,cwd,id,file:row.file,call})
     assert.equal(unexpectedRequests,0,'CLI requested a model during history read')
@@ -222,11 +222,10 @@ async function main() {
     assert.equal(unexpectedRequests,0,'CLI --continue requested a model')
     assert(!fs.existsSync(stale))
     console.log('CLI --continue ignored frozen terminal pointer and reopened the SQL history')
-    assert(!fs.existsSync(row.file),'runtime journal remained after CLI exit')
     assert.deepEqual(legacyEntries(),beforeCli,'CLI added legacy session files')
     assert.deepEqual(await sqlHistory(),afterClose,'CLI changed SQL message history')
     readOnly=false
-    console.log('Installed fomp.cjs RPC: SQL history read without model requests, journal reclaimed after CLI exit')
+    console.log('Installed fomp.cjs RPC: SQL history read without model requests, CLI released its session')
     assert((await call('search',{text:answer})).includes(id))
     const other=randomUUID()
     await call('projectEdit',{action:'assign',id:other,projectId:leaf.projectId})
@@ -246,6 +245,7 @@ async function main() {
     await call('release',{id:other})
     await call('pluginUninstall',{path:copy.path})
     assert.ok(!fs.existsSync(copy.path) && fs.existsSync(source))
+    await reclaim()
     assert.ok(hasReply(await call('transcript',{file:row.file})))
     assert(!fs.existsSync(row.file),'offline read restored physical journal')
     const restored = await call('connect',{id,cwd,sid:session.sid})
@@ -259,11 +259,8 @@ async function main() {
     await call('release',{id})
   } finally {
     try {
-      if(client && !disconnected) {
-        await client('shutdown')
-        await until('private daemon exit',()=>disconnected && !fs.existsSync(descriptor),15000)
-      }
-      if(fs.existsSync(sentinel) || client) {
+      await daemon?.close()
+      if(fs.existsSync(sentinel) || daemon) {
         assert.deepEqual(fs.readdirSync(system),['sentinel'])
         assert.equal(fs.readFileSync(sentinel,'utf8'),id)
       }

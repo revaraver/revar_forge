@@ -1,6 +1,0 @@
-{
-  "name": "desktop-context",
-  "displayName": "上下文监控",
-  "description": "在 Forge 工作面板中查看当前会话的上下文用量和压缩记录。",
-  "version": "1.0.0"
-}

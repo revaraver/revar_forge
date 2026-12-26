@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { fileURLToPath } = require('node:url')
 
-const { archiveRoot, validId, memoBrains, readBrain } = require('../plugins/conversation-memo/archive.cjs')
+const { archiveRoot, validId, memoBrains, readBrain } = require('./agy-archive.cjs')
 const root = archiveRoot()
 const summaries = path.join(root, 'conversation_summaries.db')
 const decoder = new TextDecoder('utf-8', { fatal: true })

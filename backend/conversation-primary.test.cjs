@@ -38,7 +38,7 @@ async function fixture(t,extra='') {
   }
   return {root,opts,id,file,frozen,digest,image,open,close,direct}
 }
-test('镜像一次切换到主库，离线无原件，恢复子代理、图片及附件，退出后收回临时工作区',async t=>{
+test('镜像一次切换到主库，离线无原件，恢复子代理、图片及附件，显式回收后可重新签出',async t=>{
   const f=await fixture(t),s=await f.open()
   assert.equal(s.status().mode,'sqlite',s.status().error)
   const work=s.catalog()[0].row.file
@@ -61,7 +61,64 @@ test('镜像一次切换到主库，离线无原件，恢复子代理、图片�
   await f.close();fs.renameSync(f.opts.legacyDir,f.opts.legacyDir+'-offline')
   const next=await f.open();assert.deepEqual(await next.matches('再追加一次'),[f.id])
   const file=await next.checkout(f.id);assert.match(fs.readFileSync(file,'utf8'),/再追加一次/)
-  await f.close();assert(!fs.existsSync(file))
+  await f.close();assert(fs.existsSync(file))
+})
+test('退出中止租约检查并跳过排队回收，最后写入的主日志、子日志都已进入 SQL',async t=>{
+  const f=await fixture(t),s=await f.open(),work=await s.checkout(f.id)
+  const task=path.join(work.slice(0,-6),'agent.jsonl'),started=Promise.withResolvers(),release=Promise.withResolvers()
+  const leases=t.mock.method(primary,'leases',async(_path,_ids,_legacy,signal)=>{
+    started.resolve(signal)
+    await release.promise
+    return {held:new Set(),unknown:new Set()}
+  })
+  const first=s.sweepIdle(),queued=s.sweepIdle(),signal=await started.promise
+  fs.appendFileSync(work,message('last','m','退出前追加'))
+  fs.appendFileSync(task,message('child','m','子代理退出前追加'))
+  try {await Promise.all([s.close(),f.close()])} finally {release.resolve()}
+  await Promise.all([first,queued])
+  assert.equal(signal.aborted,true)
+  assert.equal(leases.mock.callCount(),1)
+  assert(fs.existsSync(work));assert(fs.existsSync(task))
+  assert.deepEqual(fs.readFileSync(path.join(f.opts.dataDir,'runtime','blobs',f.digest)),f.image)
+  const {db}=await f.direct()
+  assert.equal(db.verify().events,4)
+  assert.match(db.rawEvent(f.id,'last').toString(),/退出前追加/)
+  assert.equal(db.search('子代理退出前追加',{includeTasks:true}).length,1)
+})
+test('启动后定时清理保留继承和刚刚释放的副本及共享图片，空闲后仍会回收',async t=>{
+  const f=await fixture(t),initial=await f.open(),work=await initial.checkout(f.id)
+  const blob=path.join(f.opts.dataDir,'runtime','blobs',f.digest)
+  fs.utimesSync(work,1,1)
+  await f.close()
+  t.mock.timers.enable({apis:['Date'],now:Date.now()})
+  const s=await f.open()
+  t.mock.timers.tick(60000)
+  await s.sweepIdle(true)
+  assert(fs.existsSync(work));assert(fs.existsSync(blob))
+  s.pin(f.id);t.mock.timers.tick(3600000);s.unpin(f.id)
+  await s.sweepIdle(true)
+  assert(fs.existsSync(work));assert(fs.existsSync(blob))
+  t.mock.timers.tick(3600000);await s.sweepIdle(true)
+  assert(!fs.existsSync(work));assert(!fs.existsSync(blob))
+})
+test('退出发现仅子日志损坏时保留 SQL 和工作副本，重启后修复才可继续',async t=>{
+  const f=await fixture(t),s=await f.open(),work=await s.checkout(f.id)
+  const task=path.join(work.slice(0,-6),'agent.jsonl'),saved=fs.readFileSync(task,'utf8')
+  await s.checkpoint(true)
+  const broken=saved.replace('子代理','坏数据')
+  fs.writeFileSync(task,broken)
+  await f.close()
+  const {db}=await f.direct()
+  assert.equal(db.verify().events,2)
+  assert.equal(db.search('子代理',{includeTasks:true}).length,1)
+  await f.close()
+  const next=await f.open()
+  await assert.rejects(next.checkout(f.id),/未同步.*历史事件被替换/)
+  assert.equal(fs.readFileSync(task,'utf8'),broken)
+  assert.equal(hash(fs.readFileSync(work)),f.frozen)
+  fs.writeFileSync(task,saved)
+  assert.equal(await next.checkout(f.id),work)
+  assert.equal(next.status().pending,0)
 })
 test('NTFS 大日志签出继承压缩，追加不影响原件，回收后可重新恢复', {skip:process.platform!=='win32'},async t=>{
   const {execFileSync}=require('node:child_process')
@@ -101,6 +158,29 @@ test('NTFS 大日志签出继承压缩，追加不影响原件，回收后可重
   assert.deepEqual((await db.sync(options,true)).errors,[])
   primary.retire(db,options,f.id,true)
   assert.equal(fs.readFileSync(await primary.checkout(db,options,f.id),'utf8'),fs.readFileSync(f.file,'utf8')+delta)
+})
+test('回收大日志时可在分块之间中止，重试必须重新验证数据库尾块',async t=>{
+  const f=await fixture(t,message('large','m','large').trimEnd()+' '.repeat(9*1024*1024)+'\n')
+  const {db,options}=await f.direct()
+  const file=await primary.checkout(db,options,f.id)
+  const main=db._sql.get`SELECT id FROM files WHERE chat=${f.id} AND sid=${f.id}`.id
+  let interrupted=false
+  const read=db._range.bind(db)
+  const hook=t.mock.method(db,'_range',(id,pos,len)=>{
+    if(id===main){assert.equal(pos,0);interrupted=true}
+    return read(id,pos,len)
+  })
+  primary.retire(db,options,f.id,false,()=>interrupted)
+  hook.mock.restore()
+  assert(interrupted)
+  assert.equal(hash(fs.readFileSync(file)),f.frozen)
+  const last=db._sql.get`SELECT hash FROM parts WHERE file=${main} ORDER BY pos DESC LIMIT 1`
+  db._sql.run`UPDATE blocks SET bytes=bytes+1 WHERE hash=${last.hash}`
+  assert.throws(()=>primary.retire(db,options,f.id),/数据块校验失败/)
+  assert.equal(hash(fs.readFileSync(file)),f.frozen)
+  db._sql.run`UPDATE blocks SET bytes=bytes-1 WHERE hash=${last.hash}`
+  primary.retire(db,options,f.id)
+  assert(!fs.existsSync(file))
 })
 test('中断遗留的更长日志可恢复，损坏工作副本不覆盖 SQL，也不清理',async t=>{
   const f=await fixture(t),s=await f.open(),work=await s.checkout(f.id)
@@ -338,7 +418,7 @@ test('并行恢复逐次检查祖先目录链接，发布竞争不覆盖新文�
     }
     return range(...args)
   })
-  await assert.rejects(primary.checkout(db,options,f.id),/EEXIST/)
+  await assert.rejects(primary.checkout(db,options,f.id),/EEXIST|临时目录已存在，拒绝覆盖/)
   unpublished()
   await assert.rejects(primary.checkout(db,options,f.id),/未归档更改/)
   unpublished();assert.equal(fs.readFileSync(target,'utf8'),'未归档')

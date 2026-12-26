@@ -38,7 +38,6 @@ function VersionList({catalog,current,version,nightly,locked,refresh,select}){
 }
 
 const amount=bytes=>bytes<1048576?`${Math.ceil(bytes/1024)} KiB`:`${(bytes/1048576).toFixed(1)} MiB`
-const legacyWarning='v0.3.8 无法以普通权限运行。请先以管理员身份运行当前版本，再降级。降级后仍以管理员身份启动。'
 const installHint='普通模式下，检查和下载无需提权，仅在安装切换版本时申请管理员权限（UAC）。取消授权会保留当前版本。安装后仍以普通权限启动。管理员模式下重启后仍为管理员。'
 
 export default function ClientUpdate({Row,toast}){
@@ -118,7 +117,7 @@ export default function ClientUpdate({Row,toast}){
   {path&&<div className="pf-update-info">{state.viaBase?'先还原正式基线，再增量更新':state.baseFull?'重建路径':'更新路径'}：{path.map(v=>`v${v}`).join(' → ')}</div>}
   {release&&<div className="pf-update-info">
     {downgrade&&'请先备份重要会话和设置。降级不会回退数据，旧版可能无法读取新版写入的数据。'}
-    {downgrade&&version==='0.3.8'?legacyWarning:installHint}
+    {installHint}
   </div>}
   {open&&<VersionList catalog={catalog} current={current} version={version} nightly={nightly} locked={loading||busy||installing||stage==='ready'}
     refresh={refresh} select={version=>run('select',{version})}/>}

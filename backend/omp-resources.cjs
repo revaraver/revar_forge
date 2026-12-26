@@ -7,9 +7,19 @@ const { createHash } = require('node:crypto')
 const PACKAGE_ROOT = path.resolve(__dirname, '..', 'plugins', 'migrated-omp')
 const MANIFEST_NAME = 'migrated-omp-manifest.json'
 
-// Keep the allowlist in the managed bundle, never in the source profile.
+// Only an explicitly installed local migration kit can select files. Older
+// installations may still have managed extensions excluded from profile sharing.
+function readResources(dir) {
+  const file = path.join(dir, 'resources.json')
+  if (!readSourceStat(dir)?.isDirectory() || !readSourceStat(file)?.isFile()) return
+  return JSON.parse(fs.readFileSync(file, 'utf8'))
+}
+const resources = require('../package.json').forgeChannel === 'release' ? undefined : readResources(PACKAGE_ROOT)
 const {extensions:DEFAULT_EXTENSIONS, optInExtensions:OPT_IN_EXTENSIONS, protectedExtensions:PROTECTED_EXTENSIONS,
-  files:ROOT_RESOURCES, skills:bundledSkills} = require('../plugins/migrated-omp/resources.json')
+  files:ROOT_RESOURCES, skills:bundledSkills} = resources || {
+  extensions: [], optInExtensions: [], files: [],
+  protectedExtensions: ['forge-compaction.ts', 'settings-zh.ts', 'strata-native-video.ts', 'krill-gemini-prompt.ts'],
+}
 const IGNORED_DIRS = new Set(['__pycache__', '.git', 'node_modules', '.cache'])
 const IGNORED_EXTENSIONS = new Set(['.pyc', '.pyo', '.tmp', '.log', '.db', '.sqlite', '.sqlite3'])
 const CREDENTIAL_NAME = /(?:^|[._-])(?:credential|credentials|secret|secrets|password|passwd|token|tokens|cookie|cookies|auth)(?:[._-]|$)|^\.env(?:\..*)?$|^\.(?:npmrc|netrc)$|^id_(?:rsa|dsa|ecdsa|ed25519).*$/i
@@ -31,7 +41,7 @@ function readLocalSkills(dir) {
 }
 
 function migratedSkills() {
-  if (require('../package.json').forgeChannel === 'release') return []
+  if (!resources) return []
   if (fs.existsSync(path.join(__dirname, '..', '.forge-standalone'))) return skillNames(bundledSkills)
   return readLocalSkills(PACKAGE_ROOT)
 }
@@ -340,8 +350,7 @@ function collectSource(sourceAgent, options, entries) {
     out.push({ relative: name, name, buffer })
   }
 
-  // The bundle supplies code and dictionaries only, even on local builds with
-  // an embedded list of names for explicit imports from an older profile.
+  // Only the explicitly selected source profile can supply skill files.
   if (!path.relative(PACKAGE_ROOT, sourceAgent)) return out
   for (const skill of migratedSkills()) {
     const skillPath = path.join(sourceAgent, 'skills', skill)
@@ -413,10 +422,10 @@ function writeManifest(targetAgent, manifest, manifestPath) {
   return file
 }
 
-// Explicit, side-effect-free import entry: no filesystem access happens until
-// this function is called. Existing target files are never overwritten and
-// forge-compaction.ts is never copied. krill-gemini-prompt.ts is opt-in only.
+// Import only missing files. Never replace a previous migration report when
+// the optional kit has been removed.
 function copyMissing(sourceAgent, targetAgent, options = {}) {
+  if (!resources) throw new Error('未安装本机 OMP 迁移资源')
   const source = validatePath('sourceAgent', sourceAgent)
   const target = validatePath('targetAgent', targetAgent)
   if (!path.relative(source,target)) throw new Error('sourceAgent 与 targetAgent 不能相同')
@@ -457,7 +466,7 @@ function copyMissing(sourceAgent, targetAgent, options = {}) {
 }
 
 function migratePrivate(legacyAgent, privateAgent, { dryRun, includeFingerprintRewrite } = {}) {
-  const legacyAvailable = !!(legacyAgent && path.isAbsolute(legacyAgent) && path.relative(legacyAgent, privateAgent)
+  const legacyAvailable = !!(resources && legacyAgent && path.isAbsolute(legacyAgent) && path.relative(legacyAgent, privateAgent)
     && readSourceStat(legacyAgent)?.isDirectory())
   const { entries, summary } = copyMissing(legacyAvailable ? legacyAgent : PACKAGE_ROOT, privateAgent, {
     dryRun, includeFingerprintRewrite, extensionRoot: PACKAGE_ROOT,
@@ -475,5 +484,6 @@ module.exports = {
   PROTECTED_EXTENSIONS,
   ROOT_RESOURCES,
   readLocalSkills,
+  migrationAvailable: !!resources,
   get MIGRATED_SKILLS() { return migratedSkills() },
 }

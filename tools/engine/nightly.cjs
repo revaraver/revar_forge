@@ -96,23 +96,19 @@ async function assemble(stable, target, version, base) {
   const pkg = pack.application(root, target, copy, true)
   const message = require('node:child_process').execFileSync('git', ['log', '-1', '--format=%B'], { cwd: root, encoding: 'utf8', windowsHide: true })
   write(join(target, 'package.json'), { ...pkg, version, forgeBase: base.from, forgeNotes: require('./nightly-notes.cjs')(message) })
-  pack.plugins(root, copy, true)
-  require('./magpie-plugins.cjs').stage(target)
   fs.writeFileSync(join(target, 'backend/locations.cjs'), "'use strict'\nmodule.exports=require('./engine.cjs').activate()\n")
   copy('tools/engine/launch.cjs', 'resources/app/launch.cjs')
   const shell = read(join(stable, 'resources/app/package.json'))
   write(join(target, 'resources/app/package.json'), { ...shell, version })
   for (const name of ['fomp.cmd', 'fomp.cjs']) copy('tools/engine/' + name, name)
   copy('tools/engine/fomp.cmd', 'rf.cmd')
-  copy('tools/engine/adapter.cjs', 'magpie-adapter.cjs')
-  fs.writeFileSync(join(target, 'resources/forge.agent.mjs.in'), require('./adapter.cjs').template())
   const policy = copy('tools/engine/pinned.yml', 'runtime/pinned.yml')
   const extension = join(target, 'runtime/forge-compaction.ts')
   require('esbuild').buildSync({ absWorkingDir: root, entryPoints: [join(root, 'backend/forge-compaction.ts')],
     platform: 'node', format: 'esm', external: ['@oh-my-pi/*'], bundle: true, outfile: extension })
   fs.writeFileSync(join(target, '.forge-standalone'), base.fixed.engine.revision + '\n')
   const lock = { ...base.fixed.engine, policySha256: sha(policy), extensionSha256: sha(extension),
-    bundledResources: require('../../backend/bundled-extensions.cjs').bundledDigests(target),
+    bundledResources: {},
     managedRoots: [...fs.readdirSync(target), ...base.roots].sort() }
   write(join(target, 'runtime/lock.json'), lock)
 }
@@ -147,6 +143,7 @@ async function main(args) {
       created = true
       await applyDelta({ base: stable, dest, root: restored })
       await checkBusiness(restored, version, base)
+      pack.checkProgram(restored)
     }
     if (await digestTree(target) !== await digestTree(restored)) throw Error('重建的业务文件与目标不一致')
     console.log('已完成重建校验', dest, fs.statSync(dest).size, 'bytes')

@@ -75,9 +75,7 @@ module.exports=function createDesktopPlan({call,ask,prepare,finish,notify,report
       if(downgrade)lines.push('请先备份重要会话和设置。降级只替换程序，不会回退数据。旧版可能无法读取新版写入的数据。')
       if(active)lines.push(await describe(s),'任务结束、终端和原生会话关闭后才安装。可在设置或托盘取消等待。')
       lines.push('请先保存未应用的设置。将保存草稿，关闭后台和桌面端，保留当前程序副本。对话和配置保留在原数据目录。',
-        downgrade&&version==='0.3.8'
-          ?'v0.3.8 无法以普通权限运行。降级后仍以管理员身份启动。'
-          :'普通模式下，检查和下载无需提权，仅在安装切换版本时申请管理员权限（UAC）。取消授权会保留当前版本。安装后仍以普通权限启动。管理员模式下重启后仍为管理员。')
+        '普通模式下，检查和下载无需提权，仅在安装切换版本时申请管理员权限（UAC）。取消授权会保留当前版本。安装后仍以普通权限启动。管理员模式下重启后仍为管理员。')
       return ask({message,detail:lines.join('\n'),buttons:['取消',active?`等待空闲后${label}`:`${label}并重启`],defaultId:1})
     }
     const label=labels[action],title=action==='restartAll'?'完整重启':'全部退出'

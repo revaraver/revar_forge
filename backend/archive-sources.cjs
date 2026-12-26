@@ -2,7 +2,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { validId } = require('../plugins/conversation-memo/archive.cjs')
+const { validId } = require('./agy-archive.cjs')
 
 // These are optional sources. A missing or inaccessible marker must not block startup.
 function file(name) {

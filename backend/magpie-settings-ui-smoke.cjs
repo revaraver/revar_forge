@@ -3,8 +3,7 @@
 const assert=require('node:assert/strict')
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
 const {fileURLToPath}=require('node:url')
-const prefix='forge-magpie-ui-',root=path.resolve(__dirname,'../.forge-runtime-standalone')
-const json=file=>JSON.parse(fs.readFileSync(file,'utf8'))
+const prefix='forge-magpie-ui-',root=path.resolve(__dirname,'../.forge-runtime-release/revar_forge')
 
 function hiddenHost(){
   const host=require('./smoke-host.cjs'),{app,session}=require('electron')
@@ -38,7 +37,7 @@ function hiddenHost(){
     assert.equal(options.root,root);assert.equal(options.storage,HOME);assert.equal(options.home,HOME)
     return setup(options,async()=>null)
   }
-  host.start({standalone:true})
+  host.start({release:true})
 }
 
 async function test(){
@@ -48,8 +47,6 @@ async function test(){
     const env=require('./standalone-ui-smoke.cjs').standaloneEnv(base)
     Object.assign(env,{FORGE_LEGACY_OMP_AGENT:path.join(base,'.omp','agent'),FLOW_MCP_PORT:'0',FORGE_COMFY_PORT:'0',FORGE_DIRECTOR_PORT:'0'})
     const config=path.join(base,'.config','magpie','plugins.json'),agentDir=path.join(base,'home','.omp','agent')
-    const version=name=>json(path.join(root,'resources','magpie',name,'package.json')).version
-    const agentVersion=version('forge-adapter'),compatVersion=version('magpie-model-compat')
     app=await require('./smoke-launch.cjs')({entry:__filename,env})
     page=await app.firstWindow({timeout:15000});page.setDefaultTimeout(10000)
     const errors=[]
@@ -77,37 +74,41 @@ async function test(){
     const left={token:'private-fixture-value'}
     fs.writeFileSync(config,JSON.stringify({plugins:[],left}))
     await refresh()
-    await button(agent,'接入 Forge Agent').waitFor()
+    for(const item of [agent,compat])await item.getByText('未登记',{exact:true}).waitFor()
     assert.equal(await panel.getByRole('alert').count(),0)
+    assert.match(await panel.innerText(),/不随附 Magpie 插件[\s\S]*自行获取插件/)
+    assert.equal(await panel.getByRole('button').count(),1)
     assert((await agent.innerText()).includes(agentDir))
-    assert((await agent.innerText()).includes(agentVersion));assert((await compat.innerText()).includes(compatVersion))
     assert.match(await compat.innerText(),/上游.*远程网关.*无需重复安装/)
-    await button(agent,'接入 Forge Agent').click()
-    await agent.getByText('已启用',{exact:true}).waitFor()
-    const first=json(config)
-    assert.equal(first.plugins.length,1);assert.deepEqual(first.left,left)
-    assert((await agent.innerText()).includes(first.plugins[0].spec))
-    await button(compat,'安装兼容插件').click()
-    await compat.getByText('已启用',{exact:true}).waitFor()
-    const both=json(config)
-    assert.equal(both.plugins.length,2);assert.deepEqual(both.left,left)
-    assert.match(await panel.innerText(),/重载插件[\s\S]*Agents[\s\S]*revar_forge[\s\S]*刷新/)
-    assert(!(await panel.innerText()).includes(left.token))
-    for(const plugin of both.plugins)plugin.off=true
-    fs.writeFileSync(config,JSON.stringify(both))
+
+    const spec=path.join(base,'magpie-plugins','v1.2.3-a1b2c3','forge-adapter')
+    fs.mkdirSync(spec,{recursive:true})
+    fs.writeFileSync(path.join(spec,'package.json'),JSON.stringify({name:'forge-adapter',version:'1.2.3',main:'./initialize.mjs',magpie:{agent:'./forge.agent.mjs'}}))
+    for(const file of ['initialize.mjs','forge.agent.mjs'])fs.writeFileSync(path.join(spec,file),'throw Error("do not execute")')
+    const other={spec:path.join(base,'magpie-model-compat')}
+    const raw=JSON.stringify({plugins:[{spec,off:true},other],left})
+    fs.writeFileSync(config,raw)
     await refresh()
-    await button(agent,'启用 Forge Agent').waitFor()
-    await button(compat,'启用兼容插件').waitFor()
-    await button(panel,'同时启用两个插件').click()
-    for(const item of [agent,compat])await item.getByText('已启用',{exact:true}).waitFor()
-    const saved=json(config)
-    assert.equal(saved.plugins.length,2);assert(saved.plugins.every(plugin=>!plugin.off));assert.deepEqual(saved.left,left)
+    await agent.getByText('已停用',{exact:true}).waitFor()
+    await compat.getByText('文件异常',{exact:true}).waitFor()
+    assert.match(await compat.getByRole('alert').innerText(),/恢复插件文件/)
+    assert.match(await agent.innerText(),/1\.2\.3/)
+    assert((await agent.innerText()).includes(spec))
+    assert(!(await panel.innerText()).includes(left.token))
+    assert.equal(await panel.getByRole('button').count(),1)
+    assert.equal(fs.readFileSync(config,'utf8'),raw)
+
+    const enabled=JSON.stringify({plugins:[{spec}],left})
+    fs.writeFileSync(config,enabled)
     await button(dialog,'常规').click()
     await button(dialog,'Magpie').click()
-    for(const item of [agent,compat])await item.getByText('已启用',{exact:true}).waitFor()
+    await agent.getByText('已启用',{exact:true}).waitFor()
+    await compat.getByText('未登记',{exact:true}).waitFor()
+    assert.match(await panel.innerText(),/Agents[\s\S]*revar_forge[\s\S]*刷新/)
+    assert.equal(fs.readFileSync(config,'utf8'),enabled)
     assert.deepEqual(await page.evaluate(()=>window.forge.call('workers')),[])
     assert.deepEqual(errors,[])
-    console.log('Magpie 私有配置检测、错误恢复、独立安装与合并启用通过，未启动对话')
+    console.log('Magpie 私有配置、缺失文件和外部插件状态只读检测通过，未启动对话')
   }finally{
     if(safe&&!page.isClosed())await page.evaluate(()=>window.forge.call('shutdown')).catch(()=>{})
     try{await app?.close()}finally{await fs.promises.rm(base,{recursive:true,force:true,maxRetries:12,retryDelay:150})}

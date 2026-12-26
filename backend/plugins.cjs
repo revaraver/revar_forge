@@ -32,6 +32,17 @@ function status(dataDir, id) {
   return { at: stat.mtimeMs, hidden: Number(snapshot.hidden) || 0, servers }
 }
 
+// Catalog source tags are assigned from the selected root, never plugin.json.
+// Reject links in the selected path as well as a linked file at the leaf.
+function directFile(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+  return !!stat?.isFile() && stat.nlink === 1 && !path.relative(file, fs.realpathSync.native(file))
+}
+function managedPlugin(plugin) {
+  return (plugin.source === 'installed' || plugin.source === 'forge') && !plugin.invalid &&
+    plugin.name === plugin.id && directFile(path.join(plugin.path, 'plugin.json'))
+}
+
 // OMP supports command-backed values for headers and environment fields. Store
 // only a JSON location in the package. No credentials enter argv, the daemon
 // protocol, worker environment, logs or persistent copies of the MCP file.
@@ -39,17 +50,18 @@ function valueRef(item, field, key) {
   const ref = Buffer.from(JSON.stringify([item.path, item.name, field, key])).toString('base64url')
   return `!node -e "const [p,s,f,k]=JSON.parse(Buffer.from('${ref}','base64url'));const value=JSON.parse(require('fs').readFileSync(p,'utf8').replace(/^\\uFEFF/,'')).mcpServers[s][f][k];process.stdout.write(value.replaceAll('$'+'{PLUGIN_ROOT}',()=>require('path').dirname(p)))"`
 }
-function packageServer(item, pluginId, paths, { cwd, sid, id }) {
+function packageServer(item, pluginId, paths, { cwd, sid, id, dataDir }) {
   const server = { ...item.server }
   for (const field of ['headers', 'env']) if (server[field]) {
     server[field] = Object.fromEntries(Object.keys(server[field]).map(k => [k, valueRef(item, field, k)]))
   }
   if (server.command) {
     setServerDirectory(server, path.dirname(item.path), paths.work)
-    const env = pluginEnv(paths)
-    if (pluginId === 'local-comfyui-agent' && item.name === 'comfy') {
+    const env = pluginEnv(paths, pluginId)
+    if ((pluginId === 'local-comfyui-agent' || pluginId === 'local-comfyui') && item.name === 'comfy') {
       env.COMFY_SESSION_ID = sid || id
       env.COMFY_WORKSPACE = paths.work || cwd
+      if (pluginId === 'local-comfyui') env.FORGE_COMFY_DATA_DIR = path.join(dataDir, 'plugin-data', pluginId)
     }
     if (Object.keys(env).length) server.env = { ...server.env, ...env }
   }
@@ -115,19 +127,16 @@ function workerOptions(options) {
     const selected = kind => bundle[kind].filter(item => item.active && !item.external)
     if (bundle.id && bundle.ai) for (const message of bundle.diagnostics) log(id, `${bundle.id} · ${message}`)
     for (const item of selected('skills')) { args.push('--skill', item.path); skills++ }
-    for (const item of selected('mcp')) {
-      servers[item.name] = packageServer(item, bundle.id, paths, options)
-      if (bundle.id === 'local-comfyui' && item.name === 'comfy' && servers[item.name].command) {
-        const server = servers[item.name]
-        server.env = { ...server.env, COMFY_SESSION_ID: options.sid || id,
-          COMFY_WORKSPACE: server.env?.FORGE_PLUGIN_WORK_DIR || cwd,
-          FORGE_COMFY_DATA_DIR: path.join(dataDir, 'plugin-data', 'local-comfyui') }
-        if (process.env.FORGE_COMFY_PORT) server.env.FORGE_COMFY_PORT = process.env.FORGE_COMFY_PORT
-        const root = require('./monitor-library.cjs').comfyRoot()
-        if (root) server.env.FORGE_COMFY_ROOT = root
-        const guard = process.env.FORGE_COMFY_GUARD
-        if (guard === '0' || guard === '1') server.env.FORGE_COMFY_GUARD = guard
+    const mcp = selected('mcp')
+    const packaged = mcp.length && (bundle.source === 'installed' || bundle.source === 'forge')
+    const validPath = !packaged || directFile(path.join(bundle.path, 'plugin.json'))
+    const pluginId = packaged && bundle.name === bundle.id ? bundle.id : undefined
+    for (const item of mcp) {
+      if (!validPath || (packaged && !directFile(item.path))) {
+        log(id, `${bundle.id} · MCP 清单路径包含链接或已变化，已跳过`)
+        continue
       }
+      servers[item.name] = packageServer(item, pluginId, paths, options)
       watched.add(item.name)
     }
     for (const kind of ['rules', 'agents']) for (const item of selected(kind)) {
@@ -166,7 +175,12 @@ function workerOptions(options) {
 }
 
 module.exports = function plugins({ dataDir, broadcast, call, ompPath }) {
+  let repositories
   return {
+    pluginRepositories(request) {
+      repositories ??= require('./plugin-repositories.cjs')(dataDir)
+      return repositories(request)
+    },
     async pluginCatalog({ id, cwd, projectId, config, scope }) {
       let defaults, warning
       if (ompPath) {
@@ -209,3 +223,5 @@ module.exports = function plugins({ dataDir, broadcast, call, ompPath }) {
 }
 module.exports.workerOptions = workerOptions
 module.exports.discover = discover
+module.exports.directFile = directFile
+module.exports.managedPlugin = managedPlugin

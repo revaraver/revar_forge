@@ -1,6 +1,0 @@
-{
-  "name": "conversation-memo",
-  "displayName": "会话备忘录",
-  "version": "1.0.0",
-  "description": "在 Forge 会话中管理笔记、待办、文件和链接，查阅 Antigravity 只读备忘录。"
-}

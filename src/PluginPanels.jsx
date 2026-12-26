@@ -4,7 +4,7 @@ import './plugin-panels.css'
 
 const api=window.forge
 export const memoPanelTitle='会话备忘录'
-export const isMemoPanel=entry=>entry.kind==='memo'&&entry.pluginId==='conversation-memo'&&entry.sidecarId==='memo_panel'
+export const isMemoPanel=entry=>entry.kind==='memo'&&entry.pluginId==='builtin/memo'&&entry.sidecarId==='memo_panel'
 export function panelTab(entry,view=entry.views?.[0]){
   // Let Dock use the same key as the overview and archive shortcuts.
   if(isMemoPanel(entry))return {kind:'memo'}
@@ -19,12 +19,12 @@ export function usePluginPanels(session,sid,toast){
     let alive=true
     set([])
     if(config===null)return
-    // The built-in memo is enabled by default. Only discovery can distinguish it from a same-ID installation.
+    // Discovery applies the native switch, including the old pathless memo setting.
     api.call('sidecars',{id,sid,cwd}).then(list=>{
       if(alive)set(list.filter(entry=>{
         if(!entry.enabled||!entry.supported)return false
+        if(isMemoPanel(entry))return true
         const grant=config?.plugins?.[entry.pluginId]
-        if(isMemoPanel(entry))return grant?.panel!==false
         return grant?.panel===true&&(entry.pluginId!=='conversation-memo'||!!grant.path)
       }))
     }).catch(e=>{if(alive)toast(e)})

@@ -34,9 +34,20 @@ function scanDatabase(dir) {
       coalesce(sum(f.size) FILTER (WHERE f.sid IS NULL AND (f.name LIKE 'blobs/%' OR f.name LIKE '%/blobs/%')
         AND f.name NOT LIKE '%/local/%.log'),0) blobBytes
       FROM chats c LEFT JOIN files f ON f.chat=c.id GROUP BY c.id ORDER BY rawBytes DESC,c.id`).all()
+    // Count each block once per chat, including multiple slices of the same block.
+    const usage=new Map()
+    const blocks=db.prepare(`WITH refs AS (SELECT DISTINCT p.hash,f.chat FROM parts p JOIN files f ON f.id=p.file),
+      owners AS (SELECT hash,count(*) n FROM refs GROUP BY hash)
+      SELECT r.chat,sum(length(b.data)) packedBytes,
+        coalesce(sum(length(b.data)) FILTER (WHERE o.n>1),0) sharedBytes
+      FROM refs r JOIN owners o USING(hash) JOIN blocks b USING(hash) GROUP BY r.chat`)
+    for(const row of blocks.iterate())usage.set(row.chat,row)
     const sums={mainBytes:0,childBytes:0,logBytes:0,blobBytes:0,otherBytes:0}
     const keys=Object.keys(sums)
     for(const row of largest){
+      const stored=usage.get(row.id)
+      row.packedBytes=stored?.packedBytes??0
+      row.sharedBytes=stored?.sharedBytes??0
       row.otherBytes=row.rawBytes-row.mainBytes-row.childBytes-row.logBytes-row.blobBytes
       for(const key of keys)sums[key]+=row[key]
     }

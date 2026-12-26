@@ -43,7 +43,7 @@ function WorkingCopies({items,status}){
   if(mode!=='sqlite'||!primary||error)note='主库未就绪或同步异常，暂时无法判断能否回收。'
   else if(nativeClients>0)note='原生模式连接期间保留工作副本和共享附件。'
   else if(pending>0)note='正在同步，完成后由后台检查工作副本。'
-  else note='后台自动检查。进程释放后，确认无占用且归档校验通过才回收工作副本。全部副本释放后再回收共享附件。'
+  else note='退出后保留近期工作副本，方便下次直接续聊。后台在确认无占用且归档校验通过后回收闲置副本。'
   return <section aria-label="当前工作副本">
     <div className="st-heading"><h3>当前工作副本 · {items.length} 项</h3>
       <span>待同步 {pending??'—'} 项 · {error?'存在同步错误':'无同步错误'}</span>
@@ -72,9 +72,11 @@ function ChatUsage({item,rank}){
   const title=item.title||'未命名对话'
   return <div className="st-chat">
     <button aria-expanded={open} title={`${title}\n${item.id}`} onClick={()=>toggle(!open)}>
-      <ChevronRight/><span>{rank}</span><strong>{title}</strong>{storageSize(item.rawBytes)}
+      <ChevronRight/><span>{rank}</span><strong>{title}</strong>原始 {storageSize(item.rawBytes)}{item.packedBytes!=null&&` · 压缩块 ${storageSize(item.packedBytes)}`}
     </button>
-    {open&&<div className="st-detail"><p>{item.files.toLocaleString()} 个文件 · <code>{item.id}</code></p><Breakdown item={item}/></div>}
+    {open&&<div className="st-detail"><p>{item.files.toLocaleString()} 个文件 · <code>{item.id}</code></p>
+      {item.packedBytes!=null&&<p>独占压缩块 {storageSize(item.packedBytes-item.sharedBytes)} · 与其他对话共享 {storageSize(item.sharedBytes)}</p>}
+      <Breakdown item={item}/></div>}
   </div>
 }
 
@@ -92,7 +94,7 @@ const Database=React.memo(function Database({db}){
     <p>{overhead>0?'数据库大小超出归档原始大小。小库中索引和表结构的固定开销占比较高。':'节省率按数据库大小（含索引）与归档原始大小计算。'}</p>
     <p>库内可复用 {storageSize(db.reusableBytes)} · WAL 日志 {storageSize(db.walBytes)} · 变更记录 {storageSize(db.changesBytes)}</p>
     <h3>对话占用排行</h3>
-    <p>按归档前的大小排序，展开对话可查看明细。工具日志统计 local 下的 .log 文件，附件统计共享和会话内的 blobs。分叉对话可共用数据块，删除时释放的空间可能更少。</p>
+    <p>按原始大小排序。压缩块已在单条对话内去重，含跨对话共享的部分，不含索引和临时工作副本。下方按原始大小分类，工具日志统计 local 下的 .log 文件，附件统计共享和会话内的 blobs。</p>
     <Breakdown item={db}/>
     {db.largest.length?<FoldList items={db.largest} name="对话">{(item,i)=><ChatUsage key={item.id} item={item} rank={i+1}/>}</FoldList>:<p>暂无已归档对话。</p>}
   </>

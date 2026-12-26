@@ -58,18 +58,21 @@ function countHits(lowerText, query) {
   return count
 }
 
-function inspectJournal(buffer, { leafId, visit } = {}) {
+// A verified prefix already has a header and a tree in SQLite. Parse only
+// complete subsequent records and stop the active path at its first old eid.
+function inspectJournal(buffer, { leafId, visit, prefix } = {}) {
   if (!Buffer.isBuffer(buffer)) throw new TypeError('Expected a journal Buffer')
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const events = []
   const nodes = new Map()
-  let header, slot, rename, leaf = null, fallback = null, line = 0
+  const known = id => nodes.has(id) || (prefix && typeof id === 'string' && prefix.hasEvent(id))
+  let header, slot, rename, leaf = null, fallback = null, line = prefix?.lines ?? 0
   function check(valid, reason) {
     if (!valid) throw new Error(`Invalid OMP journal at line ${line}: ${reason}`)
   }
 
   // Split before decoding so offsets also work for multibyte text and Buffer views.
-  let start = buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? 3 : 0
+  let start = !prefix && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? 3 : 0
   while (start < buffer.length) {
     line++
     const offset = start
@@ -90,7 +93,7 @@ function inspectJournal(buffer, { leafId, visit } = {}) {
       slot = entry.title
       continue
     }
-    if (!header) {
+    if (!header && !prefix) {
       check(type === 'session' && entry.version === 3 && nonempty(id) && uuid.test(id) &&
         nonempty(entry.cwd) && (entry.title === undefined || typeof entry.title === 'string'), 'invalid v3 header')
       header = entry
@@ -104,9 +107,9 @@ function inspectJournal(buffer, { leafId, visit } = {}) {
     // A metadata line without an ID has no position in the event tree.
     if (id === undefined && type !== 'message' && type !== 'custom_message' &&
         type !== 'compaction' && type !== 'branch_summary' && type !== 'reset_boundary') continue
-    check(nonempty(id) && !nodes.has(id), 'missing or duplicate event id')
+    check(nonempty(id) && !known(id), 'missing or duplicate event id')
     // Append order requires an existing parent. This rules out cycles even on inactive branches.
-    check(parentId === null || nodes.has(parentId), 'missing or invalid parentId')
+    check(parentId === null || known(parentId), 'missing or invalid parentId')
     let role = null, text = ''
     if (type === 'message') {
       check(object(entry.message) && nonempty(entry.message.role), 'invalid message')
@@ -124,13 +127,23 @@ function inspectJournal(buffer, { leafId, visit } = {}) {
     // Consumers can annotate the index without keeping decoded media or tool results.
     visit?.(event, entry)
   }
-  check(header, 'missing session header')
+  check(header || prefix, 'missing session header')
   if (leafId !== undefined) {
     // A connected session can navigate without appending a journal record.
     if (leafId !== null && !nodes.has(leafId)) throw Error('无法确认当前分支，请刷新会话')
     leaf = leafId
-  } else if (leaf !== null && !nodes.has(leaf)) leaf = fallback
-  for (let node = nodes.get(leaf); node; node = nodes.get(node.parentId)) node.active = true
+  } else if (leaf !== null && !known(leaf)) {
+    // The last self-selected leaf may predate this append. Its identity is
+    // not stored separately from the active path, so replay in this rare case.
+    if (prefix && fallback === null) return null
+    leaf = fallback
+  }
+  while (nodes.has(leaf)) {
+    const node = nodes.get(leaf)
+    node.active = true
+    leaf = node.parentId
+  }
+  if (prefix) return { events, ancestor: leaf }
   return {
     id: header.id, cwd: header.cwd, title: slot || rename || header.title || '',
     parentId: parentUuid(header.parentSession), kind: header.forkTrigger === 'task' ? 'task' : 'session', events,

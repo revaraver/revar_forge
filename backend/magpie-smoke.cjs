@@ -1,7 +1,11 @@
 'use strict'
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict')
 const {spawnSync}=require('node:child_process')
-const {adapter}=require('../tools/engine/adapter.cjs')
+// This opt-in CLI integration test needs a trusted, unconfigured external template.
+if(!process.argv[2])throw Error('请指定可信的外部适配器模板，例如 npm run test:magpie -- D:/path/to/forge.agent.mjs.in')
+const template=fs.readFileSync(path.resolve(process.argv[2]),'utf8')
+const marker="'__FORGE_AGENT_DIR__'"
+if(!template.includes(marker))throw Error('模板缺少 __FORGE_AGENT_DIR__，不能使用已指向实际数据目录的插件运行测试。')
 const exe=path.join(process.env.LOCALAPPDATA,'Programs','magpie','magpie.com')
 // Portable Magpie ignores XDG_CONFIG_HOME. Never run fixture commands against it.
 for(const name of ['.portable','magpie.portable','data']){
@@ -19,7 +23,7 @@ function run(...args){
 try {
   const file=path.join(tmp,'forge.agent.mjs'),agent=path.join(tmp,'home/.omp/agent'),config=path.join(agent,'config.yml'),models=path.join(agent,'models.yml')
   fs.mkdirSync(agent,{recursive:true})
-  fs.writeFileSync(file,adapter(tmp))
+  fs.writeFileSync(file,template.replace(marker,()=>JSON.stringify(agent.split(path.sep).join('/'))))
   fs.writeFileSync(config,'theme: preserved\nmodelRoles:\n  smol: keep\n')
   fs.writeFileSync(models,'providers:\n  unrelated:\n    api: openai-completions\n')
   run('plugin','add',file)

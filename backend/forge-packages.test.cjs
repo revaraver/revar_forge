@@ -9,11 +9,13 @@ const { pathToFileURL } = require('node:url')
 const { spawnSync, fork } = require('node:child_process')
 const { once } = require('node:events')
 
-const names = {
+const packages = {
   'local-comfyui': 'comfy', 'fish-speech-agent': 'fish',
   'director-hub-agent': 'director', 'google-flow-agent': 'flow', 'obsidian-agent': 'obsidian',
   'colab-mcp-agent': 'colab', 'chrome-devtools-plugin': 'chrome-devtools', 'wt-bridge': 'wt'
 }
+const names = Object.fromEntries(Object.entries(packages).filter(([id]) => fs.existsSync(resolve(__dirname,'../plugins',id))))
+const optional = (...servers) => ({ skip: servers.some(name => !Object.values(names).includes(name)) && `Requires ${servers.join(', ')}` })
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const call = (name, args = {}) => ({ method: 'tools/call', params: { name, arguments: args } })
 const init = { method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }
@@ -24,7 +26,7 @@ function value(reply) {
 
 // Exercise Forge's loader, copy installer, grants, worker configuration and panel SDK
 // without consulting the user's plugin pool, installed profile or network services.
-test('Forge independent packages', async t => {
+test('Forge independent packages', {skip: !Object.keys(names).length && 'No optional packages installed'}, async t => {
   const root = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), 'forge 独立包 #')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 6 }))
   const backend = join(root, 'app', 'backend'), forge = join(root, 'app', 'plugins')
@@ -58,7 +60,8 @@ test('Forge independent packages', async t => {
   const { sidecars } = require(join(backend, 'sidecars.cjs'))({ dataDir })
   const target = { dataDir, id: session, cwd }
   const config = { pluginDirs: dirs, plugins: {} }
-  const load = async () => (await api.pluginCatalog({ ...target, config })).plugins
+  const load = async () => (await api.pluginCatalog({ ...target, config })).plugins.filter(p => !p.nativeMemo)
+  const monitor = options => sidecars(options).find(p => p.pluginId === 'local-comfyui')
   const launch = () => service.workerOptions({ ...target, config }).args
   await t.test('no grants on discovery or stale same-name switches', async () => {
     const found = await load()
@@ -73,10 +76,10 @@ test('Forge independent packages', async t => {
       config.plugins[p.id] = { ai: true, panel: true }
     }
     assert.deepEqual(launch(), [])
-    assert.equal(sidecars({ ...target, config })[0].enabled, false)
+    if (names['local-comfyui']) assert.equal(monitor({ ...target, config }).enabled, false)
     assert.ok(!fs.existsSync(dirs.work))
   })
-  await t.test('old bundled Studio pins do not grant AI, user copies remain selectable', async () => {
+  await t.test('old bundled Studio pins do not grant AI, user copies remain selectable', optional('comfy'), async () => {
     const old = 'local-comfyui-agent', id = 'local-comfyui'
     const path = join(forge, old)
     fs.mkdirSync(path)
@@ -85,7 +88,7 @@ test('Forge independent packages', async t => {
     config.plugins[id] = { path: join(forge, id), panel: true, ai: false }
     assert.equal((await load()).some(p => p.id === old), false)
     assert.deepEqual(launch(), [])
-    assert.equal(sidecars({ ...target, config })[0].enabled, true)
+    assert.equal(monitor({ ...target, config }).enabled, true)
     fs.rmSync(path, { recursive: true })
     assert.equal((await load()).some(p => p.id === old), false)
     const copy = join(dataDir, 'plugins', old)
@@ -96,7 +99,7 @@ test('Forge independent packages', async t => {
     fs.rmSync(copy, { recursive: true })
     delete config.plugins[old]
     config.plugins[id] = { path: join(forge, id), panel: false, ai: true }
-    assert.equal(sidecars({ ...target, config })[0].enabled, false)
+    assert.equal(monitor({ ...target, config }).enabled, false)
     assert.ok(launch().includes('--extension'))
     fs.rmSync(dirs.work, { recursive: true })
   })
@@ -110,18 +113,20 @@ test('Forge independent packages', async t => {
       const plugins = Object.fromEntries(Object.entries(config.plugins).map(([id, p]) => [id, { path: p.path, ai }]))
       const disabled = { ...target, config: { plugins, pluginDirs: dirs } }
       assert.deepEqual(service.workerOptions(disabled).args, [])
-      assert.equal(sidecars(disabled)[0].enabled, false)
+      if (names['local-comfyui']) assert.equal(monitor(disabled).enabled, false)
       const { plugins: found } = await api.pluginCatalog(disabled)
-      for (const p of found) assert.ok(!p.ai && !p.panel && !p.mcp.some(s => s.active))
+      for (const p of found) if (!p.nativeMemo) assert.ok(!p.ai && !p.panel && !p.mcp.some(s => s.active))
     }
     assert.ok(!fs.existsSync(dirs.work))
   })
   const args = launch()
   const servers = read(join(args[args.indexOf('--extension') + 1], 'mcp.json')).mcpServers
-  const [panel] = sidecars({ ...target, config })
+  const panel = monitor({ ...target, config })
   await t.test('installed packages run without sources, secrets or implicit grants', async () => {
-    assert.equal(panel.enabled && panel.dynamic && panel.supported, true)
-    assert.equal(panel.sidecarId, 'comfy_monitor')
+    if (names['local-comfyui']) {
+      assert.equal(panel.enabled && panel.dynamic && panel.supported, true)
+      assert.equal(panel.sidecarId, 'comfy_monitor')
+    }
     assert.deepEqual(Object.keys(servers).sort(), Object.values(names).filter(Boolean).sort())
     for (const p of await load()) {
       assert.equal(p.source, 'installed')
@@ -139,7 +144,7 @@ test('Forge independent packages', async t => {
       assert.equal(server.headers, undefined)
       assert.doesNotMatch(JSON.stringify(server.env), /token|authorization|api_key/i)
     }
-    assert.equal(servers.comfy.env.COMFY_SESSION_ID, session)
+    if (servers.comfy) assert.equal(servers.comfy.env.COMFY_SESSION_ID, session)
   })
 
   const base = { ...profile, SystemRoot: process.env.SystemRoot || '', TEMP: root, TMP: root, PATH: dirname(process.execPath) }
@@ -168,15 +173,15 @@ test('Forge independent packages', async t => {
     assert.deepEqual(replies.map(r => r.id), requests.map(r => r.id).filter(id => id !== undefined))
     return replies
   }
-  await t.test('native MCP handshakes, notifications and unknown tools', () => {
-    for (const name of ['fish','comfy','director']) {
+  for (const name of ['fish','comfy','director']) {
+    await t.test(`${name} MCP handshake, notifications and unknown tools`, optional(name), () => {
       const [hello, listed, invalid] = run(name, [init, { id: undefined, method: 'notifications/initialized' }, { method: 'tools/list' }, call('missing')])
       assert.equal(hello.result.protocolVersion, init.params.protocolVersion)
       assert.ok(listed.result.tools.every(tool => tool.inputSchema.type === 'object' && tool.description))
       assert.equal(invalid.error.code, -32602)
-    }
-  })
-  await t.test('invalid directories and ports fail before media or database writes', () => {
+    })
+  }
+  await t.test('invalid directories and ports fail before media or database writes', optional('director','fish','comfy'), () => {
     const [director] = run('director', [call('kb_lookup')], { FORGE_PLUGIN_WORK_DIR: '' })
     assert.match(director.result.content[0].text, /FORGE_PLUGIN_WORK_DIR/)
     const [fish] = run('fish', [call('fish_tts', { text: '示例' })], { FORGE_AUDIO_DIR: '../relative' })
@@ -185,7 +190,7 @@ test('Forge independent packages', async t => {
     run('fish', [init], { FORGE_FISH_PORT: '65536' }, offline, /端口无效/)
     assert.deepEqual(fs.readdirSync(dirs.work), [])
   })
-  await t.test('director sessions and searchable project knowledge survive worker restarts', () => {
+  await t.test('director sessions and searchable project knowledge survive worker restarts', optional('director'), () => {
     const [a, b, learned] = run('director', [call('kb_start', { goal: '短片一', mode: 'explore' }),
       call('kb_start', { goal: '短片二', mode: 'reuse' }), call('kb_learn', { category: 'pitfall', title: '跳切', content: '核对视线' })]).map(value)
     assert.notEqual(a.session_id, b.session_id)
@@ -237,7 +242,7 @@ test('Forge independent packages', async t => {
       throw Error('unexpected route')
     }
   }.toString() + ')()\nimport requireForTest from "node:assert"\nimport { createHash as hashForTest } from "node:crypto"')
-  await t.test('ComfyUI records session ownership and imports media without accepting arbitrary paths', () => {
+  await t.test('ComfyUI records session ownership and imports media without accepting arbitrary paths', optional('comfy'), () => {
     const save = prompt_id => call('comfy_collect', { prompt_id, save: true })
     const submit = call('comfy_run_raw_workflow', { workflow: { 1: { class_type: 'SaveImage', inputs: {} } } })
     const [inspect, queued, other, invalid, own] = run('comfy', [call('comfy_inspect'), submit, save('unrelated'), save('../bad'), save('job')], {}, serviceMock)
@@ -258,7 +263,7 @@ test('Forge independent packages', async t => {
     assert.deepEqual(fs.readdirSync(day), [require('node:path').basename(files[0].path)])
     assert.equal(fs.readFileSync(files[0].path, 'utf8'), 'a.png')
   })
-  await t.test('real panel worker filters history, queue and preview requests by session', async () => {
+  await t.test('real panel worker filters history, queue and preview requests by session', optional('comfy'), async () => {
     const child = fork(join(backend, 'panel-worker.mjs'), [panel.file], {
       cwd: dirs.work, execArgv: ['--import', serviceMock], serialization: 'advanced',
       windowsHide: true, env: { ...base, ...servers.comfy.env, FORGE_PANEL: 'local-comfyui/comfy_monitor' }
@@ -325,7 +330,7 @@ test('Forge independent packages', async t => {
       assert.equal((await request('/api/media', { path: preview })).body.toString(), 'a.png')
     } finally { child.kill(); await closed }
   })
-  await t.test('Fish Speech builds a WAV timeline and rolls back an incomplete batch', () => {
+  await t.test('Fish Speech builds a WAV timeline and rolls back an incomplete batch', optional('fish'), () => {
     const speech = mock('speech', '(' + function () {
       globalThis.fetch = async (url, options) => {
         if (url === 'http://127.0.0.1:8080/v1/references/list') return Response.json({ reference_ids: ['narrator'] })
@@ -358,7 +363,7 @@ test('Forge independent packages', async t => {
   for (const [name, variable, endpoint] of [
     ['obsidian', 'OBSIDIAN_API_KEY', 'http://127.0.0.1:27123/mcp/'],
     ['colab', 'COLAB_ACCESS_TOKEN', 'https://colaboratory.googleapis.com/mcp']
-  ]) await t.test(name + ' requires runtime authorization and handles JSON, SSE and expiry without network', () => {
+  ]) await t.test(name + ' requires runtime authorization and handles JSON, SSE and expiry without network', optional(name), () => {
     run(name, [init], {}, offline, new RegExp(variable))
     const http = mock(name, '(' + function () {
       let initialized = false
@@ -387,7 +392,7 @@ test('Forge independent packages', async t => {
     if (name === 'obsidian') run(name, [init], { FORGE_OBSIDIAN_PORT: '123@invalid' }, offline, /端口无效/)
   })
 
-  await t.test('Flow and Chrome use selected JS entry points without installation', () => {
+  await t.test('Flow and Chrome use selected JS entry points without installation', optional('flow','chrome-devtools'), () => {
     const probe = join(root, 'standalone entry.mjs')
     const privateEnv = { OBSIDIAN_API_KEY: 'isolated', COLAB_ACCESS_TOKEN: 'isolated' }
     fs.writeFileSync(probe, `
@@ -415,7 +420,7 @@ test('Forge independent packages', async t => {
     assert.deepEqual(auto.argv, [join(pkg, 'cli.mjs'), ...chrome.argv.slice(1)])
   })
 
-  await t.test('WT Bridge runs only an explicit Python entry and preserves its imports', t => {
+  await t.test('WT Bridge runs only an explicit Python entry and preserves its imports', optional('wt'), t => {
     const server = servers.wt
     const entry = join(root, 'wt.py')
     fs.writeFileSync(join(root, 'local_module.py'), 'name = "bridge"\n')

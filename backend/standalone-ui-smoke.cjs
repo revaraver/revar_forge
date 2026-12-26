@@ -17,6 +17,7 @@ module.exports={standaloneEnv}
 
 async function test(){
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-private-ui-')),env=standaloneEnv(base),data=env.FORGE_DATA,id=randomUUID()
+  if(process.argv.includes('--release'))env.FORGE_SMOKE_RELEASE='1'
   const folder=path.join(base,'home/.omp/agent/sessions/--example--')
   fs.mkdirSync(folder,{recursive:true})
   fs.writeFileSync(path.join(folder,id+'.jsonl'),[{type:'session',version:3,id,cwd:base,timestamp:new Date().toISOString(),title:'Private sample'},
@@ -66,7 +67,7 @@ async function test(){
     await input.fill('/SZ')
     await page.locator('.oc-suggest-item').filter({hasText:'打开 OMP 中文设置'}).waitFor()
     await input.press('Enter')
-    await page.locator('.pf-native .pf-row strong').filter({hasText:/[一-龥]/}).first().waitFor()
+    await page.locator('.pf-native .pf-row strong').first().waitFor()
     await page.getByRole('button',{name:'对话命名',exact:true}).click()
     const toggle=page.getByRole('switch',{name:'自动命名'})
     assert.equal(await toggle.getAttribute('aria-checked'),'false')
@@ -105,10 +106,10 @@ async function test(){
       return
     }
     await page.locator('[title="关闭设置"]').click()
-    await input.fill('/settings-zh 压缩')
+    await input.fill('/settings-zh compaction')
     await input.press('Enter')
-    await page.locator('.pf-native .pf-row').filter({hasText:'压缩'}).first().waitFor()
-    assert.equal(await page.getByLabel('搜索 OMP 设置').inputValue(),'压缩')
+    await page.locator('.pf-native .pf-row code').filter({hasText:'compaction.'}).first().waitFor()
+    assert.equal(await page.getByLabel('搜索 OMP 设置').inputValue(),'compaction')
     await page.locator('[title="关闭设置"]').click()
     assert.deepEqual(await page.evaluate(()=>window.forge.call('workers')),[])
     await page.locator('.on-source').getByText('OMP',{exact:true}).click()
@@ -173,13 +174,21 @@ async function test(){
     assert.equal(await workRow.locator('code').textContent(),base)
     await page.locator('[title="关闭设置"]').click()
     await page.locator('.forge-plugin-manage').click()
+    await page.locator('.os-levels').getByText('全局配置',{exact:true}).click()
     await page.locator('.op-heading.os-memo').waitFor()
     await page.locator('.op-tabs').getByText('OMP 扩展与技能',{exact:true}).click()
-    await page.locator('.op-resource-row').getByText('settings-zh.ts',{exact:true}).waitFor()
-    await page.locator('.op-resource-row').getByText('strata-native-video.ts',{exact:true}).waitFor()
-    assert.equal(await page.locator('.op-resource-row').getByText('krill-gemini-prompt.ts',{exact:true}).count(),0)
-    assert(fs.statSync(path.join(info.privateAgent,'settings-zh-dict.json')).isFile())
-    await page.locator('.op-search input').fill('/sz')
+    const pluginRoot=path.resolve(info.ompPath,'../../../plugins')
+    const localKit=fs.existsSync(path.join(pluginRoot,'migrated-omp/resources.json'))
+    const extensions=page.locator('.op-resource-row')
+    await extensions.getByText('forge-compaction.ts',{exact:true}).waitFor()
+    for(const name of ['settings-zh.ts','strata-native-video.ts','krill-gemini-prompt.ts']){
+      assert.equal(await extensions.getByText(name,{exact:true}).count(),0)
+    }
+    assert(!fs.existsSync(path.join(info.privateAgent,'settings-zh-dict.json')))
+    assert.equal(info.ompResourceMigration,localKit)
+    const migration=page.getByRole('button',{name:'从原版 OMP 迁移或安装可选扩展'})
+    assert.equal(await migration.count(),localKit?1:0)
+    await page.locator('.op-search input').fill('受管压缩')
     assert.equal(await page.locator('.op-resource-row').count(),1)
     await page.locator('.op-tabs').getByText('Forge 插件',{exact:true}).click()
     const filter=page.locator('.forge-plugins .op-search select')
@@ -188,14 +197,27 @@ async function test(){
     await page.locator('.op-heading.os-memo .op-summary').click()
     await page.locator('.op-heading.os-memo .op-summary[aria-expanded=true]').waitFor()
     const inventory=await page.evaluate(async()=> (await window.forge.call('pluginCatalog',{scope:'global'})).plugins)
-    const projectCenter=inventory.find(p=>p.id==='project-archive')
-    assert.deepEqual(projectCenter.skills.map(s=>s.name),['project-archive'])
-    assert.deepEqual(projectCenter.panels.map(p=>p.id),['projects'])
-    assert.deepEqual(inventory.filter(p=>p.id.startsWith('local-comfyui')).map(p=>[p.id,p.panels.length,p.mcp.length]),[['local-comfyui',1,1]])
-    assert.equal(inventory.flatMap(p=>p.mcp).length,8)
-    assert.ok(inventory.filter(p=>p.mcp.length).every(p=>p.skills.length))
-    assert.deepEqual(inventory.filter(p=>p.panel || p.ai).map(p=>p.id),['conversation-memo'])
-    assert.ok(inventory.every(p=>p.source==='forge' && !p.ai))
+    assert.deepEqual(inventory.filter(p=>p.panel || p.ai).map(p=>p.id),['builtin/memo'])
+    const memoEntry=inventory.find(p=>p.id==='builtin/memo')
+    assert(memoEntry.nativeMemo && memoEntry.source==='builtin' && memoEntry.panel && !memoEntry.ai)
+    assert.deepEqual(memoEntry.mcp,[])
+    const optional=inventory.filter(p=>p!==memoEntry)
+    const localDirs=fs.existsSync(pluginRoot)?fs.readdirSync(pluginRoot):[]
+    if(!localDirs.length)assert.deepEqual(optional,[])
+    for(const name of localDirs){
+      if(fs.existsSync(path.join(pluginRoot,name,'mcp.json')) && fs.existsSync(path.join(pluginRoot,name,'plugin.json'))){
+        assert(optional.some(p=>path.basename(p.path)===name && p.mcp.length),name)
+      }
+    }
+    if(fs.existsSync(path.join(pluginRoot,'project-archive/plugin.json'))){
+      const projectCenter=optional.find(p=>p.id==='project-archive')
+      assert.deepEqual(projectCenter.skills.map(s=>s.name),['project-archive'])
+      assert.deepEqual(projectCenter.panels.map(p=>p.id),['projects'])
+    }
+    if(fs.existsSync(path.join(pluginRoot,'local-comfyui/plugin.json'))){
+      assert.deepEqual(optional.filter(p=>p.id.startsWith('local-comfyui')).map(p=>[p.id,p.panels.length,p.mcp.length]),[['local-comfyui',1,1]])
+    }
+    assert.ok(optional.every(p=>p.source==='forge' && !p.ai && (!p.mcp.length || p.skills.length)))
     await page.locator('.os-project-choice').selectOption(target)
     await page.locator('.os-location').getByText('游戏开发',{exact:true}).waitFor()
     await page.locator('.os-directory-settings summary').click()
@@ -301,5 +323,5 @@ async function test(){
     await fs.promises.rm(base,{recursive:true,force:true,maxRetries:12,retryDelay:150})
   }
 }
-if(process.versions.electron)require('./smoke-host.cjs').start({standalone:true})
+if(process.versions.electron)require('./smoke-host.cjs').start(process.env.FORGE_SMOKE_RELEASE==='1'?{release:true}:{standalone:true})
 else if(require.main===module)test().then(()=>process.exit(0),error=>{console.error(String(error.stack).slice(0,700));process.exit(1)})

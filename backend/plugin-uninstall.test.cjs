@@ -23,8 +23,7 @@ function fixture(t) {
   return { root, source, dataDir, installed, target: join(installed, id) }
 }
 
-test('uninstall removes only the copy and keeps a missing source pinned across discovery', async t => {
-  const { root, source, dataDir, installed } = fixture(t)
+function sandbox(t, root) {
   const before = process.env.FORGE_PRIVATE_ROOT
   process.env.FORGE_PRIVATE_ROOT = root
   t.after(() => {
@@ -39,6 +38,12 @@ test('uninstall removes only the copy and keeps a missing source pinned across d
   for (const file of files) fs.copyFileSync(join(__dirname, file), join(backend, file))
   const api = require(join(backend, 'plugin-install.cjs'))
   const { discover } = require(join(backend, 'plugin-catalog.cjs'))
+  return { project, api, discover, scopes: require(join(backend, 'scopes.cjs')) }
+}
+
+test('uninstall removes only the copy and keeps a missing source pinned across discovery', async t => {
+  const { root, source, dataDir, installed } = fixture(t)
+  const { project, api, discover, scopes: open } = sandbox(t, root)
   const bundled = plugin(join(project, 'plugins', id), 'Project')
   const external = plugin(join(root, 'external', id), 'Reference')
   const data = plugin(join(dataDir, 'plugin-data', id), 'User data')
@@ -48,7 +53,7 @@ test('uninstall removes only the copy and keeps a missing source pinned across d
   const settings = join(dataDir, 'scopes.json')
   const text = JSON.stringify({ global: state(copy.path), projects: {}, sessions: { 'sid:other': state(external) }, templates: [] })
   fs.writeFileSync(settings, text)
-  const scopes = require(join(backend, 'scopes.cjs'))({ dataDir })
+  const scopes = open({ dataDir })
   const selected = (options = {}) => {
     const config = options.config || scopes.scopeGet(options).config
     return discover({ dataDir, ...options, config }).find(p => p.id === id)
@@ -74,6 +79,92 @@ test('uninstall removes only the copy and keeps a missing source pinned across d
   assert.equal(fallback.panel, false)
   assert.equal(fallback.ai, false)
   await assert.rejects(api.uninstallCopy(copy.path, dataDir), { code: 'ENOENT' })
+})
+
+test('整个数据目录移动后，安装路径和授权随副本移动，同名外部引用仍保持独立', async t => {
+  const { root, source, dataDir, target } = fixture(t)
+  const { api, discover, scopes } = sandbox(t, root)
+  await api.installCopy(source, dataDir)
+  const external = plugin(join(root, 'other', 'data', 'plugins', id), 'Reference')
+  const pin = (dir, flags) => ({ plugins: { [id]: { path: dir, ...flags } } })
+  const original = pin(target, { ai: true, panel: true })
+  const file = dir => join(dir, 'scopes.json')
+  const text = JSON.stringify({ global: { ...original, pluginDirs: { work: target } }, projects: {},
+    sessions: { 'sid:external': pin(external), 'sid:legacy': pin(target.replaceAll('\\', '/')) }, templates: [] })
+  fs.writeFileSync(file(dataDir), text)
+  const open = dataDir => scopes({ dataDir, broadcast() {} })
+  const before = open(dataDir)
+  assert.equal(before.scopeGet().global.plugins[id].path, target)
+  assert.equal(fs.readFileSync(file(dataDir), 'utf8'), text)
+  const template = before.scopeTemplateSave({ name: '副本', config: original, cwd: target })
+  assert.equal(template.config.plugins[id].path, target)
+  const { projectId } = before.projectEdit({ action: 'create', name: '项目', cwd: target })
+  before.scopeUpdate({ scope: 'project', projectId, patch: pin(target, { ai: false }) })
+  before.projectEdit({ action: 'assign', projectId, id: 'chat', patch: pin(target, { ai: true }) })
+  await scopes.forkScope(dataDir, 'chat', 'fork', async projectId => ({ projectId }))
+  const saved = JSON.parse(fs.readFileSync(file(dataDir)))
+  for (const config of [saved.global, saved.projects[`project:${projectId}`], saved.sessions['sid:chat'],
+    saved.sessions['sid:fork'], saved.sessions['sid:legacy'], saved.templates[0].config]) assert.equal(config.plugins[id].path, `plugins/${id}`)
+  assert.equal(saved.sessions['sid:external'].plugins[id].path, external)
+  assert.equal(saved.global.pluginDirs.work, target)
+  assert.equal(saved.tree[projectId].cwd, target)
+  assert.equal(saved.templates[0].cwd, target)
+
+  const moved = join(root, '迁移后的数据'), copy = join(moved, 'plugins', id)
+  fs.renameSync(dataDir, moved)
+  const after = open(moved), session = { id: 'fork' }
+  const current = after.scopeGet(session)
+  for (const config of [current.global, current.project, current.session, current.templates[0].config,
+    scopes.resolve({ dataDir: moved, ...session }), after.scopePreview({ ...session, scope: 'session', patch: null }).after]) {
+    assert.equal(config.plugins[id].path, copy)
+  }
+  const select = target => discover({ dataDir: moved, ...target }).find(p => p.id === id)
+  assert.equal(select(session).path, copy)
+  assert.equal(select(session).ai, true)
+  assert.equal(select(session).panel, true)
+  assert.equal(select({ projectId }).ai, false)
+  const reference = select({ id: 'external' })
+  assert.equal(reference.path, external)
+  assert.equal(reference.ai, false)
+  assert.equal(reference.panel, false)
+  await after.pluginUninstall({ path: copy })
+  const revoked = after.scopeGet(session)
+  assert.deepEqual(revoked.session.plugins[id], { path: copy, ai: false, panel: false })
+  assert.deepEqual(revoked.templates[0].config.plugins[id], revoked.session.plugins[id])
+  assert.equal(JSON.parse(fs.readFileSync(file(moved))).global.plugins[id].path, `plugins/${id}`)
+  assert.ok(fs.existsSync(manifest(external)))
+})
+
+test('仅磁盘接受同名安装相对路径，拒绝越界、别名和链接重定向', t => {
+  const { dataDir, source, installed, target } = fixture(t)
+  const api = require('./scopes.cjs')({ dataDir, broadcast() {} })
+  const pin = (key, dir) => ({ plugins: { [key]: { path: dir, ai: true } } })
+  const file = join(dataDir, 'scopes.json')
+  fs.mkdirSync(installed, { recursive: true })
+  assert.throws(() => api.scopeUpdate({ scope: 'global', patch: pin(id, `plugins/${id}`) }), /配置值无效/)
+  for (const [key, dir] of [[id, 'plugins/other'], [id, `../plugins/${id}`], [id, `plugins/other/../${id}`],
+    ['../outside', 'plugins/../outside'], ['..\\outside', 'plugins/..\\outside'], ['..', 'plugins/..']]) {
+    const text = JSON.stringify({ global: pin(key, dir), projects: {}, sessions: {}, templates: [] })
+    fs.writeFileSync(file, text)
+    assert.throws(() => api.scopeGet(), /插件(?:路径|标识)/)
+    assert.equal(fs.readFileSync(file, 'utf8'), text)
+  }
+  fs.unlinkSync(file)
+  const save = () => api.scopeUpdate({ scope: 'global', patch: pin(id, target) })
+  assert.equal(save().global.plugins[id].path, target)
+  const { discover } = require('./plugin-catalog.cjs')
+  const check = () => {
+    assert.equal(api.scopeGet().global.plugins[id].path, target)
+    const entries = discover({ dataDir, scope:'global' })
+    assert(!entries.some(entry => entry.id === id))
+    assert(entries.some(entry => entry.nativeMemo))
+  }
+  fs.symlinkSync(source, target, 'junction')
+  check()
+  fs.unlinkSync(target)
+  fs.rmdirSync(installed)
+  fs.symlinkSync(path.dirname(source), installed, 'junction')
+  check()
 })
 
 test('uninstall rejects non-direct paths, staging directories and non-plugins', async t => {

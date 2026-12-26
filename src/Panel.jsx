@@ -44,8 +44,12 @@ function useNoteValue(id, sid, field, toast, locked) {
   return [value, save]
 }
 
-const memoConfig = props => (props.scope?.config ?? props.session.config)?.plugins?.['conversation-memo']
-const memoEnabled = props => memoConfig(props)?.panel !== false
+const panelSettings = props => (props.scope?.config ?? props.session.config)?.plugins
+function memoEnabled(props) {
+  const plugins = panelSettings(props)
+  const legacy = plugins?.['conversation-memo']
+  return plugins?.['builtin/memo']?.panel ?? (!!legacy?.path || legacy?.panel !== false)
+}
 const memoLocked = props => !!props.archive || props.readonly || props.session.held || (props.session.source || 'omp') !== 'omp'
 
 function usePaths(props) {
@@ -240,8 +244,9 @@ export default function Panel(props) {
   if (!session.cwd && ['files', 'diff'].includes(tab.kind)) return <Empty>此会话未关联工作目录</Empty>
   // A separately installed, explicitly selected sidecar can share the id.
   // Native and restored legacy memo tabs never need a sidecar process.
-  const external = tab.kind === 'sidecar' && !memoLocked(props) && memoConfig(props)?.path && memoConfig(props)?.panel === true
-  const memo = tab.kind === 'memo' || (tab.pluginId === 'conversation-memo' && !external)
+  const legacyMemo = tab.pluginId === 'conversation-memo' && (!tab.sidecarId ||
+    (tab.sidecarId === 'memo_panel' && (memoLocked(props) || !panelSettings(props)?.['conversation-memo']?.path)))
+  const memo = tab.kind === 'memo' || legacyMemo
   const disabled = memo ? !memoEnabled(props) : (tab.pluginId || tab.kind === 'monitor') && !session.config?.plugins?.[tab.pluginId || 'local-comfyui']?.panel
   if (disabled) return <Empty>面板未启用<button onClick={props.settings}>管理插件</button></Empty>
   if(!memo && (tab.kind==='sidecar'||(tab.kind==='monitor'&&!tab.compact&&(!tab.pluginId||tab.pluginId==='local-comfyui'))))return <Sidecar {...props} tab={{pluginId:'local-comfyui',sidecarId:'comfy_monitor',...tab}}/>

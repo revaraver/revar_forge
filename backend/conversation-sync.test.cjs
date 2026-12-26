@@ -18,6 +18,21 @@ function setup(t){
   t.after(async()=>{await service?.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5})})
   return {file,db,bytes,id,dataDir,sessionDir,async open(){service=start({dataDir,sessionDir});await service.ready;return service},async stop(){await service.close();service=null}}
 }
+test('排空时暂缓关闭事件触发的同步，取消退出后补写遗漏的消息',async t=>{
+  const f=setup(t),s=await f.open()
+  t.mock.timers.enable({apis:['setTimeout']})
+  s.schedule(true,300)
+  s.setDraining(true)
+  fs.appendFileSync(f.file,msg('b','a','退出时写入'))
+  s.observe({type:'worker',closed:true})
+  t.mock.timers.tick(12000)
+  assert.equal(s.status().pending,0)
+  s.setDraining(false)
+  t.mock.timers.tick(1)
+  assert.equal(s.status().pending,1)
+  const {hits}=await s.searchBody({id:f.id,text:'退出时写入'})
+  assert.deepEqual(hits,[{eid:'b',count:1}])
+})
 test('优化前拒绝活动任务、原生占用、重复请求及未同步的截断日志',async t=>{
   const f=setup(t),s=await f.open()
   await assert.rejects(s.optimize(()=>true),/等待任务结束/)

@@ -1,6 +1,0 @@
-{
-  "name": "chrome-devtools-plugin",
-  "displayName": "Chrome DevTools",
-  "version": "1.0.0",
-  "description": "从本机安装的 chrome-devtools-mcp 启动独立浏览器调试环境，提供页面、性能和无障碍检查技能。"
-}

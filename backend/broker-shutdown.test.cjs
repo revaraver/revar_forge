@@ -28,6 +28,42 @@ function home(t) {
   return dir
 }
 
+test('网页服务拒绝退出时保留后台，变更和搜索并行收尾且都结束后才按顺序报告错误',async t=>{
+  let ctx,refuse=true,waiting=0
+  t.after(()=>ctx?.storage.close())
+  const dataDir=home(t),sessions=path.join(dataDir,'sessions')
+  t.mock.timers.enable({apis:['setInterval','setTimeout']})
+  const changes=Promise.withResolvers(),search=Promise.withResolvers()
+  const closing=job=>async()=>{waiting++;await job.promise}
+  // Keep the real storage and broker dispatch, with no listening socket or child process.
+  const inactive=()=>({})
+  load('./daemon.cjs',{
+    'node:net':{createServer:()=>({listen(){}})},'./locations.cjs':{dataDir,sessions,standalone:true},
+    './workspace.cjs':context=>{ctx=context;return {liveTerminals:()=>0}},
+    './omp.cjs':()=>({drain:async()=>{}}),
+    './mcp-services.cjs':{createManager:()=>({async close(){if(refuse)throw Error('网页服务正在切换')}})},
+    './changes.cjs':()=>({close:closing(changes)}),
+    './conversation-search.cjs':{createConversationSearch:()=>({close:closing(search)})},
+    './compactions.cjs':inactive,'./history.cjs':inactive,'./services.cjs':inactive,'./agy.cjs':{},
+    './memo.cjs':inactive,'./scopes.cjs':inactive,'./plugins.cjs':inactive,'./sidecars.cjs':inactive
+  })
+  await ctx.storage.ready
+  await assert.rejects(ctx.call('shutdown'),/网页服务正在切换/)
+  assert.equal(waiting,0)
+  assert.equal(ctx.isShuttingDown(),false)
+  refuse=false
+  const result=assert.rejects(ctx.call('shutdown'),/变更记录关闭失败/)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(waiting,2)
+  search.reject(Error('搜索关闭失败'))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(ctx.isShuttingDown(),true)
+  changes.reject(Error('变更记录关闭失败'))
+  await result
+  assert.equal(ctx.isShuttingDown(),false)
+  assert.equal((await ctx.call('refreshConversationStorage')).mode,'sqlite')
+})
+
 test('原生终端只停止匹配的 PTY，收到 exit 后才释放终端和原生模式', async t=>{
   const mode = {id:'a',key:'mode-1',cwd:home(t)}
   const modes = new Map([[mode.id,mode]])

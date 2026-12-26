@@ -1,5 +1,5 @@
 'use strict'
-const test = require('node:test')
+const nodeTest = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -7,6 +7,7 @@ const os = require('node:os')
 const { fork } = require('node:child_process')
 const { once } = require('node:events')
 const { pathToFileURL } = require('node:url')
+const test = fs.existsSync(path.resolve(__dirname, '../plugins/local-comfyui')) ? nodeTest : nodeTest.skip
 
 test('本地配置只识别守卫端口的指定后台进程，启动脚本限定在安装目录', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-comfy-settings-'))

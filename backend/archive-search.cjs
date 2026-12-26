@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { Worker } = require('node:worker_threads')
 const { hermesHome } = require('./archive-sources.cjs')
-const { archiveRoot } = require('../plugins/conversation-memo/archive.cjs')
+const { archiveRoot } = require('./agy-archive.cjs')
 
 // A database's presence is the opt-in. A disabled source has no open handle,
 // watcher or active job. Closing the app never requires waiting for a full build.

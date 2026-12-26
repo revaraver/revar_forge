@@ -14,7 +14,7 @@ const defaults = [
   ['模型', '模型测试', { layout: 'code', autoFold: false, instructions: '固定输入和评估标准，分开报告实测数据、估算与缺失指标。' }],
 ].map(([key, name, config]) => ({ id: `builtin:${key}`, name, config, builtin: true }))
 
-const { record, readScopes: read } = require('./scope-store.mjs')
+const { record, readScopes: read, scopeConfigs, serializeScopes } = require('./scope-store.mjs')
 const validKey = key => key && !['__proto__', 'constructor', 'prototype'].includes(key) && !/[\x00-\x1f]/.test(key)
 const string = max => value => typeof value === 'string' && value.length <= max && !value.includes('\0')
 const identifier = value => string(512)(value) && validKey(value) && value.trim() === value
@@ -83,6 +83,10 @@ function atomic(file, text) {
     fs.writeFileSync(tmp, text, { mode: 0o600 })
     fs.renameSync(tmp, file)
   } finally { fs.rmSync(tmp, { force: true }) }
+}
+
+function writeScopes(dataDir, store) {
+  atomic(path.join(dataDir, 'scopes.json'), serializeScopes(store, dataDir))
 }
 
 function projectKey(cwd) {
@@ -242,7 +246,7 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
         const undo = editFuseProject?.(target, projectId)
         if (typeof undo === 'function') rollbacks.push(undo)
       }
-      atomic(path.join(dataDir, 'scopes.json'), JSON.stringify(store))
+      writeScopes(dataDir, store)
     } catch (error) {
       const errors = [error]
       for (const undo of rollbacks.reverse()) {
@@ -278,7 +282,7 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
       const scoped=!!(projectId||template)
       // Only publish the new member after its history is durable. A failed
       // write must not erase concurrent changes to other projects or sessions.
-      if(scoped)atomic(path.join(dataDir,'scopes.json'),JSON.stringify(store))
+      if(scoped)writeScopes(dataDir, store)
       let row
       try {
         row=await storage.createEmpty({id,cwd,created:Date.now(),title:typeof title==='string'?title.trim().slice(0,128):''})
@@ -287,7 +291,7 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
           const current=read(dataDir)
           delete current.members?.[key]
           delete current.sessions[key]
-          atomic(path.join(dataDir,'scopes.json'),JSON.stringify(current))
+          writeScopes(dataDir, current)
         }
         throw error
       }
@@ -323,8 +327,8 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
       const store = read(dataDir)
       // Keep the path pinned but revoke grants in every layer. Neither a
       // same-name fallback nor a later reinstall should regain prior access.
-      for (const config of [store.global, ...Object.values(store.projects), ...Object.values(store.sessions)]) {
-        const state = config.plugins?.[result.id]
+      for (const config of scopeConfigs(store)) {
+        const state = config?.plugins?.[result.id]
         if (!state?.path || path.relative(state.path, result.path)) continue
         state.ai = state.panel = false
       }
@@ -404,14 +408,13 @@ module.exports.forkScope = async (dataDir,source,id,publish) => {
   if(store.members?.[key]||store.sessions[key])throw Error('对话标识已存在')
   if(projectId)assign(store,id,projectId)
   if(session)store.sessions[key]=session
-  const file=path.join(dataDir,'scopes.json')
-  atomic(file,JSON.stringify(store))
+  writeScopes(dataDir, store)
   try {return {...await publish(projectId),projectId}}
   catch(error) {
     const current=read(dataDir)
     delete current.members?.[key]
     delete current.sessions[key]
-    atomic(file,JSON.stringify(current))
+    writeScopes(dataDir, current)
     throw error
   }
 }

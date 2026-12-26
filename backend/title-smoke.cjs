@@ -30,9 +30,7 @@ async function test(){
       if(body.model==='demo-root'||body.model==='demo-captain'){
         assert(body.tools?.length)
         const context=JSON.stringify(body.messages)
-        assert(context.includes(path.resolve(__dirname,'..').replaceAll('\\','/')+'，与对话工作目录无关'),
-          `missing Forge source guide on ${main+1}, tools=${body.tools.length}`)
-        assert.equal(context.split('npm run build 同步独立版').length,2)
+        assert.doesNotMatch(context,/同步独立版|勿直接修改发布副本|仅开发 revar_forge 自身时适用/)
         main++
         const last=body.messages.at(-1)
         if(last.role==='tool'){

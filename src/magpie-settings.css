@@ -6,6 +6,5 @@
 .pf-magpie article header{margin-bottom:6px}
 .pf-magpie button{display:inline-flex;align-items:center;gap:5px;padding:6px 10px;font-size:var(--compact-size)}
 .pf-magpie code{user-select:text;color:var(--text);font:var(--compact-size)/1.5 var(--mono)}
-.pf-magpie [data-status=current],.pf-magpie p[role=status]{color:var(--good)}
-.pf-magpie [data-status=conflict],.pf-magpie [role=alert]{color:var(--bad);user-select:text}
-.pf-magpie [data-status=outdated],.pf-magpie [data-status=legacy]{color:var(--accent)}
+.pf-magpie [data-status=current]{color:var(--good)}
+.pf-magpie [data-status=conflict],.pf-magpie [data-status=broken],.pf-magpie [role=alert]{color:var(--bad);user-select:text}

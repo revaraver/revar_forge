@@ -5,7 +5,7 @@ const { createProjectIndex } = require('./history.cjs')
 const { legacyBranch } = require('./history-pages.cjs')
 const { publicText, messageTimestamp } = require('./conversation-journal.cjs')
 const { openHermesBatch, checkHermes } = require('./hermes-history.cjs')
-const { validId } = require('../plugins/conversation-memo/archive.cjs')
+const { validId } = require('./agy-archive.cjs')
 
 // Same terminal assistant turns as forge_chat. publicText also checks the
 // journal envelope and the visibility of each individual text block.

@@ -9,13 +9,14 @@ if(parentPort && workerData?.conversationIndex) {
   const {saveContext,readContext}=require('./compaction-context-store.cjs')
   let db,queue=Promise.resolve(),failures=new Map()
   const primary=require('./conversation-primary.cjs')
-  async function run({action,text,full,id,ids,blobs,expected,empty,snapshot,query,fork}) {
-    if(action==='close') { db?.close();parentPort.close();return }
+  async function run({action,text,full,id,ids,blobs,stop,expected,empty,snapshot,query,fork}) {
+    if(action==='close')return db?.close()
     if(action==='search')return db?.matches(text)||[]
     if(action==='searchBody')return db.searchBody(query)
     if(action==='searchIndex')return db.searchIndex(query)
     if(action==='searchContext')return db.searchContext(query)
     db??=await (workerData.primary?primary.openPrimary(workerData):initialize(workerData))
+    if(action==='prepareHistory')return require('./history-projection.cjs').prepare(db,id)
     if(action==='optimize') {
       const result=await require('./optimize-storage.cjs').optimizeStorage(db,workerData)
       return {result,stats:db.stats()}
@@ -32,12 +33,13 @@ if(parentPort && workerData?.conversationIndex) {
       return db.remove(db.previewDelete([id]))
     }
     if(action==='retire') {
-      const errors=[]
+      const errors=[],cancelled=()=>Atomics.load(stop,0)!==0
       for(const sid of ids) {
-        try { primary.retire(db,workerData,sid) }
+        if(cancelled())break
+        try { primary.retire(db,workerData,sid,false,cancelled) }
         catch(e) { failures.set(sid,e.message);errors.push([sid,e.message]) }
       }
-      if(blobs&&!failures.size)primary.collectBlobs(db,workerData)
+      if(blobs&&!failures.size&&!cancelled())primary.collectBlobs(db,workerData,cancelled)
       return errors
     }
     const {sources,errors,failures:current}=await db.sync(workerData,full)
@@ -45,14 +47,19 @@ if(parentPort && workerData?.conversationIndex) {
     return {sources,stats:db.stats(),failures,error:errors.slice(0,3).join(' · '),pending:errors.length}
   }
   parentPort.on('message',request=>{
-    queue=queue.then(()=>run(request)).then(value=>parentPort.postMessage({seq:request.seq,value}),
-      error=>parentPort.postMessage({seq:request.seq,error:error.message}))
+    queue=queue.then(async()=>{
+      try {parentPort.postMessage({seq:request.seq,value:await run(request)})}
+      catch(error) {parentPort.postMessage({seq:request.seq,error:error.message})}
+      finally {if(request.action==='close')parentPort.close()}
+    })
   })
 }
 
 module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()=>{}}) {
   const primary=!!legacyDir, pins=new Set(), removing=new Set(), restoring=new Set()
-  let nativeClients=0, cleanup=Promise.resolve(), failures=new Map(), globalError='', optimizing=false
+  const started=Date.now(),recent=new Map(),idleMs=5*60000
+  let nativeClients=0, cleanup, failures=new Map(), globalError='', optimizing=false
+  let draining=false,probe,retiring
   const file=path.join(dataDir,'conversations.sqlite')
   let state={mode:'initializing',file,pending:1},records=new Map(),seq=0,active,closing=false,timer,dirty=false,deep=false,watcher,dead
   const requests=new Map()
@@ -78,6 +85,7 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
     return req.promise
   }
   async function checkpoint(full=false) {
+    if(closing)return active
     // A forced checkpoint subsumes any sweep already scheduled by fs.watch.
     clearTimeout(timer);timer=null
     deep||=full
@@ -105,7 +113,7 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
     return active
   }
   function schedule(full=true,delay=1800) {
-    if(closing||dead)return
+    if(draining||dead)return
     deep||=full
     if(timer&&delay)return
     clearTimeout(timer)
@@ -119,9 +127,10 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
     watcher=fs.watch(sessionDir,{recursive:true,persistent:false},()=>schedule(true,12000))
     watcher.on('error',()=>watcher.close())
   } catch { /* periodic sweep remains available */ }
-  const sweep=setInterval(()=>primary?void sweepIdle():schedule(true,0),60000).unref()
+  const sweep=setInterval(()=>primary?void sweepIdle(true):schedule(true,0),60000).unref()
   const ready=checkpoint(true)
   function ensureReady() {
+    if(closing)throw Error('对话存储正在关闭')
     if(primary&&state.mode!=='sqlite')throw Error(state.error||'正在准备对话数据库')
   }
   async function checkout(id) {
@@ -130,38 +139,79 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
     if(!primary)return
     if(removing.has(id))throw Error('正在删除此对话')
     const entry=[...records.values()].find(r=>r.row.id===id)
-    if(entry&&fs.existsSync(entry.row.file)&&stamp(fs.statSync(entry.row.file))!==entry.stamp)await checkpoint(true)
+    if(failures.has(id)||(entry&&fs.existsSync(entry.row.file)&&stamp(fs.statSync(entry.row.file))!==entry.stamp))await checkpoint(true)
     ensureReady()
     if(removing.has(id))throw Error('正在删除此对话')
+    if(failures.has(id))throw Error(`会话未同步 · ${failures.get(id)}。已保留工作副本，请修复后重试。`)
+    recent.set(id,Date.now())
     return request('checkout',{id})
   }
-  async function reclaim() {
-    if(!primary||nativeClients||dead)return
+  function unpin(id) {
+    if(pins.delete(id))recent.set(id,Date.now())
+  }
+  function setDraining(value) {
+    if(draining===value)return
+    draining=value
+    if(!value)return schedule(true,0)
+    // OMP may still be flushing. Fold its close events into the final sync.
+    clearTimeout(timer);timer=null
+    probe?.abort()
+    if(retiring)Atomics.store(retiring,0,1)
+  }
+  async function reclaim(periodic) {
+    if(draining||nativeClients||dead)return
     await checkpoint(true)
-    if(state.mode!=='sqlite'||globalError||nativeClients)return
-    const synced=records, blobs=!failures.size&&!pins.size
-    const ids=[]
+    if(draining||state.mode!=='sqlite'||globalError||nativeClients)return
+    const cutoff=Date.now()-idleMs
+    // Keep inherited copies through startup and allow a quick reopen after release.
+    if(periodic&&started>cutoff)return
+    for(const [id,time] of recent)if(time<=cutoff)recent.delete(id)
+    const synced=records,ids=[]
+    let blobs=!failures.size&&!pins.size
     for(const {row} of synced.values()) {
-      if(!failures.has(row.id)&&!pins.has(row.id)&&fs.existsSync(row.file))ids.push(row.id)
+      if(failures.has(row.id)||pins.has(row.id))continue
+      if(periodic&&recent.has(row.id)){blobs=false;continue}
+      const stat=fs.lstatSync(row.file,{throwIfNoEntry:false})
+      if(!stat)continue
+      if(periodic&&stat.mtimeMs>cutoff){blobs=false;continue}
+      ids.push(row.id)
     }
-    const {held,unknown}=await require('./conversation-primary.cjs').leases(ompPath,ids)
-    if(nativeClients||dead||active||synced!==records)return
-    const idle=ids.filter(id=>!held.has(id)&&!unknown.has(id)&&!pins.has(id))
-    const collect=blobs&&!pins.size&&!held.size&&!unknown.size
+    if(!ids.length&&!blobs)return
+    probe=new AbortController()
+    const {held,unknown}=await require('./conversation-primary.cjs').leases(ompPath,ids,false,probe.signal)
+    if(probe.signal.aborted||draining||nativeClients||dead||active||synced!==records)return
+    const idle=ids.filter(id=>!held.has(id)&&!unknown.has(id)&&!pins.has(id)&&!(periodic&&recent.has(id)))
+    const collect=blobs&&!pins.size&&idle.length===ids.length&&!held.size&&!unknown.size
     if(!idle.length&&!collect)return
-    const errors=await request('retire',{ids:idle,blobs:collect})
+    // Synchronous hash checks in the writer cannot receive a cancellation message.
+    retiring=new Int32Array(new SharedArrayBuffer(4))
+    const errors=await request('retire',{ids:idle,blobs:collect,stop:retiring})
     if(errors.length) {
       for(const [id,message] of errors)failures.set(id,message)
       state={...state,error:state.error||errors[0][1],pending:failures.size}
     }
   }
-  function sweepIdle() {
-    if(!primary||closing)return cleanup
-    cleanup=cleanup.then(reclaim).catch(error=>{
+  function sweepIdle(periodic=false) {
+    if(!primary||draining)return Promise.resolve()
+    if(periodic&&cleanup)return cleanup
+    const pending=(cleanup||Promise.resolve()).then(()=>reclaim(periodic)).catch(error=>{
+      if(probe?.signal.aborted)return
       globalError=error.message
       state={...state,error:globalError,pending:failures.size+1}
+    }).finally(()=>{
+      probe=retiring=null
+      if(cleanup===pending)cleanup=null
     })
-    return cleanup
+    return cleanup=pending
+  }
+  async function finish() {
+    setDraining(true);watcher?.close();clearInterval(sweep)
+    if(dead)return
+    // The writer serializes the last sync behind any in-flight file operation.
+    // A lease probe has no writes and must not delay shutdown.
+    await checkpoint(true)
+    if(state.error)console.warn('对话库待下次启动重试',state.error)
+    await request('close').catch(error=>console.warn('关闭对话库失败',error.message))
   }
   function ensureRemovable(id) {
     ensureReady()
@@ -170,7 +220,11 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
     if(closing||active||nativeClients||pins.has(id))throw Error('此对话仍被占用或未归档，请稍后重试')
   }
   return {
-    ready,checkpoint,schedule,primary,checkout,sweepIdle,
+    ready,checkpoint,schedule,primary,checkout,sweepIdle,setDraining,
+    async prepareHistory(id) {
+      await ready;ensureReady()
+      return request('prepareHistory',{id})
+    },
     async optimize(isBusy=()=>false) {
       if(optimizing)throw Error('正在优化对话数据库，请稍候')
       function ensureIdle() {
@@ -254,7 +308,7 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
       } finally { removing.delete(id) }
     },
     pin(id){if(primary)pins.add(id)},
-    unpin(id){pins.delete(id)},
+    unpin,
     async nativeStart(ids) {
       nativeClients++
       try {
@@ -263,7 +317,7 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
         for(const id of selected)if(!pins.has(id))await checkout(id)
       } catch(e) {nativeClients--;throw e}
     },
-    async nativeEnd(){nativeClients--;if(nativeClients)await checkpoint(true);else await sweepIdle()},
+    async nativeEnd(){nativeClients--;await checkpoint(true)},
     catalog(){ensureReady();return [...records.values()]},
     status:()=>({...state,primary,nativeClients,pending:state.pending||Number(!!active)}),
     record(file,stat) {const r=records.get(file);return r?.stamp===stamp(stat)?r:undefined},
@@ -301,17 +355,9 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
       return request('search',{text}).catch(()=>[])
     },
     observe(event) {
-      if(primary && event.type==='nativeMode' && !event.mode && event.sid){pins.delete(event.sid);void sweepIdle()}
+      if(primary && event.type==='nativeMode' && !event.mode && event.sid){unpin(event.sid);schedule(true,0)}
       if(event.type==='worker'&&(event.closed||!event.busy)||event.type==='rpc'&&event.frame?.type==='session_settled')schedule(true,0)
     },
-    async close() {
-      closing=true;watcher?.close();clearInterval(sweep);clearTimeout(timer)
-      if(dead)return
-      await cleanup
-      if(primary)await reclaim().catch(e=>{state={...state,error:e.message}})
-      else await checkpoint(true)
-      if(state.error)console.warn('对话库待下次启动重试',state.error)
-      await request('close').catch(()=>{})
-    }
+    close(){return closing ||= finish()}
   }
 }

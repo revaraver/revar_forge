@@ -71,6 +71,13 @@
 & .op-warn { color: var(--bad); }
 .op-import { background: var(--selected); }
 .op-import .op-buttons { justify-content: flex-end; flex-wrap: wrap; }
+.op-top > .op-buttons { flex-wrap: wrap; }
+.op-btn[aria-expanded=true] { color: var(--accent); background: var(--selected); }
+.op-repositories { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: var(--surface); }
+.op-repositories form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.op-repositories input { flex: 1 1 210px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--panel); font-size: var(--compact-size); }
+.op-repositories .op-path > span { flex: 1 1 180px; }
+.op-repositories .op-resource > p { padding-block: 8px; }
 .op-resource { padding-inline: 12px; }
 & .op-resource h4 { border-top: none; margin-inline: -12px; padding: 8px 12px; font-weight: 550; background: var(--surface); }
 .op-diagnostics .op-entry { padding: 7px 0; font-size: var(--compact-size); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; user-select: text; }

@@ -1,35 +1,25 @@
 'use strict'
-const fs = require('node:fs')
-const path = require('node:path')
-function template() {
-  const icon = fs.readFileSync(path.join(__dirname,'../../artwork/brand/echo.svg'),'base64')
-  return fs.readFileSync(path.join(__dirname,'forge.agent.mjs'),'utf8')
-    .replace('__FORGE_ICON__','data:image/svg+xml;base64,'+icon)
-}
-const agentDir=storage=>path.join(storage,'home','.omp','agent')
-function adapter(storage, source=template()) {
-  if (!path.isAbsolute(storage) || /[$\r\n]/.test(storage)) throw Error('请为 Magpie 指定不含变量的绝对路径')
-  const dir = agentDir(storage).split(path.sep).join('/')
-  return source.replace("'__FORGE_AGENT_DIR__'",()=>JSON.stringify(dir))
-}
-
-// Run with the packaged Node outside Magpie. Neither plugin registration nor
-// generating this file needs to launch Forge or initialize its user database.
-function generate(base, storage=path.resolve(base,'..','revar_forge-data')) {
-  const source=fs.readFileSync(path.join(base,'resources/forge.agent.mjs.in'),'utf8')
-  const text=adapter(storage,source)
-  const relative=path.relative(base,storage)
-  if (!path.isAbsolute(relative) && relative!=='..' && !relative.startsWith('..'+path.sep)) throw Error('独立数据必须放在程序包之外')
+// Only render a template supplied by the user. Never execute it here.
+const fs=require('node:fs')
+const path=require('node:path')
+function generate(source,storage){
+  if(!source||!path.isAbsolute(storage)||/[$\r\n]/.test(storage))throw Error('请指定本地适配器模板和绝对数据路径')
   const file=path.join(storage,'forge.agent.mjs')
-  fs.mkdirSync(agentDir(storage),{recursive:true})
-  try { fs.writeFileSync(file,text,{flag:'wx'}) } catch (error) {
-    if (error.code!=='EEXIST') throw error
-    if (!fs.lstatSync(file).isFile() || fs.readFileSync(file,'utf8')!==text) throw Error('已保留现有适配器。请先移走后重新生成 '+file)
+  const dir=path.join(storage,'home','.omp','agent').split(path.sep).join('/')
+  const template=fs.readFileSync(source,'utf8')
+  if(!template.includes("'__FORGE_AGENT_DIR__'"))throw Error('模板缺少 Forge 配置路径标记')
+  const content=template.replace("'__FORGE_AGENT_DIR__'",()=>JSON.stringify(dir))
+  fs.mkdirSync(storage,{recursive:true})
+  try {fs.writeFileSync(file,content,{flag:'wx'})}catch(error){
+    if(error.code!=='EEXIST')throw error
+    if(!fs.lstatSync(file).isFile()||fs.readFileSync(file,'utf8')!==content)throw Error('已保留现有适配器 '+file)
   }
   return file
 }
-if (require.main===module) {
-  const file=generate(__dirname,process.env.FORGE_PRIVATE_ROOT)
-  console.log("magpie plugin add '"+file.replaceAll("'","''")+"'")
+if(require.main===module){
+  const storage=process.env.FORGE_PRIVATE_ROOT??path.resolve(__dirname,'..','revar_forge-data')
+  const rel=path.relative(__dirname,storage)
+  if(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep))throw Error('数据必须放在程序包之外')
+  console.log(generate(process.argv[2],storage))
 }
-module.exports = {adapter,template,generate}
+module.exports={generate}

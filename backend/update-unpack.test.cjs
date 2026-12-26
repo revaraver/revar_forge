@@ -58,9 +58,6 @@ function release(){
     'v8_context_snapshot.bin':'v8','locales/en-US.pak':'locale','node_modules/diff/libcjs/index.js':'diff',
     'node_modules/diff/package.json':'{}','node_modules/node-pty/package.json':'{}',
     'node_modules/node-pty/lib/index.js':'pty','node_modules/node-pty/prebuilds/win32-x64/conpty.node':'conpty',
-    'plugins/local-comfyui/templates/voices.json':'[]',
-    'plugins/desktop-context/sidecars/context/sidecar.json':'{"has_web_ui":true}',
-    'plugins/project-archive/sidecars/projects/index.html':'<main>Projects</main>'
   }
   const engine=(name,value)=>{
     files['runtime/'+name]=value
@@ -80,7 +77,7 @@ function fixture(t,files,extra=[]){
   return {work,manifest:{version,size:bytes.length}}
 }
 
-const windows={skip:process.platform!=='win32',concurrency:4}
+const windows={skip:process.platform!=='win32',concurrency:Math.min(24,os.availableParallelism())}
 test('从带空格与非 ASCII 字符的工作目录解包，保留主包及完整运行时',windows,async t=>{
   const files=release()
   files.Notice='Gemma is provided under and subject to the Gemma Terms of Use found at gemma.ai/resources/terms\n'
@@ -100,8 +97,9 @@ test('在写入首个文件前拒绝危险条目与用户数据',windows,async t
     ['设备数字别名',['revar_forge/backend/COM¹.log']],['尾点',['revar_forge/backend/bad.']],
     ['短文件名',['revar_forge/backend/LOCA~1.CJS']],['符号链接',['revar_forge/backend/link','../../outside',0xa1ff0000]],
     ['重解析点',['revar_forge/backend/link/','',0x410]],['重复文件',['revar_forge/backend/engine.cjs','new']],
-    ['大小写冲突',['revar_forge/backend/ENGINE.cjs','new']],['父目录大小写冲突',['revar_forge/plugins/Dir/a'],['revar_forge/plugins/dir/b']],
-    ['父路径是文件',['revar_forge/backend/engine.cjs/sub']],['隐式目录被文件覆盖',['revar_forge/plugins/sub/a'],['revar_forge/plugins/sub']],
+    ['大小写冲突',['revar_forge/backend/ENGINE.cjs','new']],['父目录大小写冲突',['revar_forge/dist-v2/Dir/a'],['revar_forge/dist-v2/dir/b']],
+    ['父路径是文件',['revar_forge/backend/engine.cjs/sub']],['隐式目录被文件覆盖',['revar_forge/dist-v2/sub/a'],['revar_forge/dist-v2/sub']],
+    ['随包插件',['revar_forge/plugins/extra/plugin.json']],['旧适配器',['revar_forge/resources/forge.agent.mjs.in']],
     ['覆盖桌面入口',['revar_forge/resources/app.asar']],['更新钩子',['revar_forge/.forge-update/launch.cjs']],
     ['通知文件大小写错误',['revar_forge/NOTICE']],['通知文件带扩展名',['revar_forge/Notice.txt']],
     ['伪装成通知的程序',['revar_forge/Notice.exe']],['通知文件被用作目录',['revar_forge/Notice/desktop.cjs']],

@@ -1,5 +1,17 @@
 .pf-shade,.hub-shade{position:fixed;inset:36px 0 0;display:grid;place-items:center;z-index:110;background:#0008}
 .pf-scroll{contain:layout paint;scrollbar-gutter:stable}
+.pf-about>header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-radius:10px;background:var(--side);border:1px solid var(--line)}
+.pf-about>header img{width:48px;height:48px}
+.pf-about>header strong{font-size:calc(var(--ui-size) + 6px);font-weight:600}
+.pf-about>header p{margin:1px 0 0}
+.pf-about>header button,.pf-about>nav button{display:flex;align-items:center;gap:8px;font-size:var(--compact-size);white-space:normal}
+.pf-about>header button{margin-left:auto;color:var(--muted);padding:6px}
+.pf-about>nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:8px;margin-top:12px}
+.pf-about>nav button{justify-content:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:8px;text-align:left;overflow-wrap:anywhere}
+.pf-about>nav small{display:block;color:var(--muted);font-size:var(--small-size);user-select:text}
+.pf-about>nav svg:last-child,.pf-about>header button svg{margin-left:auto;width:13px;height:13px;color:var(--muted)}
+.pf-about>nav button:hover,.pf-about>header button:hover{background:var(--hover);color:var(--text)}
+.pf-about>footer{margin-top:16px;color:var(--muted);font-size:var(--small-size)}
 .pf-font-sample{display:block;color:var(--text);font-size:var(--ui-size);line-height:var(--chat-line);margin-bottom:3px}
 .pf-control input.pf-font-input{width:200px;max-width:100%}
 .pf-control:has(>select[aria-label="启动权限"]){flex-shrink:0}

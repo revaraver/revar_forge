@@ -19,9 +19,9 @@ try {
     $names=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $paths=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
     $dirs=[Collections.Generic.List[string]]::new()
-    $trees='artwork','backend','dist-v2','locales','node_modules','plugins','resources','runtime','src'
+    $trees='artwork','backend','dist-v2','locales','node_modules','resources','runtime','src'
     $files=@(
-      '.forge-standalone','desktop.cjs','preload.cjs','panel-preload.cjs','package.json','fomp.cmd','rf.cmd','fomp.cjs','magpie-adapter.cjs',
+      '.forge-standalone','desktop.cjs','preload.cjs','panel-preload.cjs','package.json','fomp.cmd','rf.cmd','fomp.cjs',
       'LICENSE','Notice','README.md','THIRD_PARTY_NOTICES.txt','LICENSE.electron','LICENSES.chromium.html','version','revar_forge.exe',
       'chrome_100_percent.pak','chrome_200_percent.pak','d3dcompiler_47.dll','dxcompiler.dll','dxil.dll','ffmpeg.dll','icudtl.dat',
       'libEGL.dll','libGLESv2.dll','resources.pak','snapshot_blob.bin','v8_context_snapshot.bin','vk_swiftshader_icd.json','vk_swiftshader.dll','vulkan-1.dll'
@@ -67,9 +67,8 @@ try {
       # Restrict configuration-bearing directories to shipped program resources.
       $rel=$name.Substring('revar_forge/'.Length)
       if (($parts[1] -eq 'runtime' -and $rel -cnotmatch '\Aruntime/(lock\.json|pinned\.yml|forge-compaction\.ts|node/(node\.exe|LICENSE)|omp/(fomp\.exe|LICENSE))\z') -or
-          ($parts[1] -eq 'resources' -and $rel -cnotmatch '\Aresources/(app/(launch\.cjs|package\.json)|forge\.agent\.mjs\.in)\z') -or
-          ($parts[1] -eq 'backend' -and $rel -cnotmatch '\Abackend/[a-z][a-z0-9-]*\.(cjs|mjs|ts)\z') -or
-          ($parts[1] -eq 'plugins' -and $rel -match '\.json\z' -and $rel -cnotmatch '/(plugin|mcp|sidecar|resources|settings-zh-dict|templates/[\w-]+)\.json\z')) {
+          ($parts[1] -eq 'resources' -and $rel -cnotmatch '\Aresources/app/(launch\.cjs|package\.json)\z') -or
+          ($parts[1] -eq 'backend' -and $rel -cnotmatch '\Abackend/[a-z][a-z0-9-]*\.(cjs|mjs|ts)\z')) {
         throw '更新包包含非发布资源'
       }
     }

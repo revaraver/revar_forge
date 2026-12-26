@@ -9,7 +9,7 @@ test('局部编辑距离允许替换、插入和省略，返回原文范围，�
   assert.equal(game.find('山下小镇漫长的冒险之旅'),null)
   const name=nearMatcher('CloudMap')
   for (const variant of ['Cloud-Map','CludMap','cloudMAP','CloXdMap']) {
-    const match=name.find(`D:/git/${variant}/tools`)
+    const match=name.find(`sample/${variant}/tools`)
     assert.deepEqual(match,{matchedText:variant,distance:variant==='cloudMAP'?0:1,start:7})
   }
   assert.equal(name.find('MAPcloud'),null)

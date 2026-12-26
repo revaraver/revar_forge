@@ -54,6 +54,52 @@ export function PluginDirectories({ scope, config, layers, update, toast, disabl
   </div>
 }
 
+function PluginRepositories({ repositories, setRepositories, disabled, run, choose }) {
+  const [address, setAddress] = useState('')
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+  function manage(action, source) {
+    run(async () => {
+      if (action === 'add' && !source) {
+        source = await call('pick', { kind: 'folder' })
+        if (!source) return
+      }
+      setStatus({ add: '正在添加仓库…', refresh: '正在刷新仓库…', remove: '正在移除记录…' }[action])
+      setError('')
+      try {
+        const result = await call('pluginRepositories', { action, source })
+        setRepositories(result.repositories)
+        if (action === 'add' && source === address.trim()) setAddress('')
+      } catch (e) { setError(e.message) }
+      finally { setStatus('') }
+    })
+  }
+  return <section className="op-repositories" aria-label="插件仓库" aria-busy={!!status}>
+    <p>仓库地址仅保存在本机，相对路径从数据目录 data 算起。私有仓库请先用 Git 或 gh 登录 GitHub，地址中请勿填写令牌。</p>
+    <form onSubmit={e => { e.preventDefault(); manage('add', address.trim()) }}>
+      <button type="button" className="op-btn" disabled={disabled} onClick={() => manage('add')}><FolderOpen size={14}/>添加本机目录</button>
+      <input type="text" aria-label="仓库地址或路径" placeholder="https://github.com/owner/repo 或本机路径" autoComplete="off" spellCheck={false}
+        required disabled={disabled} value={address} onChange={e => setAddress(e.target.value)}/>
+      <button type="submit" className="op-btn" disabled={disabled || !address.trim()}>添加仓库</button>
+    </form>
+    {status && <p role="status">{status}</p>}
+    {error && <p className="op-warn" role="alert">{error}</p>}
+    {!status && !error && !repositories.length && <p>尚未添加插件仓库。添加和刷新不会安装或启用插件。</p>}
+    {repositories.map(({source, root, plugins, error}) => <article className="op-resource" key={source}>
+      <h4 className="op-path"><span><code title={root}>{source}</code> · {plugins.length} 个插件</span>
+        <button type="button" className="op-btn" disabled={disabled} onClick={() => manage('refresh', source)}><RefreshCw size={13}/>刷新</button>
+        <button type="button" className="op-btn" disabled={disabled} title="仅移除仓库记录，保留文件和已安装的插件" onClick={() => manage('remove', source)}>移除</button>
+      </h4>
+      {error && <p className="op-warn" role="alert">{error}</p>}
+      {plugins.map(plugin => <div className="op-resource-row" key={plugin.path}>
+        <Puzzle size={14}/><div className="op-copy"><strong>{plugin.title}</strong>
+          <small title={plugin.path}>{plugin.id}{plugin.version && ` · v${plugin.version}`}</small></div>
+        <button type="button" className="op-btn" disabled={disabled} onClick={() => choose(plugin.path)}><Import size={13}/>导入</button>
+      </div>)}
+    </article>)}
+  </section>
+}
+
 function UninstallCopy({ plugin, disabled, onConfirm }) {
   const [confirming, setConfirming] = useState(false)
   if (!confirming) return <button type="button" className="op-btn" disabled={disabled}
@@ -93,10 +139,10 @@ function OmpResourceMigration({ disabled, run, refresh }) {
   const { preview, includeFingerprintRewrite } = request || report
   return <section className="op-import" aria-label="从原版 OMP 迁移" aria-busy={!!request}>
     <strong>{preview ? '迁移预览' : request ? '正在安装…' : '迁移结果'}</strong>
-    {preview && report?.legacyAvailable === false && <p>未找到原版 OMP 配置目录。仍可安装下方的内置可选扩展。</p>}
+    {preview && report?.legacyAvailable === false && <p>未找到原版 OMP 配置目录。仍可安装下方的本机可选扩展。</p>}
     <p>这里只补齐缺失文件，保留受管压缩和个人配置。新安装的扩展在下次启动会话进程时加载。</p>
     {report?.entries.some(item => item.kind === 'skill') && <p>只导入清单内的技能，过滤已识别的凭据和旧宿主路径。请先确认来源可信。</p>}
-    {preview && <label><input type="checkbox" checked={includeFingerprintRewrite} disabled={disabled}
+    {preview && report?.entries.some(item => item.path === 'extensions/krill-gemini-prompt.ts') && <label><input type="checkbox" checked={includeFingerprintRewrite} disabled={disabled}
       onChange={e => migrate(true, e.target.checked)} /> 同时安装 krill-gemini-prompt，允许它改写模型请求（可选）</label>}
     {request ? <p role="status">{preview ? '正在读取迁移预览…' : '正在复制缺失的文件…'}</p> : <>
       <p role="status">{preview ? `待复制 ${report.entries.filter(item => item.status === 'would-copy').length}` : `已复制 ${report.summary.copied}`}
@@ -143,6 +189,7 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
   const [error, setError] = useState('')
   const [serial, setSerial] = useState(0)
   const [pending, setPending] = useState(null)
+  const [repositories, setRepositories] = useState(null)
   const [dirty, setDirty] = useState(false)
   const id = session?.id, cwd = session?.cwd, sid = session?.sid, projectId = session?.projectId
   const current = layers[scope] || {}
@@ -158,7 +205,8 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
       // Inspect only the private engine's user extension directory. Do not import modules to list them.
       if (data.standalone) {
         try {
-          const {privateAgent, standalone} = await call('info')
+          const {privateAgent, standalone, ompResourceMigration} = await call('info')
+          data.ompResourceMigration = ompResourceMigration
           if (standalone && privateAgent) data.extensions = (await call('paths', {cwd:privateAgent, path:'extensions'}))
             .filter(file => !file.dir && /\.(ts|js)$/.test(file.name) && !file.name.startsWith('.'))
         } catch { data.extensionError = '无法读取独立版 OMP 扩展目录' }
@@ -196,11 +244,19 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
       refresh()
     })
   }
-  function choose() {
+  function toggleRepositories() {
+    if (repositories) return setRepositories(null)
     run(async () => {
-      const path = await call('pick', { kind: 'folder' })
+      const result = await call('pluginRepositories', { action: 'list' })
+      setRepositories(result.repositories)
+    })
+  }
+  function choose(source) {
+    run(async () => {
+      const path = source || await call('pick', { kind: 'folder' })
       if (!path) return
       const item = await call('pluginImport', { id: sid || id, path })
+      setRepositories(null)
       setPending(item)
     })
   }
@@ -277,7 +333,7 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
     </div>
   }
   const hasPanel = p => p.nativeMemo || p.panels.length > 0
-  const panelEnabled = p => p.nativeMemo ? config.plugins?.[p.id]?.panel !== false : p.panel
+  const panelEnabled = p => p.panel
   function pluginRow(p) {
     const items = kinds.flatMap(k => p[k])
     const memo = p.nativeMemo && catalog.panels.find(isMemoPanel)
@@ -407,10 +463,15 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
         onClick={() => { setPage(key); setFilter('all'); setQuery('') }}><Icon size={14} />{label}</button>)}</div>
       <div className="op-buttons">
         <button type="button" className="op-icon" title="重新扫描" aria-label="重新扫描" onClick={refresh} disabled={disabled}><RefreshCw size={14} /></button>
-        {page === 'plugins' && <button type="button" className="op-btn" onClick={choose} disabled={disabled}><Import size={14} />导入目录</button>}
+        {page === 'plugins' && <>
+          <button type="button" className="op-btn" aria-expanded={!!repositories} disabled={disabled || !!pending}
+            onClick={toggleRepositories}><Boxes size={14}/>插件仓库</button>
+          <button type="button" className="op-btn" onClick={() => choose()} disabled={disabled}><Import size={14} />导入目录</button>
+        </>}
       </div>
     </div>
-    {page === 'resources' && scope === 'global' && catalog?.standalone === true &&
+    {page === 'plugins' && repositories && <PluginRepositories {...{repositories, setRepositories, disabled, run, choose}}/>}
+    {page === 'resources' && scope === 'global' && catalog?.ompResourceMigration === true &&
       <OmpResourceMigration {...{ disabled, run, refresh }} />}
     {pending && <div className="op-import"><strong>{pending.title}</strong><code>{pending.path}</code>
       <p>引用会使用原目录。安装会将文件复制到 Forge 用户目录，保留原件。选定的来源会在{scopeTitle[scope]}关闭面板和 AI，启用前请确认来源可信，AI 工具可能运行本地命令。</p>
@@ -432,7 +493,7 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
             .map(([key, value]) => <option value={key} key={key}>{value}</option>)}
         </select></div>
       <p className="op-hint"><ShieldCheck size={14} />{scope === 'global' ? '项目和会话默认跟随全局配置。下级单独修改的选项会保留。' : scope === 'project' ? '本项目逐层继承上级和全局配置。单独修改的选项会应用于项目内的会话。' : '会话优先继承项目，项目未设置的选项跟随全局。修改只影响当前会话。'}</p>
-      {page === 'resources' && <p>{catalog?.standalone && 'Forge 自动安装并更新中文设置、词典和 Strata 原生视频，保留自行修改的文件，无需安装原版 OMP。'}这里列出已安装的扩展，新会话进程启动时加载。Forge 插件提供的技能和工具在对应插件下管理。</p>}
+      {page === 'resources' && <p>这里列出已安装的扩展，新会话进程启动时加载。Forge 插件提供的技能和工具在对应插件下管理。</p>}
     </>}
     <div className="op-reload"><span>{dirty ? '配置已更新。' : ''}AI 变更在下次连接时生效。</span>
       {id && session?.source !== 'omp-legacy' && session?.source !== 'agy' && <button type="button" className="op-btn" disabled={disabled} onClick={reload}><RefreshCw size={13} />重载当前会话</button>}</div>

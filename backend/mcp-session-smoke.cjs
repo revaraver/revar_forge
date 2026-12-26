@@ -3,6 +3,8 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=
 const {once}=require('node:events'),assert=require('node:assert/strict')
 const {privateProfile,openDaemon,until}=require('./empty-chat-smoke.cjs')
 async function main(){
+  const plugin='director-hub-agent',source=path.resolve(__dirname,'../plugins',plugin)
+  if(!fs.existsSync(source))return console.log(`Skipped MCP session integration: optional ${plugin} is not installed`)
   const original=process.cwd(),base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-mcp-session-'))
   const data=path.join(base,'data'),cwd=path.join(base,'project'),work=path.join(base,'work')
   const dummy=net.createServer(s=>s.destroy())
@@ -13,10 +15,11 @@ async function main(){
     privateProfile(base,cwd,data,Number(port))
     Object.assign(process.env,{FLOW_MCP_PORT:port,FORGE_DIRECTOR_PORT:port,FORGE_COMFY_PORT:port})
     daemon=await openDaemon(data,()=>{})
-    const {call}=daemon,plugin='director-hub-agent'
+    const {call}=daemon
     const {projectId}=await call('projectEdit',{action:'create',name:'MCP',cwd})
     const {id}=await call('createEmptyConversation',{cwd,projectId})
-    const dir=path.resolve(__dirname,'../.forge-runtime-standalone/plugins',plugin)
+    const {path:dir}=await call('pluginInstall',{path:source})
+    assert.equal(dir,path.join(data,'plugins',plugin))
     const set=ai=>call('scopeUpdate',{id,cwd,scope:'session',patch:{pluginDirs:{work},plugins:{[plugin]:{ai,path:dir}}}})
     const overview=()=>call('mcpOverview',{id,cwd})
     const director=data=>data.sessions.find(s=>s.id===id)?.servers?.find(s=>s.name==='director')

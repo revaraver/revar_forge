@@ -12,6 +12,7 @@ const { setTimeout: delay } = require('node:timers/promises')
 
 const flow = 'google-flow-agent', director = 'director-hub-agent'
 const plugins = resolve(__dirname, '../plugins')
+const optional = id => ({ skip: !fs.existsSync(join(plugins,id)) && `Optional plugin ${id} is not installed` })
 async function freePort() {
   const socket = net.createServer().listen(0, '127.0.0.1')
   await once(socket, 'listening')
@@ -81,18 +82,18 @@ async function fixture(t, id) {
   return { root, work, url, port, env, launch, ready, stop, invoke }
 }
 
-test('Forge studio manifests and standalone discovery', async () => {
-  for (const [id, port] of [[flow,8787],[director,17920]]) {
-    const { webService } = require(join(plugins,id,'plugin.json'))
-    assert.deepEqual(webService, { port, entry:'studio.mjs', health:'/api/health' })
-    assert.ok(fs.statSync(join(plugins,id,webService.entry)).isFile())
-  }
+for (const [id, port] of [[flow,8787],[director,17920]]) test(`${id} studio manifest`, optional(id), () => {
+  const { webService } = require(join(plugins,id,'plugin.json'))
+  assert.deepEqual(webService, { port, entry:'studio.mjs', health:'/api/health' })
+  assert.ok(fs.statSync(join(plugins,id,webService.entry)).isFile())
+})
+test('Flow standalone discovery', optional(flow), async () => {
   const { defaultEntry } = await import(pathToFileURL(join(plugins,flow,'config.mjs')))
   assert.equal(defaultEntry(), resolve(plugins,'../../flow-mcp/dist/index.js'))
   assert.equal(defaultEntry(resolve(plugins,'../.forge-runtime-standalone')), defaultEntry())
 })
 
-test('director UI and MCP share plans, all stages and knowledge without importing old data', async t => {
+test('director UI and MCP share plans, all stages and knowledge without importing old data', optional(director), async t => {
   const { work, url, port, env, launch, ready, stop, invoke } = await fixture(t,director)
   function call(name, args) {
     const input = JSON.stringify({ id:1, jsonrpc:'2.0', method:'tools/call', params:{ name, arguments:args } }) + '\n'
@@ -144,7 +145,7 @@ test('director UI and MCP share plans, all stages and knowledge without importin
   await stop(other,true)
 })
 
-test('Flow fallback and override use identical port, workspace and output in Studio and MCP', async t => {
+test('Flow fallback and override use identical port, workspace and output in Studio and MCP', optional(flow), async t => {
   const { root, url, port, env, work, invoke, launch, ready, stop } = await fixture(t,flow)
   const copy = join(root,'forge','plugins',flow)
   fs.cpSync(join(plugins,flow),copy,{ recursive:true })
@@ -186,7 +187,7 @@ test('Flow fallback and override use identical port, workspace and output in Stu
   assert.match(invoke('').stderr,/FORGE_FLOW_ENTRY/)
 })
 
-for (const id of [flow,director]) test(`${id} rejects invalid service ports before writing`, async t => {
+for (const id of [flow,director]) test(`${id} rejects invalid service ports before writing`, optional(id), async t => {
   const { env, work, invoke, root } = await fixture(t,id)
   env.FORGE_SERVICE_PORT = '65536'
   if (id === flow) env.FORGE_FLOW_ENTRY = join(root,'offline.cjs')
@@ -194,7 +195,7 @@ for (const id of [flow,director]) test(`${id} rejects invalid service ports befo
   assert.deepEqual(fs.readdirSync(work),[])
 })
 
-test('installed Flow Studio serves its actual HTML alongside an MCP handshake', {skip:process.env.FORGE_TEST_INSTALLED_FLOW !== '1'}, async t => {
+test('installed Flow Studio serves its actual HTML alongside an MCP handshake', {skip:optional(flow).skip || process.env.FORGE_TEST_INSTALLED_FLOW !== '1'}, async t => {
   const { env, port, url, launch, ready, stop, invoke } = await fixture(t,flow)
   env.FLOW_MCP_PORT = String(port)
   const service = launch()

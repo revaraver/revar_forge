@@ -4,7 +4,7 @@ node_modules/
 /dist-v2/
 /win-runtime/
 /win-runtime-*/
-/.forge-runtime-*/
+/.forge-runtime-*
 /.worktrees/
 __pycache__/
 *.pyc
@@ -23,6 +23,14 @@ test-results/
 *.dmp
 *.stackdump
 *.local
+*.local.*
+*.private.*
+*.bak
+/preview.png
+/public/fonts.local/
+/artwork/icon-concepts/
+/artwork/previews/
+/docs/antigravity-ui-reference/
 .env
 .env.*
 !.env.example
@@ -47,5 +55,22 @@ test-results/
 Thumbs.db
 Desktop.ini
 
-# 独立版可迁移数据，必须放在程序包之外
+# 程序、可迁移数据和单独维护的插件
 /revar_forge-data/
+/revar_forge/
+/revar_forge.previous-*/
+/.revar-forge-update-*/
+/plugins/
+/tools/engine/forge.agent.mjs
+/tools/engine/magpie-plugins.cjs
+/tools/engine/restore-primary.cjs
+/tools/engine/restore-primary.test.cjs
+/tools/engine/stage-upgrade.cjs
+/tools/engine/upgrade-smoke.cjs
+/tools/session-lab.zip
+/backend/comfy-native.test.mjs
+/nightly-output/
+/.nightly-*/
+/revar_forge.update.lock/
+*.pkcs8
+*.dpapi

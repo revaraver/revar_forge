@@ -33,6 +33,8 @@ async function checkRanking(database, chats, largest) {
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
     await toggle.click()
     await detail.getByText(chat.id, { exact: true }).waitFor()
+    assert.match(await toggle.textContent(), /原始 .* · 压缩块 /)
+    assert.match(await detail.textContent(), /独占压缩块 .* · 与其他对话共享 0 B/)
     assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
     const sizes = await detail.locator('dt').evaluateAll(terms => Object.fromEntries(
       terms.map(term => [term.textContent, term.nextElementSibling.textContent])))

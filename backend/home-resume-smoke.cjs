@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
 const http = require('node:http'), {once} = require('node:events')
-const {randomUUID} = require('node:crypto')
+const {createHash,randomUUID} = require('node:crypto')
 const {DatabaseSync} = require('node:sqlite')
 const {privateProfile,openDaemon,until} = require('./empty-chat-smoke.cjs')
 const {respond,text} = require('./fuse-smoke.cjs')
@@ -66,16 +66,14 @@ async function main() {
     await call('release',{id})
     assert.deepEqual(await call('workers'),[])
     // Inspect the committed database before any forced refresh or daemon shutdown can repair it.
-    for (const dir of [sessions,path.join(oldHome,'.omp','agent','sessions')]) {
-      const journals = fs.existsSync(dir) ? fs.readdirSync(dir,{recursive:true}).filter(f=>f.endsWith('.jsonl')) : []
-      assert.deepEqual(journals,[],`Unexpected journal after release in ${dir}`)
-    }
     const db = new DatabaseSync(dbFile,{readOnly:true})
     try {
       assert.deepEqual(db.prepare('SELECT id FROM chats').all().map(r=>r.id),[id])
-      const source = db.prepare(`SELECT s.file,s.row_json FROM sources s
+      const source = db.prepare(`SELECT s.file,s.row_json,f.digest FROM sources s
         JOIN files f ON f.chat=s.id AND f.sid=s.id WHERE s.id=?`).get(id)
       assert.equal(source?.file,file,'Release did not persist the active bucket and main journal')
+      if (fs.existsSync(file)) assert.equal(source.digest,createHash('sha256').update(fs.readFileSync(file)).digest('hex'),
+        'Release did not commit the final journal bytes')
       const {row} = JSON.parse(source.row_json)
       assert.equal(row.id,id)
       assert.equal(path.relative(cwd,row.cwd),'')
@@ -86,7 +84,15 @@ async function main() {
     assert.equal(status.mode,'sqlite',status.error)
     assert.equal(status.file,dbFile)
     assert(!status.error,status.error)
-    // With no working file, transcript must read the journal blocks from SQL.
+    checkMessages(await call('transcript',{file}),turns)
+    await daemon.closeAndReclaim()
+    for (const dir of [sessions,path.join(oldHome,'.omp','agent','sessions')]) {
+      const journals = fs.existsSync(dir) ? fs.readdirSync(dir,{recursive:true}).filter(f=>f.endsWith('.jsonl')) : []
+      assert.deepEqual(journals,[],`Unexpected journal after idle sweep in ${dir}`)
+    }
+  }
+  async function offline(file,turns) {
+    assert(!fs.existsSync(file))
     checkMessages(await call('transcript',{file}),turns)
     assert(!fs.existsSync(file),'Offline transcript materialized a journal')
   }
@@ -121,24 +127,23 @@ async function main() {
     assert.equal(path.relative(oldFile,state.sessionFile),'','Expected a drive-qualified legacy bucket')
     assert(fs.statSync(oldFile).isFile())
     await release(oldFile,[first])
-    await daemon.close()
 
     await start(base)
     const rows = await call('history')
     assert.deepEqual(rows.map(r=>[r.id,r.file]),[[id,oldFile]])
-    assert(!fs.existsSync(oldFile) && !fs.existsSync(newFile))
+    assert(!fs.existsSync(newFile))
+    await offline(oldFile,[first])
     // Only native --resume should move the checked-out journal. Never rename the fixture.
     await resume(newFile,[first])
     assert(!fs.existsSync(oldFile),'Old journal survived native migration')
     await send(next)
     await release(newFile,[first,next])
-    await daemon.close()
 
     await start(base)
+    await offline(newFile,[first,next])
     await resume(newFile,[first,next])
     await release(newFile,[first,next])
     assert(!fs.existsSync(oldFile))
-    await daemon.close()
     assert.deepEqual(fs.readdirSync(system),['sentinel'])
     assert.equal(fs.readFileSync(path.join(system,'sentinel'),'utf8'),id)
     if (modelError) throw modelError

@@ -2,17 +2,10 @@ import net from 'node:net'
 import { createHash } from 'node:crypto'
 import { registerSkillChecks, skillRuntimeGuide, skillStatus } from './skill-inventory.cjs'
 
-function sourceGuide() {
-  const root = process.env.FORGE_SOURCE_ROOT
-  if (!root) return ''
-  return `仅开发 revar_forge 自身时适用。源码根目录为 ${root}，与对话工作目录无关。仅在此源码树改动并运行 npm run build 同步独立版。默认排除 .worktrees、备份、.forge-runtime-* 和 dist-v2，勿直接修改发布副本或重启正式进程。`
-}
-
 // This factory also runs in nested OMP agents. The daemon owns all policy and
 // snapshot state, including the mapping from a child to its current parent.
 export default function (pi) {
-  const guides = [sourceGuide(), skillRuntimeGuide()].filter(Boolean)
-  const guide = guides.join('\n\n')
+  const guide = skillRuntimeGuide()
   const hasGuide = blocks => (Array.isArray(blocks) ? blocks : [blocks]).some(text => text?.includes(guide))
   pi.on('before_agent_start', ({systemPrompt}) => {
     if (!hasGuide(systemPrompt)) return { systemPrompt:[...[systemPrompt].flat(),guide] }

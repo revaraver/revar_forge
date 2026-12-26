@@ -9,7 +9,8 @@ import ClientUpdate from './ClientUpdate.jsx'
 import CommandRegistration from './CommandRegistration.jsx'
 import MagpieSettings from './MagpieSettings.jsx'
 import McpServices from './McpServices.jsx'
-import {Network,HardDrive,Plug} from 'lucide-react'
+import {Network,HardDrive,Plug,Info,ExternalLink,BookOpen,CircleDot,Tags,Scale} from 'lucide-react'
+import echo from '../artwork/brand/echo.svg'
 import StorageSettings,{storageSize} from './StorageSettings.jsx'
 import NotificationSounds from './NotificationSounds.jsx'
 import {runWorkerAction,DesktopControls} from './ProcessControls.jsx'
@@ -291,7 +292,25 @@ function Health({session,info,toast}){
     <p>完整重启和全部退出会保留草稿和已保存的历史。选择等待空闲后，可在这里取消等待或重新选择操作。</p>
     <DesktopControls data={data} toast={toast}/></>
 }
-const sections=[['general','常规',Settings2],['title','对话命名',MessageSquareText],['input','交互与快捷键',MousePointer2],['recovery','断流恢复',RefreshCw],['omp','OMP',SquareTerminal],['scopes','配置与插件',SlidersHorizontal],['services','MCP 与服务',Network],['magpie','Magpie',Plug],['directories','插件目录',FolderOpen],['web','网页面板',Blocks],['health','运行状态',Activity],['storage','存储管理',HardDrive]]
+const authorUrl='https://github.com/revaraver'
+const projectUrl=authorUrl+'/revar_forge'
+const projectLinks=[['项目主页',projectUrl,BookOpen],['发布记录',projectUrl+'/releases',Tags],['反馈问题',projectUrl+'/issues',CircleDot],['许可证 · MITNC-1.0',projectUrl+'/blob/main/LICENSE',Scale]]
+function About({info,toast}){
+  const open=url=>call('path',{action:'open',path:url}).catch(toast)
+  return <section className="pf-about" aria-label="关于 revar Forge">
+    <header>
+      <img src={echo} alt=""/>
+      <div><strong>revar Forge</strong><p>Windows AI 桌面工作台</p></div>
+      <button title={authorUrl} onClick={()=>open(authorUrl)}>作者 · revaraver<ExternalLink/></button>
+    </header>
+    {info.clientUpdates?<><h3>版本与更新</h3><ClientUpdate {...{Row,toast}}/></>:info.version&&<Row name="当前版本">v{info.version}</Row>}
+    <h3>项目与支持</h3>
+    <nav aria-label="项目与支持">{projectLinks.map(([label,url,Icon])=>
+      <button key={url} title={url} onClick={()=>open(url)}><Icon/><span>{label}{url===projectUrl&&<small>github.com/revaraver/revar_forge</small>}</span><ExternalLink/></button>)}</nav>
+    <footer>© 2026 revaraver</footer>
+  </section>
+}
+const sections=[['general','常规',Settings2],['title','对话命名',MessageSquareText],['input','交互与快捷键',MousePointer2],['recovery','断流恢复',RefreshCw],['omp','OMP',SquareTerminal],['scopes','配置与插件',SlidersHorizontal],['services','MCP 与服务',Network],['magpie','Magpie',Plug],['directories','插件目录',FolderOpen],['web','网页面板',Blocks],['health','运行状态',Activity],['storage','存储管理',HardDrive],['about','关于',Info]]
 import {Shortcuts,LocalOptions} from './DesktopControls.jsx'
 export default function Preferences({tree,sources,visibleSources,setSourcePrefs,theme,setTheme,plugins,close,toast,info,session,initialSection,initialScope,initialPage,initialSearch,openTab}){
   const [page,choose]=useState(initialPage||'general'),[options,set]=useState(null),[list,edit]=useState(plugins),[gestures,mouse]=useState(null)
@@ -333,7 +352,6 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
           {info.archiveSources&&<button className="minor" onClick={()=>setSourcePrefs({})}><RotateCcw/>恢复自动显示</button>}
         </>}
         <h3>应用</h3>
-        {info.clientUpdates&&<ClientUpdate {...{Row,toast}}/>}
         {info.standalone&&<CommandRegistration toast={toast}/>}
         {toggle('硬件加速','acceleration',<>当前{options.enabled?'已启用':'未启用'}。只影响桌面渲染，完全退出桌面端后重新启动生效。{options.startupAcceleration!==options.acceleration&&<b>等待重启</b>}</>)}
         {toggle('保留在系统托盘','tray','关闭所有窗口后，可从托盘恢复桌面端。')}
@@ -356,6 +374,7 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
         {list.map((p,i)=><div className="pf-web" key={i}><input value={p.name} placeholder="名称" onChange={e=>website(i,'name',e.target.value)}/><input placeholder="http://127.0.0.1:8188" value={p.url} onChange={e=>website(i,'url',e.target.value)}/><button className="icon" title="移除" onClick={()=>edit(list.filter((_,j)=>j!==i))}><Trash2/></button></div>)}
         <div className="pf-web"><button className="minor" onClick={()=>edit([...list,{name:'',url:''}])}><Plus/>添加网页</button><button className="primary" onClick={()=>call('setPlugins',{list}).then(()=>toast('已保存网页面板')).catch(toast)}>保存网页</button></div></>}
       {page==='health'&&<Health {...{session,info,toast}}/>}
+      {page==='about'&&<About {...{info,toast}}/>}
       {page==='storage'&&info.standalone&&<StorageSettings {...{StorageRow,pretty,toast,visibleSources}}/>}</div>}
     </main></section></div>
 }

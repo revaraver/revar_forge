@@ -33,7 +33,6 @@ function fixture(t,storage){
   const resources=path.join(app,'plugins','migrated-omp')
   function bundle(value){
     manifest.extensionSha256=file('forge-compaction.ts',value)
-    for(const name of defaults)file('../plugins/migrated-omp/'+name,`${name} ${value}`)
     manifest.bundledResources=bundledDigests(app)
     file('lock.json',JSON.stringify(manifest))
   }
@@ -119,43 +118,25 @@ test('私有启动清除系统选择，保留用户设置并校验受管压缩�
   assert.deepEqual(paths(env,systemHome),{root:config,agent,logs,sessions})
 })
 
-test('无原版 OMP 时只安装内置默认资源，重启不重写，升级保留用户改动并补回缺失文件',t=>{
-  const {root,app,bundle,resources}=fixture(t)
+test('源码缺少插件目录以及发布包仅有空目录时，锁清单为空且只安装压缩扩展',t=>{
+  const {root,app,bundle}=fixture(t)
   const env={USERPROFILE:path.join(root,'用户'),FORGE_PRIVATE_ROOT:path.join(root,'便携 数据')}
-  for(const name of ['skills/fixture/SKILL.md','auth.json','extensions/krill-gemini-prompt.ts',
-      'opt-in-extensions/krill-gemini-prompt.ts','extensions/forge-compaction.ts','extensions/unknown.ts']){
-    fs.mkdirSync(path.dirname(path.join(resources,name)),{recursive:true})
-    fs.writeFileSync(path.join(resources,name),'private')
-  }
-  const {agent,legacyAgent}=privateRuntime(app,env)
-  const at=name=>path.join(agent,name)
-  assert(!fs.existsSync(legacyAgent))
-  assert.deepEqual(fs.readdirSync(at('extensions')).sort(),['forge-compaction.ts','settings-zh.ts','strata-native-video.ts'])
-  assert.equal(fs.readFileSync(at('extensions/forge-compaction.ts'),'utf8'),'v1')
-  for(const name of ['skills','auth.json','migrated-omp-manifest.json'])assert(!fs.existsSync(at(name)))
-  const when=new Date('2020-01-01T00:00:00Z')
-  for(const name of defaults){
-    assert.equal(fs.readFileSync(at(name),'utf8'),`${name} v1`)
-    fs.utimesSync(at(name),when,when)
-  }
-  privateRuntime(app,env)
-  for(const name of defaults)assert.equal(fs.statSync(at(name)).mtimeMs,when.getTime())
-  fs.writeFileSync(at('extensions/settings-zh.ts'),'my settings')
-  fs.writeFileSync(at('extensions/krill-gemini-prompt.ts'),'opted in')
-  fs.unlinkSync(at('extensions/strata-native-video.ts'))
-  privateRuntime(app,env)
-  assert.equal(fs.readFileSync(at('extensions/strata-native-video.ts'),'utf8'),'extensions/strata-native-video.ts v1')
-  for(const version of ['v2','v3']){
-    bundle(version)
-    privateRuntime(app,env)
-    assert.equal(fs.readFileSync(at('settings-zh-dict.json'),'utf8'),`settings-zh-dict.json ${version}`)
-    assert.equal(fs.readFileSync(at('extensions/strata-native-video.ts'),'utf8'),`extensions/strata-native-video.ts ${version}`)
-    assert.equal(fs.readFileSync(at('extensions/settings-zh.ts'),'utf8'),'my settings')
-    assert.equal(fs.readFileSync(at('extensions/krill-gemini-prompt.ts'),'utf8'),'opted in')
+  for(const version of ['v1','v2']){
+    if(version==='v2'){
+      fs.mkdirSync(path.join(app,'plugins'))
+      bundle(version)
+    }
+    assert.deepEqual(bundledDigests(app),{})
+    const {agent,dataDir}=privateRuntime(app,env)
+    assert.deepEqual(fs.readdirSync(path.join(agent,'extensions')),['forge-compaction.ts'])
+    assert.equal(fs.readFileSync(path.join(agent,'extensions/forge-compaction.ts'),'utf8'),version)
+    assert(!fs.existsSync(path.join(dataDir,'bundled-omp.json')))
+    assert(!fs.existsSync(path.join(agent,'migrated-omp-manifest.json')))
+    assert(!fs.existsSync(path.join(agent,'settings-zh-dict.json')))
   }
 })
 
-test('已有安装只接管与包内容一致的副本，保留旧压缩摘要并忽略外部扩展和手工导入报告',t=>{
+test('旧版受管文件、用户改动和迁移记录保持原样，残留的本机迁移资源不会自动安装',t=>{
   const {root,app,bundle,resources}=fixture(t)
   const storage=path.join(root,'storage'),data=path.join(storage,'data'),agent=path.join(storage,'home/.omp/agent')
   const legacy=path.join(root,'original/.omp/agent')
@@ -167,23 +148,36 @@ test('已有安装只接管与包内容一致的副本，保留旧压缩摘要�
   const digest=text=>createHash('sha256').update(text).digest('hex')
   fs.writeFileSync(path.join(data,'compaction.sha256'),digest('previous'))
   fs.writeFileSync(path.join(agent,'extensions/forge-compaction.ts'),'previous')
-  fs.copyFileSync(path.join(resources,'extensions/settings-zh.ts'),path.join(agent,'extensions/settings-zh.ts'))
-  fs.writeFileSync(path.join(agent,'settings-zh-dict.json'),'my dictionary')
-  const report=JSON.stringify({tool:'migrated-omp',version:1,entries:[{path:'settings-zh-dict.json',status:'copied',sha256:digest('my dictionary')}]})
-  fs.writeFileSync(path.join(agent,'migrated-omp-manifest.json'),report)
-  privateRuntime(app,env)
-  bundle('v2');privateRuntime(app,env)
-  assert.equal(fs.readFileSync(path.join(agent,'extensions/settings-zh.ts'),'utf8'),'extensions/settings-zh.ts v2')
-  assert.equal(fs.readFileSync(path.join(agent,'extensions/strata-native-video.ts'),'utf8'),'extensions/strata-native-video.ts v2')
-  assert.equal(fs.readFileSync(path.join(agent,'extensions/forge-compaction.ts'),'utf8'),'v2')
-  assert.equal(fs.readFileSync(path.join(agent,'settings-zh-dict.json'),'utf8'),'my dictionary')
-  assert.equal(fs.readFileSync(path.join(agent,'migrated-omp-manifest.json'),'utf8'),report)
-  assert(!fs.existsSync(path.join(agent,'skills')))
-  assert(!fs.existsSync(path.join(agent,'auth.json')))
+  const prior=Object.fromEntries(defaults.map(name=>[name,digest('previous '+name)]))
+  const preserved=[
+    [path.join(data,'bundled-omp.json'),JSON.stringify(prior)],
+    [path.join(agent,'migrated-omp-manifest.json'),JSON.stringify({tool:'migrated-omp',version:1,entries:[]})],
+    [path.join(agent,'extensions/settings-zh.ts'),'previous extensions/settings-zh.ts'],
+    [path.join(agent,'extensions/krill-gemini-prompt.ts'),'opted in'],
+    [path.join(agent,'settings-zh-dict.json'),'my dictionary'],
+  ]
+  const when=new Date('2020-01-01T00:00:00Z')
+  for(const [file,value] of preserved){fs.writeFileSync(file,value);fs.utimesSync(file,when,when)}
+  // A development sync can leave an old migration kit alongside an empty lock.
+  fs.mkdirSync(path.join(resources,'extensions'),{recursive:true})
+  fs.writeFileSync(path.join(resources,'resources.json'),JSON.stringify({files:[defaults[0]],extensions:defaults.slice(1).map(name=>path.basename(name)),
+    protectedExtensions:['forge-compaction.ts'],optInExtensions:['krill-gemini-prompt.ts']}))
+  for(const name of defaults)fs.writeFileSync(path.join(resources,name),'new '+name)
+  assert.deepEqual(bundledDigests(app),Object.fromEntries(defaults.map(name=>[name,digest('new '+name)])))
+  for(const version of ['v1','v2']){
+    if(version==='v2')bundle(version)
+    privateRuntime(app,env)
+    assert.equal(fs.readFileSync(path.join(agent,'extensions/forge-compaction.ts'),'utf8'),version)
+    for(const [file,value] of preserved){
+      assert.equal(fs.readFileSync(file,'utf8'),value,file)
+      assert.equal(fs.statSync(file).mtimeMs,when.getTime(),file)
+    }
+    for(const name of ['extensions/strata-native-video.ts','skills','auth.json'])assert(!fs.existsSync(path.join(agent,name)))
+  }
 })
 
-test('扩展目录不能经联接重定向，包内源码摘要不匹配时保留原文件',t=>{
-  const {root,app,bundle,resources}=fixture(t)
+test('扩展目录不能经联接重定向，压缩源码受损时拒绝启动并保留原文件',t=>{
+  const {root,app,dir}=fixture(t)
   const storage=path.join(root,'temp'),agent=path.join(storage,'home/.omp/agent'),outside=path.join(root,'outside')
   fs.mkdirSync(agent,{recursive:true});fs.mkdirSync(outside)
   fs.symlinkSync(outside,path.join(agent,'extensions'),'junction')
@@ -191,22 +185,21 @@ test('扩展目录不能经联接重定向，包内源码摘要不匹配时保�
   assert.throws(activate,/不能是链接/)
   assert.deepEqual(fs.readdirSync(outside),[])
   fs.unlinkSync(path.join(agent,'extensions'))
-  activate();bundle('v2')
-  fs.writeFileSync(path.join(resources,'extensions/settings-zh.ts'),'changed after packaging')
-  assert.throws(activate,/内置资源校验失败/)
-  assert.equal(fs.readFileSync(path.join(agent,'extensions/settings-zh.ts'),'utf8'),'extensions/settings-zh.ts v1')
-  assert.equal(fs.readFileSync(path.join(agent,'settings-zh-dict.json'),'utf8'),'settings-zh-dict.json v1')
+  activate()
+  fs.writeFileSync(path.join(dir,'forge-compaction.ts'),'changed after packaging')
+  assert.throws(activate,/固定版本校验失败/)
+  assert.equal(fs.readFileSync(path.join(agent,'extensions/forge-compaction.ts'),'utf8'),'v1')
 })
 
-test('多个独立入口并发首次初始化及升级时，共用完整的扩展和受管摘要',async t=>{
+test('多个独立入口并发首次初始化及升级时，共用完整的压缩扩展和受管摘要',async t=>{
   const {app,root,bundle}=fixture(t)
   const agent=path.join(root,'revar_forge-data/home/.omp/agent')
   for(const version of ['v1','v2']){
     if(version==='v2')bundle(version)
     const run=()=>execFile(process.execPath,['-e','require(process.argv[1]).privateRuntime(process.argv[2],{})',require.resolve('./engine.cjs'),app],{windowsHide:true})
     for(const result of await Promise.allSettled(Array.from({length:4},run)))if(result.status==='rejected')throw result.reason
-    for(const name of defaults)assert.equal(fs.readFileSync(path.join(agent,name),'utf8'),`${name} ${version}`)
     assert.equal(fs.readFileSync(path.join(agent,'extensions/forge-compaction.ts'),'utf8'),version)
-    assert.deepEqual(fs.readdirSync(path.join(agent,'extensions')).sort(),['forge-compaction.ts','settings-zh.ts','strata-native-video.ts'])
+    assert.deepEqual(fs.readdirSync(path.join(agent,'extensions')),['forge-compaction.ts'])
+    assert.equal(fs.readFileSync(path.join(root,'revar_forge-data/data/compaction.sha256'),'utf8'),createHash('sha256').update(version).digest('hex'))
   }
 })

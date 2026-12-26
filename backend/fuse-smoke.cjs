@@ -149,7 +149,7 @@ async function test() {
     const context = JSON.stringify(body.messages)
     const instructions=JSON.stringify(body.messages.filter(m=>m.role==='system'||m.role==='developer'))
     if(!names.size) return text('Offline title')
-    assert.equal(instructions.split('npm run build 同步独立版').length,2,`missing or duplicate Forge source guide for ${body.model}`)
+    assert.doesNotMatch(instructions,/同步独立版|勿直接修改发布副本|仅开发 revar_forge 自身时适用/)
     assert(++requests<=(reuse?40:30),'unexpected model request loop')
     if(!delivery||body.model==='demo-root')assert(!names.has('fuse_deliver'),'fuse_deliver exposed outside a files ticket')
     if(reuse&&context.includes('CORRECTED_LEAF')&&!context.includes('ALPHA_JOB'))assert.equal(body.model,'demo-worker','revived worker switched models')

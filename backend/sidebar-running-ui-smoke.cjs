@@ -25,7 +25,10 @@ function isolatedEnv(base) {
 async function hiddenHost() {
   require('./smoke-host.cjs') // Validate the disposable profile and suppress native dialogs. Never call start().
   const { app, BrowserWindow, session } = require('electron')
-  assert(!Object.keys(process.env).some(key => /^FORGE_/i.test(key)), 'Inherited Forge environment')
+  const forge = Object.entries(process.env).filter(([key]) => /^FORGE_/i.test(key))
+  assert.deepEqual(Object.fromEntries(forge), {
+    FORGE_DATA: path.join(process.env.HOME, 'data'), FORGE_OMP: path.join(process.env.HOME, 'no-omp.exe'),
+  }, 'Inherited Forge environment')
   app.setPath('userData', process.env.HOME)
   app.setPath('sessionData', process.env.HOME)
   app.disableHardwareAcceleration()
@@ -61,7 +64,7 @@ function install({ base, cwd }) {
   if (query.has('latest')) localStorage.setItem('forge.sidebar.v1', JSON.stringify({ groupBy: 'none', sortBy: 'last_updated' }))
   const minute = 60000, now = Date.now()
   // A Forge directory named git must not cause a suffix on the imported git project.
-  const forgeCwd = agy ? 'd:\\git' : cwd
+  const forgeCwd = agy ? `${base}/git` : cwd
   const session = (id, age) => ({ id, sid: id, title: id, source: 'omp', cwd: forgeCwd, created: now - 60 * minute, updated: now - age * minute })
   const history = fuse ? [session('Alpha', 7), session('Zulu', 8), session('Root', 9), session('B', 10)]
     : [session('A', 9), session('B', 10)]
@@ -127,6 +130,12 @@ function install({ base, cwd }) {
       case 'workers': return structuredClone([...workers.values()])
       case 'fuseLinks': return structuredClone(links)
       case 'agyList': return agy && p?.sidebar === true ? agyList() : []
+      case 'commandRegistration':
+        if (p.action !== 'status') throw Error(`Unexpected command registration: ${p.action}`)
+        return { registered: true, commands: ['rf', 'fomp'].map(name => ({ name, status: 'managed' })), others: [] }
+      case 'searchSources':
+        if (!Array.isArray(p.sources) || !Array.isArray(p.hidden)) throw Error('Invalid search sources')
+        return { sources: p.sources, hidden: p.hidden }
       case 'nativeModes': case 'plugins': return []
       default:
         errors.push(`Unexpected forge.call(${method})`)
@@ -312,7 +321,7 @@ async function exerciseAntigravity(page) {
     assert.deepEqual(state.saved, { groupBy: 'default', sortBy: 'default', pinSortBy: 'default' })
     assert(state.rows.every((row, i, rows) => row.visible && (!i || row.top > rows[i - 1].top)), `${name} hidden or overlapping rows`)
     const labels = state.rows.map(row => row.text)
-    assert.doesNotMatch(labels.join('\n'), /git\s*·\s*d:/i)
+    assert.doesNotMatch(labels.join('\n'), /git\s*·/i)
     assert.deepEqual(labels, expected)
   }
 

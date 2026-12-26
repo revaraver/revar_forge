@@ -4,6 +4,7 @@ const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { homedir } = require('node:os');
 const { createHash } = require('node:crypto');
+const { localPath } = require('./plugin-paths.cjs');
 const data = process.env.FORGE_PRIVATE_ROOT ? path.join(process.env.FORGE_PRIVATE_ROOT, 'data', 'plugin-data', 'local-comfyui')
   : path.join(process.env.ANTIGRAVITY_GEMINI_DIR || path.join(homedir(), '.gemini'), 'antigravity', 'plugin_data', 'local-comfyui');
 const media = /\.(?:jpe?g|webp|png|gif|bmp|avif|mp4|webm|wav|mp3|flac|ogg|opus|m4a)$/i;
@@ -24,19 +25,13 @@ function comfyPort() {
   return Number(port);
 }
 
-// Resolve only when opening a monitor. The standalone runtime sits inside the Forge installation.
+// An already running service needs no local installation.
 function comfyRoot() {
-  const configured = process.env.FORGE_COMFY_ROOT;
-  if (configured) {
-    const root = localDirectory(configured);
-    if (!root) throw Error('FORGE_COMFY_ROOT 必须是本机安装目录的绝对路径');
-    return root;
-  }
-  if (comfyPort() !== 8188) return '';
-  const app = path.resolve(__dirname, '..');
-  const forge = path.basename(app).startsWith('.forge-runtime-') ? path.dirname(app) : app;
-  const sibling = path.resolve(forge, '../ComfyUI_windows_portable');
-  return existsSync(path.join(sibling, 'ComfyUI', 'main.py')) ? sibling : '';
+  const configured = localPath('FORGE_COMFY_ROOT');
+  if (!configured) return '';
+  const root = localDirectory(configured);
+  if (!root) throw Error('FORGE_COMFY_ROOT 必须指向本机安装目录');
+  return root;
 }
 
 async function tail(file, limit) {
@@ -167,7 +162,7 @@ async function library(params, artifacts) {
       });
     }
     if (scope === 'all' && !dirs.size) {
-      addDir(process.env.FORGE_COMFY_OUTPUT_DIR);
+      addDir(localPath('FORGE_COMFY_OUTPUT_DIR'));
       const outputs = path.join(data, 'outputs');
       if (existsSync(outputs)) addDir(outputs);
     }

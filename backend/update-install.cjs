@@ -47,7 +47,10 @@ async function handoff({root,dataDir,work,manifest,publicKey,nightlyKey,digest,s
     if(nightlyBase(step.version)){
       if(i!==steps.length-1||step.from!==(nightlyBase(base)??base))throw Error('Nightly 与正式版基线不匹配')
     }else if(step.file===BASE_FILE){
-      if(i!==0||nightlyBase(base)!==step.version)throw Error('只能还原当前 Nightly 的正式版基线')
+      const nightly=nightlyBase(base)
+      if(i!==0||(nightly??base)!==step.version||!nightly&&(!steps[1]?.from||nightlyBase(steps[1].version))){
+        throw Error('只能还原当前版本的正式基线，Stable 还原后必须继续增量升级')
+      }
     }else if(step.from?step.from!==base:i!==0)throw Error('增量更新的原版本与补丁链不符')
     base=step.version
   }

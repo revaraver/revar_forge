@@ -22,15 +22,15 @@ if(smoke){
   require(path.join(root,'backend/relaunch-smoke.cjs'))
 }else{
   const {app}=require('electron')
-  const cwd=path.join(root,'.forge-runtime-standalone')
+  const cwd=path.join(root,'revar_forge')
   const exe=path.join(cwd,'revar_forge.exe')
   const fail=error=>{
-    console.error('无法启动 revar Forge 独立版',exe,error.message)
+    console.error('无法启动 revar Forge 分发版',exe,error.message)
     try{fs.writeFileSync(path.join(root,'forge-startup-error.log'),String(error.message).slice(0,800))}catch{}
     app.exit(1)
   }
   try{
-    if(!fs.statSync(exe,{throwIfNoEntry:false})?.isFile())throw Error('未找到独立版可执行文件。')
+    if(!fs.statSync(exe,{throwIfNoEntry:false})?.isFile())throw Error('未找到分发版可执行文件。')
     require('electron').shell.openPath(exe).then(message=>{
       if(message)fail(Error(message))
       else app.exit(0)

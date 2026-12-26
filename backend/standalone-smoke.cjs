@@ -17,14 +17,15 @@ async function main(){
     const opts={cwd:pkg,windowsHide:true,env,encoding:'utf8',timeout:35000,stdio:['ignore','pipe','pipe']}
     const cli=(args,cmd='rf.cmd')=>execFileSync(process.env.ComSpec,['/d','/c',cmd,...args],opts).trim()
     assert.match(cli(['--version']),/19\.6\.0/)
+    const compaction=path.join(agent,'extensions','forge-compaction.ts')
     const checkExtensions=()=>{
-      for(const name of ['extensions/settings-zh.ts','settings-zh-dict.json','extensions/strata-native-video.ts']){
-        assert.deepEqual(fs.readFileSync(path.join(agent,name)),fs.readFileSync(path.join(pkg,'plugins/migrated-omp',name)),name)
-      }
-      assert(!fs.existsSync(path.join(agent,'extensions/krill-gemini-prompt.ts')))
+      assert.deepEqual(fs.readdirSync(path.dirname(compaction)),['forge-compaction.ts'])
+      assert.deepEqual(fs.readFileSync(compaction),fs.readFileSync(path.join(pkg,'runtime','forge-compaction.ts')))
+      assert(!fs.existsSync(path.join(agent,'settings-zh-dict.json')))
+      assert(!fs.existsSync(path.join(data,'bundled-omp.json')))
     }
     checkExtensions()
-    fs.unlinkSync(path.join(agent,'extensions/strata-native-video.ts'))
+    fs.unlinkSync(compaction)
     assert.equal(cli(['config','path','--json'],'fomp.cmd'),agent)
     checkExtensions()
     assert(!fs.existsSync(path.join(pkg,'runtime','omp','omp.exe')))

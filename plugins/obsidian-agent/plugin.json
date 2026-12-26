@@ -1,6 +1,0 @@
-{
-  "name": "obsidian-agent",
-  "displayName": "Obsidian",
-  "version": "1.0.0",
-  "description": "连接本机 Obsidian Local REST API 的 MCP 端点。需在运行环境设置 OBSIDIAN_API_KEY。"
-}

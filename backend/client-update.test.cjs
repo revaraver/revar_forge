@@ -83,16 +83,10 @@ test('禁止并行检查，取消检查后不残留可安装状态',async t=>{
   await assert.rejects(up.run('download'),/请先检查/)
 })
 
-test('旧版离线显示历史摘要，说明不占用下载请求',async t=>{
-  const f=fixture(t),up=createUpdate(f.options)
-  assert.equal(await up.run('notes'),null)
-  await up.run('check')
-  const notes=await up.run('notes')
-  assert.equal(notes.signed,false);assert.match(notes.body,/匿名接口/)
-  assert.equal((await up.run('download')).stage,'ready')
-  await up.apply();up.close()
-  assert.deepEqual(Object.keys(f.installs[0].manifest).sort(),['file','sha256','signature','size','version'])
-})
+function markLocal({root}){
+  fs.mkdirSync(path.join(root,'runtime'))
+  fs.writeFileSync(path.join(root,'runtime/lock.json'),JSON.stringify({localBuild:true}))
+}
 
 test('正式版签名说明随清单到达，目录限流仍可显示增量目标的说明，拒绝替换正文',async t=>{
   const version='0.4.1',from='0.4.0',f=fixture(t,true,{version,current:from})
@@ -100,15 +94,23 @@ test('正式版签名说明随清单到达，目录限流仍可显示增量目�
   const signed=m=>({...m,signature:crypto.sign(null,signedBytes(m),f.privateKey).toString('base64')})
   const full=signed({version,file:f.file,size:f.zip.length,sha256:'a'.repeat(64),notes})
   const delta=signed({version,from,file:deltaName(version,from),size:1,sha256:'b'.repeat(64),tree:'c'.repeat(64),fullSha256:full.sha256})
+  const restore={version:from,file:BASE_FILE,size:4,sha256:'d'.repeat(64)}
+  restore.signature=crypto.sign(null,baseBytes(restore),f.privateKey).toString('base64')
   const up=createUpdate({...f.options,list:async()=>{throw Error('HTTP 403')},fetch:async url=>{
     requests.push(url)
     if(url===f.download+'/update-v2.json')return Response.json(full)
     if(url===f.download+'/'+deltaIndex(from))return Response.json(delta)
+    if(url===f.download.replace(`v${version}`,`v${from}`)+'/nightly-base.json')return Response.json(restore)
     return f.options.fetch(url)
   }})
   assert.equal((await up.run('check')).delta,true)
   assert.deepEqual(await up.run('notes'),{version,body:notes,signed:true})
   assert.equal(requests.length,3)
+  markLocal(f.options)
+  assert.deepEqual((await up.run('check')).route,[from,version])
+  restore.size++
+  assert.match((await up.run('check')).message,/签名/)
+  await assert.rejects(up.run('download'),/请先检查/)
   full.notes='篡改'
   assert.match((await up.run('check')).message,/签名/)
   assert.equal(await up.run('notes'),null)
@@ -181,6 +183,19 @@ test('正式基线只需最新 Nightly 与首次基线缓存，滚动标签说�
   assert.equal(await up.run('notes'),null)
 })
 
+test('本机改过的 Stable 不重装同版，转入同基线 Nightly 不额外还原',async t=>{
+  const {up,options,requests}=nightlyFixture(t)
+  markLocal(options)
+  assert.equal((await up.run('check')).stage,'current')
+  await up.run('versions')
+  assert.match((await up.run('select',from)).message,/重新选择/)
+  await up.run('channel','nightly')
+  requests.length=0
+  const offer=await up.run('check')
+  assert.deepEqual(offer.route,[version])
+  assert.deepEqual(requests,[index])
+})
+
 test('同基线 Nightly 无需中间版本，失败重试扣除已下载的基线',async t=>{
   const {up,m,requests,download,responses}=nightlyFixture(t,{current:prior,forgeBase:from})
   await up.run('channel','nightly')
@@ -245,8 +260,8 @@ test('版本管理切回 Stable，无正式基线资产时可直接选完整包�
   assert.equal((await createUpdate(options).run('status')).channel,'stable')
 })
 
-test('跨基线转入 Stable 或 Nightly 先比较还原与完整包成本，未验签原基线时禁用本机增量',async t=>{
-  const {options,responses,download,privateKey,zip,m}=nightlyFixture(t,{current:'0.3.10-nightly.8',forgeBase:'0.3.9'})
+for(const local of [false,true])test(`${local?'本机改过的 Stable':'Nightly'} 跨基线更新比较还原与完整包成本，未验签原基线时禁用本机增量`,async t=>{
+  const {options,responses,requests,download,privateKey,zip,m}=nightlyFixture(t,local?{current:'0.3.9'}:{current:'0.3.10-nightly.8',forgeBase:'0.3.9'})
   const old='0.3.9',row={version:from,full:false,deltas:[old]}
   const delta={version:from,from:old,file:deltaName(from,old),size:3,sha256:'4'.repeat(64),tree:'5'.repeat(64),
     fullSha256:crypto.createHash('sha256').update(zip).digest('hex')}
@@ -255,6 +270,16 @@ test('跨基线转入 Stable 或 Nightly 先比较还原与完整包成本，未
   const baseURL=download.replace(`v${from}`,`v${old}`)+'/nightly-base.json'
   responses.set(baseURL,null)
   const up=createUpdate({...options,list:async()=>[row]})
+  if(local){
+    row.full=true
+    assert.deepEqual((await up.run('check')).route,[from])
+    markLocal(options)
+    const fallback=await up.run('download')
+    assert.equal(requests.at(-1),baseURL)
+    assert.equal(fallback.baseFull,true)
+    assert.match(fallback.message,/可改用完整包/)
+    row.full=false
+  }
   const state=await up.run('check')
   assert.match(state.message,/没有可用于安装/)
   assert.equal(state.stage,'idle')
@@ -272,6 +297,8 @@ test('跨基线转入 Stable 或 Nightly 先比较还原与完整包成本，未
   const stable=await up.run('check')
   assert.deepEqual(stable.route,[old,from]);assert.equal(stable.viaBase,true)
   assert.equal(stable.size,4+delta.size);assert.equal(stable.hasFull,true)
+  await up.run('versions')
+  assert.deepEqual((await up.run('select',from)).route,[old,from])
   await up.run('channel','nightly')
   const nightly=await up.run('check')
   assert.deepEqual(nightly.route,[old,from,version]);assert.equal(nightly.viaBase,true)

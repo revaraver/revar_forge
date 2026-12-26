@@ -7,7 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
-const assets = path.join(__dirname, '..', 'plugins', 'migrated-omp')
+const localCli = path.join(__dirname, '..', 'plugins', 'migrated-omp', 'migrate.cjs')
 const skills = ['fixture-tools', 'fixture-notes']
 
 function write(file, body) {
@@ -15,17 +15,16 @@ function write(file, body) {
   fs.writeFileSync(file, body)
 }
 
-function fixture(t, { local, bundled = [], release = false, standalone = false } = { local: skills }) {
+function fixture(t, { local, bundled = [], release = false, standalone = false, kit = true } = { local: skills }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-resources-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
   const source = path.join(root, 'source-agent')
   const target = path.join(root, 'target-agent')
   const plugin = path.join(root, 'plugins', 'migrated-omp')
-  const cli = path.join(plugin, 'migrate.cjs')
   const entry = path.join(root, 'backend', 'omp-resources.cjs')
   write(path.join(root, 'package.json'), JSON.stringify(release ? { forgeChannel: 'release' } : {}))
   if (standalone) write(path.join(root, '.forge-standalone'), 'fixture')
-  write(path.join(plugin, 'resources.json'), JSON.stringify({
+  if (kit) write(path.join(plugin, 'resources.json'), JSON.stringify({
     extensions: ['settings-zh.ts', 'strata-native-video.ts'],
     optInExtensions: ['krill-gemini-prompt.ts'],
     protectedExtensions: ['forge-compaction.ts'],
@@ -35,7 +34,6 @@ function fixture(t, { local, bundled = [], release = false, standalone = false }
   if (local !== undefined) write(path.join(plugin, 'skills.local'), JSON.stringify(local))
   fs.mkdirSync(path.dirname(entry))
   fs.copyFileSync(path.join(__dirname, 'omp-resources.cjs'), entry)
-  fs.copyFileSync(path.join(assets, 'migrate.cjs'), cli)
 
   write(path.join(source, 'extensions', 'settings-zh.ts'),
     'import * as os from "node:os";\nimport * as path from "node:path";\nconst AGENT_DIR = path.join(os.homedir(), ".omp", "agent");\nexport default function () {}\n')
@@ -55,8 +53,27 @@ function fixture(t, { local, bundled = [], release = false, standalone = false }
   write(path.join(source, 'skills', 'fixture-notes', 'SKILL.md'),
     '---\nname: fixture-notes\ndescription: fixture\n---\nAuthorization: Bearer fixture-token-123\nAPI_KEY=fixture-secret-456\n')
   write(path.join(source, 'skills', 'fixture-notes', 'references', 'guide.md'), 'reference\n')
-  return { root, source, target, cli, migration: require(entry) }
+  return { root, source, target, migration: require(entry) }
 }
+
+test('public source, standalone and release work without a migration kit and preserve existing reports', t => {
+  for (const options of [{}, { standalone: true }, { standalone: true, release: true }]) {
+    const { source, target, migration } = fixture(t, { ...options, kit: false })
+    assert.equal(migration.migrationAvailable, false)
+    assert.deepEqual(migration.MIGRATED_SKILLS, [])
+    assert.deepEqual(migration.DEFAULT_EXTENSIONS, [])
+    assert.ok(migration.PROTECTED_EXTENSIONS.includes('forge-compaction.ts'))
+    assert.ok(migration.PROTECTED_EXTENSIONS.includes('strata-native-video.ts'))
+    assert.throws(() => migration.migratePrivate(null, target, { dryRun: true }), /未安装本机 OMP 迁移资源/)
+    assert(!fs.existsSync(target))
+    const report = path.join(target, migration.MANIFEST_NAME)
+    write(report, 'previous migration')
+    assert.throws(() => migration.migratePrivate(source, target), /未安装本机 OMP 迁移资源/)
+    assert.throws(() => migration.copyMissing(source, target), /未安装本机 OMP 迁移资源/)
+    assert.deepEqual(fs.readdirSync(target), [migration.MANIFEST_NAME])
+    assert.equal(fs.readFileSync(report, 'utf8'), 'previous migration')
+  }
+})
 
 test('copyMissing copies missing whitelisted resources, adapts settings-zh, filters cache and credentials, and writes a manifest', t => {
   const { source, target, migration } = fixture(t)
@@ -101,15 +118,20 @@ test('copyMissing copies missing whitelisted resources, adapts settings-zh, filt
   assert.equal(JSON.stringify(manifest).includes('fixture-auth'), false)
 })
 
-test('source without a local list and release with stray lists never discover profile skills', t => {
-  for (const options of [{}, { release: true, standalone: true, bundled: skills, local: ['../outside'] }]) {
-    const { source, target, migration } = fixture(t, options)
-    const result = migration.copyMissing(source, target, { includeFingerprintRewrite: true })
-    assert.deepEqual(migration.MIGRATED_SKILLS, [])
-    assert.equal(result.entries.some(entry => entry.kind === 'skill'), false)
-    assert.equal(fs.existsSync(path.join(target, 'skills')), false)
-    assert.equal(fs.existsSync(path.join(target, 'extensions', 'krill-gemini-prompt.ts')), true)
-  }
+test('source without a local list never discovers profile skills', t => {
+  const { source, target, migration } = fixture(t, {})
+  const result = migration.copyMissing(source, target, { includeFingerprintRewrite: true })
+  assert.deepEqual(migration.MIGRATED_SKILLS, [])
+  assert.equal(result.entries.some(entry => entry.kind === 'skill'), false)
+  assert.equal(fs.existsSync(path.join(target, 'skills')), false)
+  assert.equal(fs.existsSync(path.join(target, 'extensions', 'krill-gemini-prompt.ts')), true)
+})
+
+test('extracting a release over an old migration kit never activates it', t => {
+  const { source, target, migration } = fixture(t, { release:true, standalone:true, bundled:skills, local:['../outside'] })
+  assert.equal(migration.migrationAvailable, false)
+  assert.throws(() => migration.migratePrivate(source, target), /未安装本机 OMP 迁移资源/)
+  assert(!fs.existsSync(target))
 })
 
 test('local allowlist rejects paths before copying anything', t => {
@@ -145,10 +167,11 @@ test('copyMissing never overwrites existing custom files and copies opt-in finge
   assert.equal(fs.readFileSync(path.join(target, 'extensions', 'settings-zh.ts'), 'utf8'), '// user custom settings-zh\n')
 })
 
-test('packaged assets are independently importable and the module has no load-time side effects', t => {
-  const { target, migration } = fixture(t, {})
+test('local assets are independently importable and the module has no load-time side effects', t => {
+  const { source, target, migration } = fixture(t, {})
+  assert.equal(migration.migrationAvailable, true)
   assert.equal(fs.existsSync(target), false)
-  const result = migration.copyMissing(assets, target)
+  const result = migration.copyMissing(source, target)
   assert.equal(result.summary.copied, 3)
   const settings = fs.readFileSync(path.join(target, 'extensions', 'settings-zh.ts'), 'utf8')
   assert.equal(settings.includes('PI_CODING_AGENT_DIR'), true)
@@ -199,10 +222,16 @@ test('manual installation never writes extensions through a redirected destinati
   assert(result.entries.some(entry => entry.path === 'extensions/krill-gemini-prompt.ts' && entry.status === 'skipped-symlink'))
 })
 
-test('migration entry rejects relative paths and its CLI requires an explicit target', t => {
-  const { root, source, target, cli, migration: { copyMissing } } = fixture(t)
+test('migration entry rejects relative paths', t => {
+  const { source, target, migration: { copyMissing } } = fixture(t)
   assert.throws(() => copyMissing('relative/source', target), /绝对路径/)
   assert.throws(() => copyMissing(source, 'relative/target'), /绝对路径/)
+})
+
+test('optional local migration CLI requires an explicit target', { skip: !fs.existsSync(localCli) }, t => {
+  const { root, source, migration } = fixture(t)
+  const cli = path.join(migration.PACKAGE_ROOT, 'migrate.cjs')
+  fs.copyFileSync(localCli, cli)
   const missing = spawnSync(process.execPath, [cli], { encoding: 'utf8' })
   assert.equal(missing.status, 2)
   assert.match(missing.stderr, /--target/)

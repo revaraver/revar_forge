@@ -102,6 +102,9 @@ function storageStats(sql) {
     databaseBytes:sql.get`PRAGMA page_count`.page_count*page_size,
     reusableBytes:sql.get`PRAGMA freelist_count`.freelist_count*page_size}
 }
+function rangeReader(db) {
+  return ConversationStore.prototype._range.bind({_sql:statements(db)})
+}
 class ConversationStore {
   constructor(file) {
     if (fs.existsSync(file)) check(fs.lstatSync(file).isFile() && fs.statSync(file).nlink===1,'非法数据库文件')
@@ -220,6 +223,14 @@ class ConversationStore {
     }
     this._indexChanged=true
   }
+  _writeBlocks(file,bytes,pos) {
+    const sql=this._sql
+    for(let i=0;i<bytes.length;i+=BLOCK) {
+      const raw=bytes.subarray(i,i+BLOCK), digest=hash(raw)
+      if (!sql.get`SELECT 1 FROM blocks WHERE hash=${digest}`) sql.run`INSERT INTO blocks VALUES(${digest},${raw.length},${pack(raw)})`
+      sql.run`INSERT INTO parts(file,pos,hash) VALUES(${file},${pos+i},${digest})`
+    }
+  }
   _saveParts(file,bytes,old,fork,shifts) {
     const sql=this._sql, base=fork?.main??old
     const parts=base?sql.all`SELECT p.pos,p.hash,p.skip,p.span,p.piece,coalesce(p.span,b.bytes) len
@@ -230,15 +241,11 @@ class ConversationStore {
       sql.run`DELETE FROM parts WHERE file=${file} AND pos>=${pos}`
       cleared=true
     }
-    function literal(end) {
+    const literal=end=>{
       if(end<=pos)return
       clear()
-      while(pos<end) {
-        const raw=bytes.subarray(pos,Math.min(end,pos+BLOCK)), digest=hash(raw)
-        if (!sql.get`SELECT 1 FROM blocks WHERE hash=${digest}`) sql.run`INSERT INTO blocks VALUES(${digest},${raw.length},${pack(raw)})`
-        sql.run`INSERT INTO parts(file,pos,hash) VALUES(${file},${pos},${digest})`
-        pos+=raw.length
-      }
+      this._writeBlocks(file,bytes.subarray(pos,end),pos)
+      pos=end
     }
     if(fork) {
       // Intersect the chosen event runs with the parent's block map. A live
@@ -299,10 +306,48 @@ class ConversationStore {
     }
     literal(bytes.length)
   }
-  _saveFile(chat,{name,bytes,journal,fork}) {
+  _insertEvent(file,ev,start,fingerprint) {
+    const sql=this._sql, text=indexText(ev.text)
+    const body=text?pack(Buffer.from(ev.text)):null
+    const n=sql.run`INSERT INTO events(file,eid,parent,role,active,start,len,digest,body,timestamp) VALUES(${file},${ev.id},${ev.parentId},${ev.role},${+ev.active},${start},${ev.length},${fingerprint},${body},${ev.timestamp??null})`.lastInsertRowid
+    if (text) sql.run`INSERT INTO search(rowid,text) VALUES(${n},${text})`
+  }
+  _appendFile(chat,{old,events,ancestor},bytes,digest) {
+    const sql=this._sql, file=old.id
+    check(sql.run`UPDATE files SET size=${old.size+bytes.length},digest=${digest}
+      WHERE id=${file} AND chat=${chat} AND size=${old.size} AND digest=${old.digest}`.changes,'会话归档已变化')
+    if(events.length) {
+      // Parent rows precede their children. Keep the shared active path and
+      // switch only the two divergent runs, even for late usage or a null leaf.
+      const activate=[]
+      let common=0
+      while(ancestor!==null) {
+        const node=sql.get`SELECT row,parent,active FROM events WHERE file=${file} AND eid=${ancestor}`
+        check(node && (!activate.length || node.row<activate.at(-1)),'历史事件链无效')
+        if(node.active) { common=node.row; break }
+        activate.push(node.row)
+        ancestor=node.parent
+      }
+      sql.run`UPDATE events SET active=0 WHERE file=${file} AND active=1 AND row>${common}`
+      for(const row of activate)sql.run`UPDATE events SET active=1 WHERE row=${row}`
+      for(const ev of events)this._insertEvent(file,ev,old.size+ev.offset,hash(bytes.subarray(ev.offset,ev.offset+ev.length)))
+      this._indexChanged=true
+    }
+    // Keep shared blocks and fork slices immutable. Merge small writes only
+    // into an unshared partial block, never scanning the full part map.
+    const tail=bytes.length<BLOCK && sql.get`SELECT pos,hash,span FROM parts WHERE file=${file} ORDER BY pos DESC LIMIT 1`
+    if(tail && tail.span===null && old.size-tail.pos<BLOCK &&
+       !sql.get`SELECT 1 FROM parts WHERE hash=${tail.hash} AND file<>${file} LIMIT 1`) {
+      const merged=Buffer.concat([this._range(file,tail.pos,old.size-tail.pos),bytes])
+      sql.run`DELETE FROM parts WHERE file=${file} AND pos=${tail.pos}`
+      this._writeBlocks(file,merged,tail.pos)
+      sql.run`DELETE FROM blocks WHERE hash=${tail.hash} AND NOT EXISTS(SELECT 1 FROM parts WHERE hash=${tail.hash})`
+    } else this._writeBlocks(file,bytes,old.size)
+  }
+  _saveFile(chat,{name,bytes,journal,fork,append,digest=hash(bytes)}) {
+    if(append)return this._appendFile(chat,append,bytes,digest)
     const sql=this._sql
     const sid=journal ? uuid(journal.id) : null
-    const digest=hash(bytes)
     const old=sql.get`SELECT id,sid,digest,size FROM files WHERE chat=${chat} AND name=${name}`
     if (old?.digest===digest) return
     if (old) check(old.sid===sid,'会话身份已变化')
@@ -337,10 +382,7 @@ class ConversationStore {
         if (prior.active!==+ev.active || prior.start!==ev.offset) sql.run`UPDATE events SET active=${+ev.active},start=${ev.offset} WHERE row=${prior.row}`
         continue
       }
-      const text=indexText(ev.text)
-      const body=text?pack(Buffer.from(ev.text)):null
-      const n=sql.run`INSERT INTO events(file,eid,parent,role,active,start,len,digest,body,timestamp) VALUES(${file},${ev.id},${ev.parentId},${ev.role},${+ev.active},${ev.offset},${ev.length},${fingerprint},${body},${ev.timestamp??null})`.lastInsertRowid
-      if (text) sql.run`INSERT INTO search(rowid,text) VALUES(${n},${text})`
+      this._insertEvent(file,ev,ev.offset,fingerprint)
     }
     this._saveParts(file,bytes,old,fork,shifts)
   }
@@ -569,4 +611,4 @@ class ConversationStore {
     return this.stats()
   }
 }
-module.exports={ConversationStore,readStorageStats:db=>storageStats(statements(db))}
+module.exports={ConversationStore,rangeReader,readStorageStats:db=>storageStats(statements(db))}

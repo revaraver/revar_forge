@@ -3,15 +3,16 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http')
 const {spawn}=require('node:child_process')
 const {randomUUID}=require('node:crypto')
 const {setTimeout:delay}=require('node:timers/promises')
-const {pluginScope,pluginRoots}=require('./plugin-catalog.cjs')
+const {pluginScope}=require('./plugin-catalog.cjs')
+const {directFile,managedPlugin}=require('./plugins.cjs')
 const {pluginEnv}=require('./plugin-paths.cjs')
 
 // A registered web UI is separate from the MCP transport. Never treat an
 // imported manifest, an MCP URL or a renderer-supplied path as a launch command.
 const web=new Map([
-  ['google-flow-agent',{port:8787,variable:'FLOW_MCP_PORT',health:'/api/health',match:v=>v?.name==='flow-mcp'}],
-  ['director-hub-agent',{port:17920,variable:'FORGE_DIRECTOR_PORT',health:'/api/health',match:v=>v?.ok===true&&v.name==='director-hub-agent'}],
-  ['local-comfyui',{port:8188,variable:'FORGE_COMFY_PORT',health:'/system_stats',external:true,match:v=>!!v?.system&&Array.isArray(v.devices)}]
+  ['google-flow-agent',{server:'flow',port:8787,variable:'FLOW_MCP_PORT',health:'/api/health',match:v=>v?.name==='flow-mcp'}],
+  ['director-hub-agent',{server:'director',port:17920,variable:'FORGE_DIRECTOR_PORT',health:'/api/health',match:v=>v?.ok===true&&v.name==='director-hub-agent'}],
+  ['local-comfyui',{server:'comfy',port:8188,variable:'FORGE_COMFY_PORT',health:'/system_stats',external:true,match:v=>!!v?.system&&Array.isArray(v.devices)}]
 ])
 function health(spec){
   return new Promise(resolve=>{
@@ -31,22 +32,22 @@ function health(spec){
     request.on('error',e=>resolve(e.code==='ECONNREFUSED'?'offline':'unknown'))
   })
 }
-function website(plugin,paths,root){
+function website(plugin,paths){
   const meta=web.get(plugin.id)
-  if(!meta||plugin.source!=='forge'||plugin.invalid)return
+  if(!meta||!plugin.pinned||!plugin.ai||!managedPlugin(plugin))return
+  if(!plugin.mcp.some(item=>item.name===meta.server&&item.active&&!item.external&&item.type==='stdio'&&directFile(item.path)))return
   const port=Number((meta.variable&&process.env[meta.variable])||meta.port)
   if(!Number.isInteger(port)||port<1||port>65535)return
   const spec={...meta,port,url:`http://127.0.0.1:${port}`,paths}
   if(meta.external)return spec
-  const dir=path.join(root,plugin.id),entry=path.join(dir,'studio.mjs')
+  const dir=plugin.path,entry=path.join(dir,'studio.mjs')
   try{
-    const manifest=JSON.parse(fs.readFileSync(path.join(dir,'plugin.json'),'utf8')).webService
-    if(manifest?.entry==='studio.mjs'&&manifest.port===meta.port&&manifest.health===meta.health&&
-      fs.lstatSync(entry).isFile()&&!path.relative(fs.realpathSync(entry),entry))spec.entry=entry
+    const {name,webService}=JSON.parse(fs.readFileSync(path.join(dir,'plugin.json'),'utf8').replace(/^\uFEFF/,''))
+    if(name===plugin.id&&webService?.entry==='studio.mjs'&&webService.port===meta.port&&webService.health===meta.health&&directFile(entry))spec.entry=entry
   }catch{ /* Old or incomplete packages can still report their MCP settings. */ }
   return spec
 }
-function createManager({dataDir,isShuttingDown=()=>false},omp,{probe=health,launch=spawn,root=pluginRoots(dataDir).forge}={}){
+function createManager({dataDir,isShuttingDown=()=>false},omp,{probe=health,launch=spawn}={}){
   const owned=new Map(),locks=new Set(),logs=new Map()
   function log(id,message){
     const rows=logs.get(id)||[]
@@ -61,18 +62,26 @@ function createManager({dataDir,isShuttingDown=()=>false},omp,{probe=health,laun
       rows.push({name:item.name,type:item.type,enabled:!!item.active,plugin:plugin?.id,title:plugin?.title||item.name,reason})
     }
     for(const plugin of plugins){
-      const site=website(plugin,scope.paths,root)
+      const site=website(plugin,scope.paths)
       if(site)sites.set(plugin.id,site)
       for(const item of plugin.mcp)add(item,plugin)
+    }
+    // Revocation and removal must leave the original process stoppable, never restartable.
+    for(const [id,{spec}] of owned)if(!sites.has(id)){
+      sites.set(id,{...spec,entry:undefined})
+      if(!rows.some(row=>row.plugin===id))add({name:spec.server,type:'stdio'},{id,title:id})
     }
     for(const item of native.mcp)if(!item.owner)add(item)
     for(const item of optional.mcp)if(!item.external)add(item)
     return {sites,rows,work:scope.paths.work}
   }
+  function changed(a,b){
+    return !b||a.entry!==b.entry||a.port!==b.port||JSON.stringify(a.paths)!==JSON.stringify(b.paths)
+  }
   async function describe(id,spec){
     const state=await probe(spec),record=owned.get(id)
-    const mismatch=!!record&&JSON.stringify(record.paths)!==JSON.stringify(spec.paths)
-    return {url:spec.url,state,owner:record?.token,work:record?.paths.work,mismatch,external:spec.external,
+    const mismatch=!!record&&changed(record.spec,spec)
+    return {url:spec.url,state,owner:record?.token,work:record?.spec.paths.work,mismatch,external:spec.external,
       canStart:!!spec.entry&&!!spec.paths.work&&!record&&state==='offline',
       missing:!spec.external&&!spec.entry,logs:logs.get(id)||[],starting:locks.has(id)}
   }
@@ -88,15 +97,15 @@ function createManager({dataDir,isShuttingDown=()=>false},omp,{probe=health,laun
     else if(record.child.connected)record.child.send('shutdown',()=>{})
     if(!await Promise.race([record.closed,delay(4500,false,{ref:false})]))throw Error('未确认服务已退出，请检查任务状态后再试')
   }
-  async function start(id,spec){
-    if(!spec.entry||!spec.paths.work)throw Error('请检查内置网页入口并设置插件工作目录')
+  async function start(id,spec,target){
+    if(!spec.entry||!spec.paths.work)throw Error('请检查网页入口并设置插件工作目录')
     if(owned.has(id)||await probe(spec)!=='offline')throw Error('端口正在使用或状态不明，未启动第二个实例')
     if(isShuttingDown())throw Error('后台正在退出')
-    const env={...pluginEnv(spec.paths),FORGE_SERVICE_PORT:String(spec.port)}
+    if(changed(spec,context(target).sites.get(id)))throw Error('服务授权、工作目录或入口已变化，请刷新')
+    const env={...pluginEnv(spec.paths,id),FORGE_SERVICE_PORT:String(spec.port)}
     for(const [key,value] of Object.entries(process.env)){
       if(/^(PATH|SystemRoot|ComSpec|TEMP|TMP|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|ProgramFiles|ProgramFiles\(x86\)|ProgramData|LANG)$/i.test(key))env[key]=value
     }
-    if(id==='google-flow-agent')for(const key of ['FORGE_FLOW_ENTRY','FORGE_FLOW_MEDIA'])if(process.env[key])env[key]=process.env[key]
     if(spec.variable)env[spec.variable]=String(spec.port)
     const child=launch(process.execPath,[spec.entry],{cwd:spec.paths.work,env,windowsHide:true,stdio:['pipe','ignore','pipe','ipc']})
     child.stderr.on('data',chunk=>{
@@ -104,7 +113,7 @@ function createManager({dataDir,isShuttingDown=()=>false},omp,{probe=health,laun
       else if(chunk.includes('EADDRINUSE'))log(id,'网页端口已被占用')
       else if(chunk.includes('EACCES')||chunk.includes('EPERM'))log(id,'服务无权访问端口或工作目录')
     })
-    const record={child,paths:spec.paths,token:randomUUID()}
+    const record={child,spec,token:randomUUID()}
     owned.set(id,record)
     log(id,`正在启动网页服务 · ${spec.port}`)
     child.stdin.on('error',()=>{})
@@ -131,10 +140,10 @@ function createManager({dataDir,isShuttingDown=()=>false},omp,{probe=health,laun
       if(action!=='start'){
         const record=owned.get(id)
         if(!record||record.token!==owner)throw Error('只能停止本后台启动的同一实例')
-        if(action==='restart'&&(!spec.entry||JSON.stringify(record.paths)!==JSON.stringify(spec.paths)))throw Error('工作目录或入口已变化，请检查后单独停止、启动')
+        if(action==='restart'&&changed(record.spec,spec))throw Error('工作目录或入口已变化，请检查后单独停止、启动')
         await stop(id,record)
       }
-      if(action!=='stop')await start(id,spec)
+      if(action!=='stop')await start(id,spec,target)
     }finally{locks.delete(id)}
   }
   return {api:{mcpOverview,mcpService},live:()=>!!(locks.size||owned.size),async close(){

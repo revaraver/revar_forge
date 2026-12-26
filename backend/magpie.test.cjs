@@ -1,21 +1,33 @@
 'use strict'
-const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path')
-const {adapter}=require('../tools/engine/adapter.cjs')
-test('Magpie 独立目录、角色、协议、上下文、价格和思考档位',async()=>{
-  const root=path.resolve('test data')
-  const {agent,connect}=await import('data:text/javascript;base64,'+Buffer.from(adapter(root)).toString('base64'))
-  const dir=root.split(path.sep).join('/')+'/home/.omp/agent'
-  assert.equal(agent.config,dir+'/models.yml')
-  assert.deepEqual(agent.startup,{config:dir+'/config.yml',model:'modelRoles.default'})
-  assert.equal(agent.prefix,'magpie/')
-  assert.throws(()=>adapter('relative'))
-  const gateway={url:'http://127.0.0.1:1',v1:'http://127.0.0.1:1/v1',key:'fixture'}
-  const result=connect({gateway,models:[{id:'a',images:true,native_endpoints:['/v1/responses'],context:256000,output:300000,efforts:['max','high','unsupported'],pricing:{prompt:'0.000008',input_cache_read:'0.0000004'}},{id:'b',native_endpoints:['/v1/messages']}],model:{id:'c'}})
-  const [a,b,c]=result['providers.magpie.models']
-  assert.equal(result['fallbackImageCountBudget'],'off')
-  assert.equal(result['providers.magpie.apiKey'],gateway.key)
-  assert.equal(a.api,'openai-responses');assert.deepEqual(a.input,['text','image']);assert.equal(a.maxTokens,256000)
-  assert.deepEqual(a.thinking,{mode:'effort',efforts:['high','max']});assert.equal(a.cost.input,8)
-  assert.equal(b.baseUrl,gateway.url);assert.equal(b.api,'anthropic-messages');assert.equal(c.id,'c')
-  assert.throws(()=>connect({gateway,models:[]}))
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const { join } = require('node:path')
+const setup = require('./magpie-setup.cjs')
+
+test('旧单文件登记继续可见，停用和重名脚本均不迁移或覆盖', async t => {
+  const home = fs.mkdtempSync(join(__dirname, '.magpie-legacy-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 }))
+  const storage = join(home, '数据')
+  const spec = join(storage, 'forge.agent.mjs')
+  const config = join(home, '.config/magpie/plugins.json')
+  fs.mkdirSync(storage)
+  fs.mkdirSync(join(home, '.config/magpie'), { recursive: true })
+  const status = async () => (await setup({ storage, home, action: 'status' })).agent
+  const registration = off => JSON.stringify({ plugins: [{ spec, off }] })
+  fs.writeFileSync(config, registration(false))
+  assert.equal((await status()).status, 'broken')
+  const source = 'throw Error("do not import")\n// id: "revar_forge" /home/.omp/agent providers.magpie.models modelRoles.default'
+  fs.writeFileSync(spec, source)
+  const active = await status()
+  assert.equal(active.path, spec)
+  assert.equal(active.status, 'current')
+  assert.equal(active.version, undefined)
+  fs.writeFileSync(config, registration(true))
+  assert.equal((await status()).status, 'disabled')
+  assert.equal(fs.readFileSync(spec, 'utf8'), source)
+  fs.writeFileSync(spec, 'throw Error("unrelated")')
+  assert.equal((await status()).status, 'conflict')
+  assert.equal(fs.readFileSync(config, 'utf8'), registration(true))
+  assert.equal(fs.readFileSync(spec, 'utf8'), 'throw Error("unrelated")')
 })

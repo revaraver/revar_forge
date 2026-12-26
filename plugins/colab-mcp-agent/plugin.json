@@ -1,6 +1,0 @@
-{
-  "name": "colab-mcp-agent",
-  "displayName": "Google Colab",
-  "version": "1.0.0",
-  "description": "通过 Google 托管的 Colab MCP 使用云端运行时。需联网及运行环境中的 COLAB_ACCESS_TOKEN。"
-}

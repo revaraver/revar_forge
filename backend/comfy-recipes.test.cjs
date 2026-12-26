@@ -1,11 +1,12 @@
 'use strict'
-const test = require('node:test')
+const nodeTest = require('node:test')
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
-const { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } = require('node:fs')
+const { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, existsSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { resolve, join } = require('node:path')
 const plugin = resolve(__dirname,'../plugins/local-comfyui')
+const test = existsSync(plugin) ? nodeTest : nodeTest.skip
 const call = (tool,args={})=>({method:'tools/call',params:{name:'comfy_'+tool,arguments:args}})
 function mock() {
   const fs = require('node:fs'), {join}=require('node:path')

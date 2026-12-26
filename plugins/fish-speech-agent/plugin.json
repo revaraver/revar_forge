@@ -1,6 +1,0 @@
-{
-  "name": "fish-speech-agent",
-  "displayName": "Fish Speech",
-  "version": "1.0.0",
-  "description": "连接本机 Fish Speech HTTP 服务，查询音色、单句合成、批量生成 WAV 和配音时间线。"
-}

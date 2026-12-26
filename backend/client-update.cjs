@@ -10,21 +10,8 @@ const {unpackRelease}=require('./update-unpack.cjs')
 const {digestTree,handoff}=require('./update-install.cjs')
 
 const routeSize=steps=>steps.reduce((n,m)=>n+m.size,0)
-// Published before signed prose. Keep the historical highlights available offline.
-const legacyNotes={
-  '0.4.0':'Stable 与 Nightly 双通道、版本管理和链式增量更新。默认普通权限启动，安装时按需提权。',
-  '0.3.8':'对话分叉节省空间、数据库一键优化与启动保护。此版本要求管理员权限。',
-  '0.3.7':'Windows 原生管理员启动、压缩优化与回复回退。',
-  '0.3.6':'手动压缩后可立即查看完整上下文。',
-  '0.3.5':'按用途单独设置模型思考强度。',
-  '0.3.4':'更新时保留用户放在程序目录的文件和文件夹。',
-  '0.3.3':'支持从 v0.3.2 下载增量更新。',
-  '0.3.2':'可为当前 Windows 用户注册 rf 和 fomp 命令。',
-  '0.3.1':'通过正式版附件链接识别新版本，减少 GitHub 匿名接口限流影响。',
-  '0.3.0':'支持从 OMP、Antigravity 和 Hermes 继续对话。'
-}
 
-async function installedRoots(root){
+async function installedLock(root){
   const runtime=path.join(root,'runtime'),lock=path.join(runtime,'lock.json')
   try{
     if(!(await fs.promises.lstat(runtime)).isDirectory()||path.relative(runtime,await fs.promises.realpath(runtime))){
@@ -36,20 +23,21 @@ async function installedRoots(root){
     if(error.code==='ENOENT')return undefined
     throw error
   }
-  return JSON.parse(await fs.promises.readFile(lock,'utf8')).managedRoots
+  return JSON.parse(await fs.promises.readFile(lock,'utf8'))
 }
+const installedRoots=async root=>(await installedLock(root))?.managedRoots
 
 // Renderer selections must be present in the official catalog. Only signed
 // manifests determine the actual downloads, and only releases replace themselves.
 module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,reveal,
   publicKey=require('./update-key.cjs'),nightlyKey,unpack=unpackRelease,digest=digestTree,install=handoff,
-  list=listReleases,permissions=require('./process-permissions.cjs')}){
+  list=listReleases}){
   const {version:current,forgeChannel,forgeBase,forgeNotes}=require(path.join(root,'package.json'))
   const release=forgeChannel==='release'&&fs.existsSync(path.join(root,'.forge-standalone'))&&
     !fs.existsSync(path.join(root,'.git'))&&path.basename(root)!=='.forge-runtime-standalone'
   const currentBase=nightlyBase(current)
-  // A Nightly tree cannot seed any stable delta, including one from its own base.
-  const stableCurrent=currentBase?'0.0.0':current,allowBase=release&&!currentBase
+  const stableCurrent=currentBase?'0.0.0':current,installedStable=release&&!currentBase
+  const localBuild=async()=>installedStable&&(await installedLock(root))?.localBuild===true
   const canRestore=version=>release&&currentBase===version&&forgeBase===version
   const info={current,release,root,currentBase,currentNotes:forgeNotes}
   const settings=path.join(dataDir,'client-update-channel.json')
@@ -87,9 +75,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   async function versions(signal,version){
     let message
     const entries=await list({fetch,signal,version,dataDir,publicKey,onFallback:text=>{message=text}})
-    const rows=entries.map(row=>release&&compareVersions(row.version,'0.3.8')<0&&compareVersions(row.version,current)<0
-      ?{...row,disabledReason:'此版本无法读取分叉数据块'}:row)
-    return {rows,message}
+    return {rows:entries,message}
   }
   const result=path.join(dataDir,'client-update-result.json')
   function status(){
@@ -114,19 +100,21 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   }
   async function routeTo(target,signal,catalog){
     const options={catalog,target,knownFull:full,publicKey,fetch,signal}
-    const normal=()=>planRoute({...options,current:stableCurrent,allowBase})
-    if(!currentBase||!canRestore(currentBase)||compareVersions(target,currentBase)<=0||
-      !catalog.some(row=>row.deltas.includes(currentBase)))return normal()
+    // Both Nightly and locally edited Stable need a clean signed tree before a Stable delta.
+    const modified=await localBuild()
+    const restore=modified?current:canRestore(currentBase)?currentBase:null
+    const normal=()=>planRoute({...options,current:stableCurrent,allowBase:installedStable&&!modified})
+    if(!restore||compareVersions(target,restore)<=0||!catalog.some(row=>row.deltas.includes(restore)))return normal()
 
     // Price the shortest forward route as if the signed Stable base had already
     // been restored. A route starting with a ZIP already wins without its cost.
     let forward
-    try{forward=await planRoute({...options,current:currentBase,allowBase:true})}
+    try{forward=await planRoute({...options,current:restore,allowBase:true})}
     catch(error){if(error.code!=='NO_UPDATE_ROUTE')throw error;return normal()}
     if(!forward.steps[0].from)return forward
     options.knownFull=forward.full
     let base
-    try{base=await fetchNightlyBase({version:currentBase,fetch,signal,publicKey})}
+    try{base=await fetchNightlyBase({version:restore,fetch,signal,publicKey})}
     catch{signal.throwIfAborted();return normal()}
     try{
       const zip=await normal()
@@ -154,7 +142,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     if(!nightly)return set('current',{message:'暂时没有已发布的 Nightly。'})
     if(nightly.version===current)return set('current',{base:nightly.from,commit:nightly.commit})
     if(compareVersions(nightly.version,current)<0)return set('current')
-    const local=allowBase&&current===nightly.from||canRestore(nightly.from)
+    const local=installedStable&&current===nightly.from||canRestore(nightly.from)
     if(!local){
       const {rows}=await versions(signal,nightly.from)
       steps=(await routeTo(nightly.from,signal,rows)).steps
@@ -171,7 +159,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
       if(!manifest)return null
       const {version}=manifest
       const body=manifest.notes??(full?.version===version?full.notes:undefined)
-      return {version,body:body??legacyNotes[version],signed:!!body}
+      return {version,body,signed:!!body}
     }
     if(action==='cancel'&&transfer&&['checking','downloading','unpacking'].includes(state.stage)){
       transfer.abort()
@@ -222,9 +210,10 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
           try{catalog=(await versions(signal,version)).rows}catch(error){
             signal.throwIfAborted()
             // A direct patch is independently bound to this signed release.
-            const direct=allowBase&&await checkDelta({current,full,publicKey,fetch,signal})
+            const direct=installedStable&&await checkDelta({current,full,publicKey,fetch,signal})
             if(!direct)throw error
-            steps=[direct];manifest=direct;hasFull=false
+            steps=await localBuild()?[await fetchNightlyBase({version:current,fetch,signal,publicKey}),direct]:[direct]
+            manifest=direct;hasFull=false
             return set('available')
           }
         }
@@ -240,8 +229,9 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
         manifest=steps.at(-1)
         return set('available',route.warning?{message:`增量检查失败，${route.warning}。可下载已验证清单中的完整包。`}:undefined)
       }
-      if(release&&state.downgrade&&manifest.version==='0.3.8'&&!(await permissions()).elevated){
-        return set('available',{message:'v0.3.8 强制要求管理员权限。请以管理员身份重启当前程序后再降级。'})
+      // A running desktop can receive a local sync after offering a direct patch.
+      if(steps[0].from===current&&!steps[0].commit&&await localBuild()){
+        steps.unshift(await fetchNightlyBase({version:current,fetch,signal,publicKey}))
       }
       set('downloading',{received:0})
       const parent=release?path.dirname(root):downloads()

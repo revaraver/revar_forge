@@ -255,7 +255,7 @@ test('非活跃旁支、工具中间回复、中断回复、伪造原文和活�
 
 test('通过正式分叉接口继承备忘，子分支修改不改变源备忘',async t=>{
   const f=await fixture(t)
-  const memo=require('../plugins/conversation-memo/index.cjs')({dataDir:path.dirname(f.dbFile)})
+  const memo=require('./memo.cjs')({dataDir:path.dirname(f.dbFile)})
   const saved=await memo.memoSave({id:f.sid,item:{type:'todo',title:'核对版本'}})
   const branch=await f.fork(target(f.selected))
   const inherited=await memo.memoRead({id:branch.id})
@@ -269,7 +269,7 @@ test('通过正式分叉接口继承备忘，子分支修改不改变源备忘',
 test('分支附件入库失败回滚项目、备忘与日志，重开后只保留原会话',async t=>{
   const f=await fixture(t),db=new DatabaseSync(f.dbFile)
   const dataDir=path.dirname(f.dbFile),root=path.join(dataDir,'conversation-memo')
-  const memo=require('../plugins/conversation-memo/index.cjs')({dataDir})
+  const memo=require('./memo.cjs')({dataDir})
   const original=await memo.memoSave({id:f.sid,item:{content:'原始记录'}})
   const before=fs.readdirSync(root)
   try {

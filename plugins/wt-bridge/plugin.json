@@ -1,6 +1,0 @@
-{
-  "name": "wt-bridge",
-  "displayName": "WT Bridge",
-  "version": "1.0.0",
-  "description": "通过独立安装的 Python WT Bridge 服务协同 Windows Terminal。需设置 FORGE_WT_ENTRY 并具备对应终端权限。"
-}

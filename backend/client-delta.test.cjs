@@ -97,16 +97,16 @@ function fixture(t,index=delta){
   return {tmp,root,dataDir,up,requests,installs,stages}
 }
 
-async function chain(t,{from='0.3.6',local=false,corrupt=false,elevated=true}={}){
+async function chain(t,{from='0.5.0',local=false,corrupt=false}={}){
   const tmp=temporary(t),root=join(tmp,'app'),dataDir=join(tmp,'private','data')
   const files=new Map(),trees=[],catalog=[],downloads=[],installs=[]
-  const targets=['0.3.6','0.3.7','0.3.8']
+  const targets=['0.5.0','0.5.1','0.5.2']
   for(const [i,v] of targets.entries()){
     const dir=join(tmp,v),content=release(v,v+'.js')
     trees.push(dir);writeTree(dir,content)
     const archive=Buffer.from(JSON.stringify(content)),file=`revar_forge-v${v}-windows-x64.zip`
-    const header=sign({version:v,file,size:archive.length,sha256:sha(archive)})
-    files.set(v+'/update.json',header)
+    const header=sign({version:v,file,size:archive.length,sha256:sha(archive),notes:`版本 ${v}`})
+    files.set(v+'/update-v2.json',header)
     catalog.push({version:v,full:i===0,deltas:i?[targets[i-1]]:[]})
     if(i===0){files.set(v+'/'+file,archive);continue}
     const base=targets[i-1],name=deltaName(v,base),dest=join(tmp,name)
@@ -119,15 +119,15 @@ async function chain(t,{from='0.3.6',local=false,corrupt=false,elevated=true}={}
   writeTree(root,release(from,from+'.js'));writeTree(dataDir,{draft:'keep'})
   if(local)fs.unlinkSync(join(root,'.forge-standalone'))
   let fail=false
-  const up=createUpdate({root,dataDir,publicKey,notify(){},downloads:()=>tmp,permissions:async()=>({elevated}),
+  const up=createUpdate({root,dataDir,publicKey,notify(){},downloads:()=>tmp,
     list:async()=>catalog,install:async plan=>installs.push(plan),
     fetch:async url=>{
-      if(url===latest)return Response.redirect(releases+'/download/v0.3.8/update.json',302)
+      if(url===latest)return Response.redirect(releases+'/download/v0.5.2/update.json',302)
       const name=url.slice((releases+'/download/v').length),value=files.get(name)
       if(!value)return new Response(null,{status:404})
       if(!Buffer.isBuffer(value))return Response.json(value)
       downloads.push(name)
-      if(fail&&name.startsWith('0.3.8/')){fail=false;return new Response(null,{status:503})}
+      if(fail&&name.startsWith('0.5.2/')){fail=false;return new Response(null,{status:503})}
       return new Response(value)
     },unpack:async({work})=>writeTree(join(work,'revar_forge'),JSON.parse(fs.readFileSync(join(work,'package.zip'),'utf8')))})
   t.after(()=>up.close())
@@ -137,7 +137,7 @@ async function chain(t,{from='0.3.6',local=false,corrupt=false,elevated=true}={}
 test('两段增量在临时目录连续重建，下载中断后只补末段，只交接一次',async t=>{
   const f=await chain(t)
   const state=await f.up.run('check')
-  assert.deepEqual(state.route,['0.3.7','0.3.8'])
+  assert.deepEqual(state.route,['0.5.1','0.5.2'])
   f.interrupt()
   assert.match((await f.up.run('download')).message,/复用/)
   const ready=await f.up.run('download')
@@ -149,24 +149,23 @@ test('两段增量在临时目录连续重建，下载中断后只补末段，�
   assert.equal(f.installs.length,1)
   assert.equal(f.installs[0].digest,f.tree)
   assert.deepEqual(fs.readdirSync(f.installs[0].work).sort(),['package.zip','revar_forge'])
-  assert.equal(JSON.parse(fs.readFileSync(join(f.root,'package.json'))).version,'0.3.6')
+  assert.equal(JSON.parse(fs.readFileSync(join(f.root,'package.json'))).version,'0.5.0')
 })
 
 test('中间版本目录签名不符时停止，保留当前程序和数据',async t=>{
   const f=await chain(t,{corrupt:true})
   await f.up.run('check')
-  assert.match((await f.up.run('download')).message,/0.3.7.*签名/)
+  assert.match((await f.up.run('download')).message,/0.5.1.*签名/)
   await assert.rejects(f.up.apply(),/没有可安装/)
   assert.equal(fs.readFileSync(join(f.dataDir,'draft'),'utf8'),'keep')
 })
 
 test('降级只从已发布完整包向上叠加，不复用新版安装，保留用户数据',async t=>{
-  const f=await chain(t,{from:'0.3.9'})
+  const f=await chain(t,{from:'0.5.3'})
   await f.up.run('versions')
-  assert.match((await f.up.run('select','0.3.7')).message,/分叉/)
-  const state=await f.up.run('select','0.3.8')
+  const state=await f.up.run('select','0.5.2')
   assert.equal(state.downgrade,true)
-  assert.deepEqual(state.route,['0.3.6','0.3.7','0.3.8'])
+  assert.deepEqual(state.route,['0.5.0','0.5.1','0.5.2'])
   const ready=await f.up.run('download')
   assert.equal(ready.stage,'ready',ready.message)
   await f.up.apply()
@@ -175,15 +174,12 @@ test('降级只从已发布完整包向上叠加，不复用新版安装，保�
   assert.equal(fs.readFileSync(join(f.dataDir,'draft'),'utf8'),'keep')
 })
 
-test('普通权限禁止直接安装要求管理员权限的旧版，开发版可独立另存',async t=>{
-  for(const local of [false,true]){
-    const f=await chain(t,{from:'0.3.9',local,elevated:false})
-    await f.up.run('versions');await f.up.run('select','0.3.8')
-    const result=await f.up.run('download')
-    if(local)assert.equal(result.stage,'saved',result.message)
-    else{assert.match(result.message,/管理员权限/);assert.equal(f.downloads.length,0)}
-    await assert.rejects(f.up.apply(),/没有可安装/)
-  }
+test('开发版可独立另存重建的历史版本',async t=>{
+  const f=await chain(t,{from:'0.5.3',local:true})
+  await f.up.run('versions');await f.up.run('select','0.5.2')
+  const result=await f.up.run('download')
+  assert.equal(result.stage,'saved',result.message)
+  await assert.rejects(f.up.apply(),/没有可安装/)
 })
 
 function expectFull(state){

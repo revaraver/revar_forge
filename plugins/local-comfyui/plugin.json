@@ -1,6 +1,0 @@
-{
-  "name": "local-comfyui",
-  "displayName": "Local ComfyUI",
-  "version": "3.1.0",
-  "description": "ComfyUI 工作流与监控，支持 Tela MiniMax H3、SD.cpp LTX/Wan、Anime4K CUDA、独立 Qwen3 音色设计、原生缓存管理和会话产物收取。"
-}

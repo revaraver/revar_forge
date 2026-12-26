@@ -17,8 +17,36 @@ function pluginPaths(config) {
   return paths
 }
 
-// Listing and inspecting a plugin must never create directories.
-function pluginEnv(paths) {
+// The private profile stays put when the running application is replaced.
+function localConfig() {
+  const root = process.env.FORGE_PRIVATE_ROOT
+  if (!root) return {}
+  let raw
+  try { raw = fs.readFileSync(path.join(path.dirname(root), 'forge.local.json'), 'utf8') }
+  catch (error) {
+    if (error.code === 'ENOENT') return {}
+    throw Error(`无法读取 forge.local.json（${error.code}）`)
+  }
+  let config
+  try { config = JSON.parse(raw.replace(/^\uFEFF/, '')) }
+  catch { throw Error('forge.local.json 的 JSON 格式不正确') }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error('forge.local.json 必须是 JSON 对象')
+  return config
+}
+
+function localPath(name) {
+  const value = process.env[name] || localConfig().paths?.[name]
+  if (value == null || value === '') return ''
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0') || /^[a-z]:(?![\\/])/i.test(value)) {
+    throw Error(`${name} 路径无效`)
+  }
+  if (path.isAbsolute(value)) return value
+  const base = path.dirname(process.env.FORGE_PRIVATE_ROOT || path.dirname(__dirname))
+  return path.resolve(base, value)
+}
+
+// Only a selected and authorized package receives service-specific paths.
+function pluginEnv(paths, pluginId) {
   const env = {}
   for (const [key, variable] of Object.entries(variables)) {
     if (!paths[key]) continue
@@ -26,6 +54,22 @@ function pluginEnv(paths) {
     env[variable] = paths[key]
   }
   if (paths.work) env.COMFY_WORKSPACE = paths.work
+  if (pluginId === 'google-flow-agent') {
+    const entry = localPath('FORGE_FLOW_ENTRY')
+    if (entry) env.FORGE_FLOW_ENTRY = entry
+    if (process.env.FORGE_FLOW_MEDIA) env.FORGE_FLOW_MEDIA = process.env.FORGE_FLOW_MEDIA
+  }
+  if (pluginId === 'project-archive') {
+    const root = localPath('FORGE_PROJECTS_ROOT')
+    if (root) env.FORGE_PROJECTS_ROOT = root
+  }
+  if (pluginId === 'local-comfyui') {
+    const {comfyRoot, comfyPort} = require('./monitor-library.cjs')
+    const root = comfyRoot()
+    if (root) env.FORGE_COMFY_ROOT = root
+    env.FORGE_COMFY_PORT = String(comfyPort())
+    if (process.env.FORGE_COMFY_GUARD) env.FORGE_COMFY_GUARD = process.env.FORGE_COMFY_GUARD
+  }
   return env
 }
 
@@ -50,4 +94,4 @@ function setServerDirectory(server, root, work) {
   server.cwd = work
 }
 
-module.exports = { pluginPaths, pluginEnv, setServerDirectory }
+module.exports = { pluginPaths, pluginEnv, setServerDirectory, localConfig, localPath }

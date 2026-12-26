@@ -6,20 +6,12 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {pluginEnv}=require('./plugin-paths.cjs');
-const {comfyRoot,comfyPort}=require('./monitor-library.cjs');
+const {comfyPort}=require('./monitor-library.cjs');
 
 const scheme='forge-panel',partition='forge-sidecars';
 protocol.registerSchemesAsPrivileged([{scheme,privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true,stream:true}}]);
 const policy="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 function failure(message,status=500){return Response.json({error:message},{status})}
-function monitorEnvironment({entry,dataDir}){
-  if(entry.pluginId!=='local-comfyui')return {};
-  const env={FORGE_COMFY_DATA_DIR:path.join(dataDir,'plugin-data','local-comfyui'),FORGE_COMFY_PORT:String(comfyPort())};
-  const root=comfyRoot();
-  if(root)env.FORGE_COMFY_ROOT=root;
-  if(process.env.FORGE_COMFY_GUARD)env.FORGE_COMFY_GUARD=process.env.FORGE_COMFY_GUARD;
-  return env;
-}
 function fingerprint(entry){
   return createHash('sha256').update(entry.file).update(JSON.stringify(entry.args)).update(fs.readFileSync(entry.file)).digest('hex');
 }
@@ -28,10 +20,13 @@ function run(panel){
   const env={};
   for(const key of ['Path','SystemRoot','TEMP','TMP','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','ProgramFiles','ProgramFiles(x86)','ProgramData','ComSpec','PATHEXT'])if(process.env[key])env[key]=process.env[key];
   if(!process.env.FORGE_PRIVATE_ROOT&&process.env.ANTIGRAVITY_GEMINI_DIR)env.ANTIGRAVITY_GEMINI_DIR=process.env.ANTIGRAVITY_GEMINI_DIR;
-  Object.assign(env,{COMFY_SESSION_ID:sid,COMFY_WORKSPACE:cwd,FORGE_PANEL:entry.pluginId+'/'+entry.sidecarId,FORGE_SESSION_ID:sid,FORGE_WORKSPACE:cwd},pluginEnv(entry.paths));
+  const monitor=entry.pluginId==='local-comfyui'&&entry.tools;
+  const projects=entry.pluginId==='project-archive'&&!path.relative(entry.sourcePath,path.join(panel.dataDir,'plugins',entry.pluginId));
+  Object.assign(env,{COMFY_SESSION_ID:sid,COMFY_WORKSPACE:cwd,FORGE_PANEL:entry.pluginId+'/'+entry.sidecarId,FORGE_SESSION_ID:sid,FORGE_WORKSPACE:cwd},pluginEnv(entry.paths,monitor||projects?entry.pluginId:undefined));
+  if(monitor)env.FORGE_COMFY_DATA_DIR=path.join(panel.dataDir,'plugin-data','local-comfyui');
   const proc=fork(path.join(__dirname,'panel-worker.mjs'),[entry.file,...entry.args],{
     execPath:process.env.FORGE_NODE||'node',execArgv:[],cwd:entry.paths.work||path.dirname(entry.file),windowsHide:true,
-    stdio:['ignore','ignore','pipe','ipc'],serialization:'advanced',env:{...env,...monitorEnvironment(panel)}
+    stdio:['ignore','ignore','pipe','ipc'],serialization:'advanced',env
   });
   const pending=new Map();let seq=0,stderr='',ready=false;
   panel.proc=proc;

@@ -5,7 +5,7 @@ const fs=require('node:fs')
 const path=require('node:path')
 const {randomUUID}=require('node:crypto')
 const {ConversationStore}=require('./conversation-store.cjs')
-const {captureJournal,stamp,uuid}=require('./conversation-bundle.cjs')
+const {captureCheckpoint,stamp,uuid}=require('./conversation-bundle.cjs')
 const {sample}=require('./history.cjs')
 const extra=`CREATE TABLE IF NOT EXISTS sources(
   id TEXT PRIMARY KEY REFERENCES chats ON DELETE CASCADE, file TEXT NOT NULL UNIQUE,
@@ -80,10 +80,16 @@ class NativeIndex extends ConversationStore {
       if(other && fs.existsSync(other.file))throw Error('发现重复 UUID，已保留两份原件')
     }
     const saved=sql.all`SELECT f.id,f.name,f.sid,f.size,f.digest,s.stamp,s.refs FROM files f LEFT JOIN file_state s ON s.file=f.id WHERE f.chat=${id}`
-    const previous=new Map(saved.map(r=>[r.name,{...r,refs:JSON.parse(r.refs||'[]')}]))
-    const entries=captureJournal(file,id,blobDir,previous)
+    const previous=new Map()
+    for(const r of saved) {
+      if(r.sid)r.hasEvent=eid=>!!sql.get`SELECT 1 FROM events WHERE file=${r.id} AND eid=${eid}`
+      r.refs=JSON.parse(r.refs||'[]')
+      previous.set(r.name,r)
+    }
+    const entries=await captureCheckpoint(file,id,blobDir,previous,stat)
     if(entries[0].journal && entries[0].journal.kind!=='session')throw Error('主日志类型错误')
-    if(current!==stamp(fs.lstatSync(file)))throw Error('抓取期间会话已更新')
+    const latest=fs.lstatSync(file)
+    if(!latest.isFile() || current!==stamp(latest))throw Error('抓取期间会话已更新')
     const changed=entries.filter(e=>e.stamp!==e.prior?.stamp)
     if(!changed.length && source?.stamp===current && project===source.project)return id
     const json=JSON.stringify({...record,queries:undefined})
@@ -104,7 +110,8 @@ class NativeIndex extends ConversationStore {
       // Stamp-only refreshes cannot change the byte count or orphan blocks.
       if(changed.some(e=>!e.prior)) {
         sql.run`UPDATE chats SET raw_bytes=(SELECT sum(size) FROM files WHERE chat=${id}) WHERE id=${id}`
-        if(saved.length)this._collect()
+        // Appends retire at most one private tail block, collected in place.
+        if(changed.some(e=>!e.prior && !e.append && previous.has(e.name)))this._collect()
       }
       sql.run`INSERT INTO sources VALUES(${id},${file},${current},${json}) ON CONFLICT(id) DO UPDATE SET file=excluded.file,stamp=excluded.stamp,row_json=excluded.row_json`
     })

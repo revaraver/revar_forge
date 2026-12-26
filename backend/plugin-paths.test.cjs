@@ -3,7 +3,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, spawn } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
 const { join, dirname, basename, sep } = require('node:path')
@@ -22,10 +22,12 @@ function fixture(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), 'forge plugin-')))
   // The panel child may still be releasing its working directory on Windows.
   t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 8 }))
-  const dataDir = join(root, 'profile'), cwd = join(root, 'project'), gem = join(root, 'gemini')
+  const privateRoot = join(root, 'install', 'revar_forge-data'), localFile = join(dirname(privateRoot), 'forge.local.json')
+  const dataDir = join(privateRoot, 'data'), cwd = join(root, 'project'), gem = join(root, 'gemini')
   const forge = join(root, 'forge', 'plugins'), backend = join(root, 'forge', 'backend')
-  const env = { FORGE_PRIVATE_ROOT: root, HOME: root, USERPROFILE: root, ANTIGRAVITY_GEMINI_DIR: gem,
+  const env = { FORGE_PRIVATE_ROOT: privateRoot, HOME: root, USERPROFILE: root, ANTIGRAVITY_GEMINI_DIR: gem,
     FORGE_COMFY_ROOT: '', FORGE_COMFY_OUTPUT_DIR: '', FORGE_COMFY_PORT: '',
+    FORGE_FLOW_ENTRY:'', FORGE_PROJECTS_ROOT:'', FLOW_MCP_PORT:'', FORGE_DIRECTOR_PORT:'',
     FORGE_GEMINI_PLUGINS: join(root, 'ignored'), PI_CODING_AGENT_DIR: join(root, 'omp'), FORGE_NODE: process.execPath }
   for (const [key, value] of Object.entries(env)) {
     const before = process.env[key]
@@ -35,7 +37,7 @@ function fixture(t) {
   fs.mkdirSync(backend, { recursive: true })
   fs.mkdirSync(join(cwd, '.git'), { recursive: true })
   for (const name of ['plugins.cjs','plugin-catalog.cjs','plugin-paths.cjs','plugin-install.cjs','scopes.cjs','scope-store.mjs','effort.mjs','engine.cjs',
-    'forge-plugins.mjs','panel-host.cjs','sidecars.cjs','monitor-library.cjs','panel-worker.mjs']) {
+    'forge-plugins.mjs','panel-host.cjs','sidecars.cjs','monitor-library.cjs','panel-worker.mjs','mcp-services.cjs']) {
     fs.copyFileSync(join(__dirname, name), join(backend, name))
   }
   const ctx = { dataDir, broadcast() {} }
@@ -52,7 +54,7 @@ function fixture(t) {
   set(middle, { pluginDirs: { video: paths.video } })
   scopes.scopeUpdate({ scope: 'session', id, patch: { pluginDirs: { audio: paths.audio } } })
   const launch = target => service.workerOptions({ dataDir, id, cwd, ...target })
-  return { root, cwd, dataDir, gem, forge, backend, paths, id, scopes, set, parent, middle, leaf, launch,
+  return { root, localFile, cwd, dataDir, gem, forge, backend, paths, id, scopes, set, parent, middle, leaf, launch,
     ...service(ctx), ...require(join(backend, 'sidecars.cjs'))(ctx) }
 }
 
@@ -87,13 +89,13 @@ test('standalone excludes legacy roots and settings, compatibility mode retains 
     spy.mock.restore()
     assert.deepEqual(touched, [])
   }
-  assert.deepEqual(result.plugins.map(p => p.id).sort(), ['built-in','explicit','installed'])
+  assert.deepEqual(result.plugins.filter(p => !p.nativeMemo).map(p => p.id).sort(), ['built-in','explicit','installed'])
   assert.equal(result.plugins.find(p => p.id === 'explicit').ai, true)
   assert.equal(result.plugins.find(p => p.id === 'built-in').original, undefined)
   assert.deepEqual(result.optional, { mcp: [], rules: [], skills: [], agents: [] })
   delete process.env.FORGE_PRIVATE_ROOT
   const compatible = await load()
-  assert.deepEqual(compatible.plugins.map(p => p.id).sort(), ['built-in','explicit','installed','legacy','pooled','workspace'])
+  assert.deepEqual(compatible.plugins.filter(p => !p.nativeMemo).map(p => p.id).sort(), ['built-in','explicit','installed','legacy','pooled','workspace'])
   assert.equal(compatible.plugins.find(p => p.id === 'legacy').ai, true)
   assert.equal(compatible.plugins.find(p => p.id === 'built-in').original, true)
   assert.equal(compatible.optional.mcp[0].name, 'old')
@@ -184,9 +186,141 @@ test('stdio runs relative scripts in the selected work directory and preserves e
   assert.equal(fallback.env.COMFY_WORKSPACE, cwd)
 })
 
-test('a real panel child sees scoped paths, while project identity and the host cwd remain unchanged', async t => {
+test('native memo needs no optional files and a same-name panel cannot claim its identity', t => {
+  const { dataDir, sidecars, sidecarOpen, set, leaf } = fixture(t)
+  const target = { projectId:leaf, pluginId:'builtin/memo', sidecarId:'memo_panel' }
+  const memo = sidecarOpen(target)
+  assert.equal(memo.kind, 'memo')
+  assert.equal(memo.dynamic, undefined)
+  const copy = plugin(join(dataDir,'plugins','conversation-memo'), 'memo_panel')
+  write(join(copy,'sidecars','memo_panel','main.mjs'), '')
+  set(leaf, { plugins: { 'conversation-memo': { path:copy, panel:true } } })
+  assert.equal(sidecars(target).filter(panel => panel.kind === 'memo').length, 1)
+  assert.equal(sidecarOpen({ ...target, pluginId:'conversation-memo' }).kind, 'sidecar')
+  assert.equal(sidecarOpen(target).kind, 'memo')
+})
+
+test('installed Studio launch requires its selected source and live MCP grant through start and restart', async t => {
+  const { backend, root, cwd, id, leaf, dataDir, paths, set, launch, pluginCatalog, pluginInstall } = fixture(t)
+  const name = 'director-hub-agent'
+  const source = plugin(join(root, 'custom', name))
+  const manifest = { name, webService:{ port:17920, health:'/api/health', entry:'studio.mjs' } }
+  write(join(source,'plugin.json'), manifest)
+  write(join(source,'studio.mjs'), `process.stdin.once('data', () => process.exit(0))`)
+  write(join(source,'mcp.json'), { mcpServers:{ director:{ command:'node', args:['${PLUGIN_ROOT}/main.mjs'] } } })
+  write(join(source,'main.mjs'), '')
+  const { path:dir } = await pluginInstall({ path:source })
+  const select = state => set(leaf,{plugins:{ [name]:state }})
+  const target = { id, cwd, plugin:name, path:source, config:{ plugins:{ [name]:{ path:source, ai:true } } } }
+  let revoke = false, child
+  const manager = require(join(backend,'mcp-services.cjs')).createManager({ dataDir }, { fuseParent(){}, mcpSessions:() => [] }, {
+    probe(){
+      if (revoke) { revoke = false; select({ path:dir, ai:false }) }
+      return child?.exitCode === null ? 'ready' : 'offline'
+    },
+    launch(command,args,options){
+      assert.deepEqual(args,[join(dir,'studio.mjs')])
+      assert.equal(options.cwd,paths.work)
+      return child = spawn(command,args,options)
+    }
+  })
+  t.after(() => { if (child?.exitCode === null) child.kill() })
+  const site = async () => (await manager.api.mcpOverview(target)).sites[name]
+  const control = (action, owner) => manager.api.mcpService({...target, action, owner})
+  for (const state of [{ai:true}, {path:source, ai:true}, {path:dir, ai:false, panel:true}]) {
+    select(state)
+    assert.equal(await site(), undefined)
+    await assert.rejects(control('start'), /不由 Forge/)
+  }
+  select({path:dir, ai:true})
+  const key = (await pluginCatalog({id,cwd})).plugins.find(p => p.id === name).mcp[0].key
+  set(leaf,{mcp:{[key]:false}})
+  assert.equal(await site(), undefined)
+  assert.deepEqual(launch().args, [])
+  set(leaf,{mcp:{[key]:true}})
+  write(join(dir,'plugin.json'),{...manifest,name:'other'})
+  assert.equal(await site(), undefined)
+  write(join(dir,'plugin.json'),manifest)
+  fs.renameSync(dir, dir + '-original')
+  fs.symlinkSync(source,dir,'junction')
+  assert.equal(await site(), undefined)
+  assert.deepEqual(launch().args, [])
+  fs.unlinkSync(dir)
+  fs.renameSync(dir + '-original',dir)
+  fs.unlinkSync(join(dir,'studio.mjs'))
+  fs.linkSync(join(source,'studio.mjs'),join(dir,'studio.mjs'))
+  assert.equal((await site()).canStart,false)
+  await assert.rejects(control('start'),/网页入口/)
+  fs.unlinkSync(join(dir,'studio.mjs'))
+  fs.copyFileSync(join(source,'studio.mjs'),join(dir,'studio.mjs'))
+  assert.equal((await site()).canStart,true)
+  assert.equal(fs.existsSync(paths.work),false)
+  revoke = true
+  await assert.rejects(control('start'), /授权/)
+  assert.equal(child,undefined)
+  select({path:dir,ai:true})
+  assert.equal(fs.realpathSync.native(servers(launch()).director.args[0]),join(dir,'main.mjs'))
+  await control('start')
+  const {owner} = await site()
+  assert.ok(owner)
+  select({path:dir,ai:false})
+  assert.equal((await site()).mismatch,true)
+  await assert.rejects(control('restart',owner), /工作目录或入口已变化/)
+  await assert.rejects(control('stop','stale'), /同一实例/)
+  await control('stop',owner)
+  assert.equal(manager.live(),false)
+  assert.equal(await site(),undefined)
+})
+
+test('only installed Flow receives its configured service entry, including relative environment overrides', async t => {
+  const { root, localFile, dataDir, id, cwd, leaf, set, backend, launch } = fixture(t)
+  const name = 'google-flow-agent'
+  const dir = plugin(join(dataDir,'plugins',name))
+  const external = plugin(join(root,'external',name))
+  for (const copy of [dir,external]) {
+    write(join(copy,'plugin.json'), {name,webService:{port:8787,health:'/api/health',entry:'studio.mjs'}})
+    write(join(copy,'mcp.json'), {mcpServers:{flow:{command:'node',args:['./main.mjs']}}})
+    write(join(copy,'studio.mjs'),'')
+    write(join(copy,'main.mjs'),'')
+  }
+  const { api } = require(join(backend,'mcp-services.cjs')).createManager({dataDir}, {fuseParent(){},mcpSessions:() => []}, {probe:()=>'offline'})
+  const select = path => set(leaf,{plugins:{[name]:{path,ai:true}}})
+  select(dir)
+  assert.equal(servers(launch()).flow.env.FORGE_FLOW_ENTRY, undefined)
+  write(localFile, {paths:{FORGE_FLOW_ENTRY:'../flow service/dist/index.js', FORGE_PROJECTS_ROOT:'../projects'}})
+  write(join(root,'flow service','dist','index.js'), '')
+  assert.equal((await api.mcpOverview({id,cwd})).sites[name].canStart, true)
+  const {env} = servers(launch()).flow
+  assert.equal(env.FORGE_FLOW_ENTRY,join(root,'flow service','dist','index.js'))
+  assert.equal(env.FORGE_PROJECTS_ROOT,undefined)
+  process.env.FORGE_FLOW_ENTRY = './custom.js'
+  assert.equal(servers(launch()).flow.env.FORGE_FLOW_ENTRY,join(dirname(localFile),'custom.js'))
+  select(external)
+  assert.equal((await api.mcpOverview({id,cwd})).sites[name],undefined)
+  assert.equal(servers(launch()).flow.env.FORGE_FLOW_ENTRY,undefined)
+})
+
+test('project-archive gets only its own root from the private profile configuration', t => {
+  const { root, localFile, dataDir, leaf, set, launch } = fixture(t)
+  const name = 'project-archive'
+  const dir = plugin(join(dataDir,'plugins',name))
+  write(join(dir,'mcp.json'), {mcpServers:{archive:{command:'node'}}})
+  set(leaf,{plugins:{[name]:{path:dir,ai:true}}})
+  write(localFile, {paths:{FORGE_PROJECTS_ROOT:'../项目', FORGE_FLOW_ENTRY:'../service.js', FORGE_COMFY_ROOT:'../portable'}})
+  const {env} = servers(launch()).archive
+  assert.equal(env.FORGE_PROJECTS_ROOT,join(root,'项目'))
+  assert.equal(env.FORGE_COMFY_ROOT,undefined)
+  assert.equal(env.FORGE_FLOW_ENTRY,undefined)
+  process.env.FORGE_PROJECTS_ROOT = './other'
+  assert.equal(servers(launch()).archive.env.FORGE_PROJECTS_ROOT,join(dirname(localFile),'other'))
+  delete process.env.FORGE_PROJECTS_ROOT
+  delete process.env.FORGE_PRIVATE_ROOT
+  assert.equal(servers(launch()).archive.env.FORGE_PROJECTS_ROOT,undefined)
+})
+
+for (const source of ['installed','import']) test(`a real ${source} panel child sees scoped paths without changing project or host cwd`, async t => {
   const { backend, root, cwd, id, leaf, dataDir, paths, set, sidecars, sidecarOpen } = fixture(t)
-  const dir = plugin(join(root, 'custom', 'demo'), 'preview')
+  const dir = plugin(join(source === 'installed' ? join(dataDir,'plugins') : join(root, 'custom'), 'demo'), 'preview')
   write(join(dir, 'sidecars', 'preview', 'main.mjs'), `
     import { SidecarApp } from 'sidecar_sdk'
     const app = new SidecarApp()
@@ -232,7 +366,7 @@ test('a real panel child sees scoped paths, while project identity and the host 
 })
 
 test('native Forge context and monitor fallback preserve dynamic ComfyUI and external panels', t => {
-  const { root, forge, set, leaf, sidecarOpen, sidecars } = fixture(t)
+  const { root, dataDir, forge, set, leaf, sidecarOpen, sidecars } = fixture(t)
   for (const [pluginId, sidecarId, kind] of [['local-comfyui','comfy_monitor','monitor'], ['desktop-context','context','context']]) {
     const target = { projectId: leaf, pluginId, sidecarId }
     const enable = path => set(leaf, { plugins: { [pluginId]: { path, panel: true } } })
@@ -252,7 +386,7 @@ test('native Forge context and monitor fallback preserve dynamic ComfyUI and ext
     assert.equal(entry.dynamic, undefined)
     if (kind === 'monitor') {
       assert.ok(entry.tools.includes('comfy_'))
-      assert.equal(entry.data, join(root, 'data', 'plugin-data', pluginId))
+      assert.equal(entry.data, join(dataDir, 'plugin-data', pluginId))
     }
     const other = plugin(join(root, 'external', pluginId), sidecarId)
     write(join(other, 'sidecars', sidecarId, 'main.mjs'), '')
@@ -263,8 +397,52 @@ test('native Forge context and monitor fallback preserve dynamic ComfyUI and ext
   }
 })
 
-test('ComfyUI monitor uses only local configuration, a detected sibling install and the private gallery', async t => {
-  const { root, forge, set, leaf, sidecarOpen, monitorLibrary } = fixture(t)
+test('installed monitor is dynamic, the compact host uses only data and denies redirected or imported panels', async t => {
+  t.mock.method(require('node:http'),'request', () => { throw Object.assign(Error('offline'),{ code:'ECONNREFUSED' }) })
+  const { root, localFile, dataDir, set, leaf, sidecars, sidecarOpen, monitorAction, monitorLibrary, launch } = fixture(t)
+  const pluginId = 'local-comfyui', sidecarId = 'comfy_monitor'
+  const dir = plugin(join(dataDir,'plugins',pluginId),sidecarId)
+  const params = { projectId:leaf, pluginId, sidecarId, confirmed:true, action:'start' }
+  const enable = path => set(leaf,{plugins:{ [pluginId]:{ path, panel:true, ai:true } }})
+  const panel = join(dir,'sidecars',sidecarId)
+  write(join(panel,'main.mjs'),'')
+  write(join(dir,'local.mjs'), `throw Error('must not import plugin code')`)
+  write(join(dir,'mcp.json'), {mcpServers:{comfy:{command:'node'}}})
+  write(join(dir,'sidecars','comfy.local'),{ launchScript:'../outside.cmd' })
+  enable(dir)
+  const remote = servers(launch()).comfy.env
+  assert.equal(remote.FORGE_COMFY_ROOT,undefined)
+  assert.equal(remote.FORGE_COMFY_PORT,'8188')
+  write(localFile, {paths:{FORGE_COMFY_ROOT:'../portable'}})
+  const entry = sidecars(params).find(item => item.pluginId === pluginId)
+  assert.equal(entry.kind,'sidecar')
+  assert.equal(entry.dynamic,true)
+  const compact = sidecarOpen(params)
+  assert.equal(compact.kind,'monitor')
+  const {env} = servers(launch()).comfy
+  assert.equal(env.FORGE_COMFY_DATA_DIR,join(dataDir,'plugin-data',pluginId))
+  assert.equal(env.FORGE_COMFY_ROOT,join(root,'portable'))
+  assert.equal(compact.logFile,join(env.FORGE_COMFY_ROOT,'ComfyUI','user','comfyui.log'))
+  await assert.rejects(monitorAction(params), /launchScript/)
+  const external = plugin(join(root,'external',pluginId),sidecarId)
+  const externalPanel = join(external,'sidecars',sidecarId)
+  write(join(externalPanel,'main.mjs'),'')
+  write(join(external,'mcp.json'),{mcpServers:{comfy:{command:'node'}}})
+  enable(external)
+  assert.equal(sidecarOpen(params).kind,'sidecar')
+  const other = servers(launch()).comfy.env
+  assert.equal(other.FORGE_COMFY_DATA_DIR,undefined)
+  assert.equal(other.FORGE_COMFY_ROOT,undefined)
+  await assert.rejects(monitorLibrary(params), /确认来源/)
+  enable(dir)
+  fs.renameSync(panel,panel+'-original')
+  fs.symlinkSync(externalPanel,panel,'junction')
+  assert.throws(() => sidecarOpen(params), /链接/)
+  await assert.rejects(monitorAction(params), /确认来源/)
+})
+
+test('ComfyUI monitor supports remote-only operation, explicit installation paths and a private gallery', async t => {
+  const { root, localFile, forge, set, leaf, sidecarOpen, monitorLibrary } = fixture(t)
   const pluginId = 'local-comfyui', sidecarId = 'comfy_monitor'
   const dir = plugin(join(forge, pluginId), sidecarId)
   write(join(dir, 'sidecars', sidecarId, 'sidecar.json'), { has_web_ui: true })
@@ -281,19 +459,21 @@ test('ComfyUI monitor uses only local configuration, a detected sibling install 
   scan.mock.restore()
   const explicit = join(root, 'custom', 'image.png')
   write(explicit, 'custom')
-  process.env.FORGE_COMFY_OUTPUT_DIR = dirname(explicit)
+  process.env.FORGE_COMFY_OUTPUT_DIR = '../custom'
   assert.deepEqual((await monitorLibrary(params)).items.map(item => item.path).sort(), [explicit, privateImage].sort())
 
-  const sibling = join(root, 'ComfyUI_windows_portable')
-  write(join(sibling, 'ComfyUI', 'main.py'), '')
-  assert.equal(sidecarOpen(params).logFile, join(sibling, 'ComfyUI', 'user', 'comfyui.log'))
   process.env.FORGE_COMFY_PORT = '18188'
   assert.equal(sidecarOpen(params).endpoint, 'http://127.0.0.1:18188')
   assert.equal(sidecarOpen(params).logFile, '')
+  write(localFile, {paths:{FORGE_COMFY_ROOT:'../configured'}})
+  assert.equal(sidecarOpen(params).logFile, join(root, 'configured', 'ComfyUI', 'user', 'comfyui.log'))
   process.env.FORGE_COMFY_ROOT = join(root, 'my install')
   assert.equal(sidecarOpen(params).logFile, join(root, 'my install', 'ComfyUI', 'user', 'comfyui.log'))
-  process.env.FORGE_COMFY_ROOT = '../relative'
+  process.env.FORGE_COMFY_ROOT = './relative'
+  assert.equal(sidecarOpen(params).logFile, join(dirname(localFile), 'relative', 'ComfyUI', 'user', 'comfyui.log'))
+  process.env.FORGE_COMFY_ROOT = '//server/share'
   assert.throws(() => sidecarOpen(params), /FORGE_COMFY_ROOT/)
+  delete process.env.FORGE_COMFY_ROOT
   process.env.FORGE_COMFY_PORT = '8188@example.com'
   assert.throws(() => sidecarOpen(params), /端口无效/)
 })

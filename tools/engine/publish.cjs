@@ -74,6 +74,7 @@ function initialize() {
 function packageVersion() {
   directory(release)
   directory(source)
+  require('./release.cjs').checkProgram(source)
   for(const name of ['THIRD_PARTY_NOTICES.txt','Notice','LICENSE','.forge-standalone','package.json'])regular(path.join(source,name))
   // A development engine can include an OAuth client that cannot be redistributed.
   if(require('./elevation-manifest.cjs').executionLevel(regular(path.join(source,'revar_forge.exe')))!=='asInvoker')throw Error('桌面端必须使用 Windows asInvoker 清单')
@@ -142,54 +143,42 @@ function signMessage(message){
   } finally { der.fill(0) }
 }
 
-function releaseCatalog(dir,version,full,deltas,publicKey,signer){
-  // Keep a versioned copy alongside each retained ZIP, so rebuilding the same
-  // release never adds a duplicate or silently drops prior upgrade paths.
-  const prior=fs.readdirSync(dir).map(name=>/^update-v(\d+\.\d+\.\d+)\.json$/.exec(name)?.[1])
-    .filter(v=>v&&compareVersions(v,version)<0&&compareVersions(v,bundled[0].version)>0).sort(compareVersions).at(-1)
-  let history=bundled
-  if(prior){
-    const file=regular(path.join(dir,`versions-v${prior}.json`))
-    history=verifyCatalog(JSON.parse(fs.readFileSync(file,'utf8')),publicKey,prior).rows
-  }
+function releaseCatalog(history,version,full,deltas,publicKey,signer){
   if(!full&&!deltas.length)throw Error('仅发布增量时，至少需要一个已验证的补丁')
   const row={version,full,deltas:deltas.sort(compareVersions)}
-  const fields={version,rows:[row,...history.filter(r=>compareVersions(r.version,version)<0)]}
+  const fields={version,rows:[row,...history]}
   const index=verifyCatalog({...fields,signature:signer(catalogBytes(fields))},publicKey,version)
   const text=JSON.stringify(index)+'\n'
   if(Buffer.byteLength(text)>MAX_CATALOG)throw Error('版本目录超过客户端下载上限')
   return text
 }
 
-function previousReleases(version,requested){
-  for(const from of requested)if(compareVersions(from,version)>=0)throw Error(`差分基线 v${from} 必须早于当前版本 v${version}`)
-  const history=fs.readdirSync(release).filter(name=>/^update-v\d+\.\d+\.\d+\.json$/.test(name))
-  if(stat(path.join(release,'update.json')))history.push('update.json')
-  const available=new Map()
-  let latest,current
-  for(const name of history){
-    const file=regular(path.join(release,name))
-    const item=verifyManifest(JSON.parse(fs.readFileSync(file,'utf8')),require(publicFile))
-    if(item.from)throw Error('基线必须是完整包清单')
-    if(compareVersions(item.version,version)>=0)continue
-    if(name==='update.json')current=item
-    if(!available.has(item.version))available.set(item.version,item)
-    if(!latest||compareVersions(item.version,latest.version)>0)latest=item
+function releasePlan(dir,version,full,requested,publicKey){
+  const start=bundled[0].version
+  if(compareVersions(version,start)<0)throw Error(`正式版不能早于当前基线 v${start}`)
+  if(version===start){
+    if(!full||requested.size)throw Error(`基线 v${start} 只能发布完整包，不能使用 --delta-only 或 --from`)
+    return {history:[],baselines:[]}
   }
-  const previous=[]
-  for(const from of requested){
-    const item=available.get(from)
-    if(!item)throw Error('没有找到已签名的基线清单 v'+from)
-    previous.push(item)
+  // Each release retains its signed index and ZIP manifest, including when
+  // only a patch is uploaded. Rebuilding a version uses the same predecessor.
+  let prior
+  for(const name of fs.readdirSync(dir)){
+    const v=/^(?:versions|update)-v(\d+\.\d+\.\d+)\.json$/.exec(name)?.[1]
+    if(!v||!versionPattern.test(v)||compareVersions(v,start)<0||compareVersions(v,version)>=0)continue
+    if(!prior||compareVersions(v,prior)>0)prior=v
   }
-  if(!requested.size&&latest)previous.push(latest)
-  // The verifier reads versioned manifests. Also preserve update.json when
-  // the caller only requested older baselines.
-  if(current){
-    const archive=path.join(release,`update-v${current.version}.json`)
-    if(!stat(archive))fs.writeFileSync(archive,JSON.stringify(current,null,2)+'\n',{flag:'wx'})
+  if(!prior)throw Error(`缺少 v${start} 起的正式版基线，请保留上版签名目录、清单和 ZIP`)
+  const read=name=>JSON.parse(fs.readFileSync(regular(path.join(dir,name)),'utf8'))
+  const history=verifyCatalog(read(`versions-v${prior}.json`),publicKey,prior).rows
+  const baselines=[]
+  for(const from of requested.size?requested:[prior]){
+    if(!history.some(row=>row.version===from))throw Error(`差分基线 v${from} 不在当前正式版目录中`)
+    const item=verifyManifest(read(`update-v${from}.json`),publicKey)
+    if(item.from||item.version!==from)throw Error(`基线清单与 v${from} 完整包不匹配`)
+    baselines.push(item)
   }
-  return previous
+  return {history,baselines}
 }
 
 async function buildDelta(stage,work,previous,full,tree){
@@ -241,9 +230,7 @@ async function main(args) {
   regular(privateFile)
   regular(publicFile)
   const version=packageVersion()
-  // Last bridge for clients that only understand a single direct delta.
-  if(version==='0.4.0'&&!requested.size)for(let patch=8;patch>=2;patch--)requested.add(`0.3.${patch}`)
-  const baselines=previousReleases(version,requested)
+  const {history,baselines}=releasePlan(release,version,full,requested,require(publicFile))
   const file=`revar_forge-v${version}-windows-x64.zip`
   const stage=fs.mkdtempSync(path.join(release,'.publish-'))
   try {
@@ -251,7 +238,10 @@ async function main(args) {
     const json=path.join(stage,'update.json')
     zip(archive)
     const manifest=await manifestFor(archive,version,file)
-    fs.writeFileSync(json,JSON.stringify(manifest,null,2)+'\n')
+    const retained=`update-v${version}.json`
+    const text=JSON.stringify(manifest,null,2)+'\n'
+    fs.writeFileSync(json,text)
+    fs.writeFileSync(path.join(stage,retained),text)
     const notes=fs.readFileSync(path.join(root,'src/release-notes.txt'),'utf8').replace(/\r\n?/g,'\n').trim()
     const described=signFields({...manifest,notes})
     fs.writeFileSync(path.join(stage,'update-v2.json'),JSON.stringify(described,null,2)+'\n')
@@ -259,7 +249,7 @@ async function main(args) {
     execFileSync(process.execPath,[path.join(__dirname,'nightly.cjs'),'base',source,base],{windowsHide:true,stdio:'inherit'})
     const baseline=await manifestFor(base,version,BASE_FILE)
     fs.writeFileSync(path.join(stage,'nightly-base.json'),JSON.stringify(baseline,null,2)+'\n')
-    const files=['update-v2.json',BASE_FILE,'nightly-base.json']
+    const files=[retained,'update-v2.json',BASE_FILE,'nightly-base.json']
     const tree=baselines.length?await digestTree(source):null
     if(baselines.length===1){
       const delta=await verifyBaseline(stage,baselines[0],manifest,tree)
@@ -284,7 +274,7 @@ async function main(args) {
       }
     }
     const deltas=baselines.map(m=>m.version).filter(from=>files.includes(deltaIndex(from)))
-    const catalog=releaseCatalog(release,version,full,deltas,require(publicFile),signMessage)
+    const catalog=releaseCatalog(history,version,full,deltas,require(publicFile),signMessage)
     for(const name of ['versions.json',`versions-v${version}.json`]){
       fs.writeFileSync(path.join(stage,name),catalog)
       files.push(name)
@@ -296,4 +286,4 @@ async function main(args) {
 }
 
 if(require.main===module)main(process.argv.slice(2)).catch(error=>{console.error(error.message);process.exitCode=1})
-module.exports={verifyBaseline,releaseCatalog}
+module.exports={verifyBaseline,releasePlan,releaseCatalog}

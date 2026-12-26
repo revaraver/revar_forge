@@ -378,6 +378,27 @@ test('增量交接同时绑定已安装版本和重建目录，不能偷换任�
   assert.equal(fs.readFileSync(join(plan.dataDir,'draft'),'utf8'),'private')
 })
 
+test('本机 Stable 交接允许先还原签名基线再增量升级，拒绝错版基线和单独同版覆盖',async t=>{
+  const plan=await fixture(t),current=version(plan.root)
+  const {baseBytes,BASE_FILE,signedBytes,deltaName}=require('./update-fetch.cjs')
+  const lock=join(plan.root,'runtime/lock.json')
+  write(lock,JSON.stringify({...json(lock),localBuild:true}))
+  function base(version){
+    const record={version,file:BASE_FILE,size:4,sha256:sha('base')}
+    return {...record,signature:sign(null,baseBytes(record),keys.privateKey).toString('base64')}
+  }
+  const delta={...plan.manifest,from:current,file:deltaName(plan.manifest.version,current),tree:plan.digest,fullSha256:sha('full')}
+  delta.signature=sign(null,signedBytes(delta),keys.privateKey).toString('base64')
+  const upgrade=first=>handoff({...plan,manifest:delta,steps:[first,delta]})
+  await assert.rejects(upgrade(base('0.3.1')),/正式基线/)
+  await assert.rejects(upgrade({...base(current),size:1}),/签名/)
+  write(join(plan.root,'runtime/node/node.exe'),'unexpected')
+  await assert.rejects(upgrade(base(current)),/固定 Node/)
+  release(plan.stage,current)
+  await assert.rejects(handoff({...plan,manifest:base(current)}),/安装方向/)
+  assert.equal(version(plan.root),current)
+})
+
 test('目录摘要拒绝指向外部数据的联接和硬链接',async t=>{
   const plan=await fixture(t),link=join(plan.stage,'backend','linked')
   fs.symlinkSync(plan.dataDir,link,'junction')

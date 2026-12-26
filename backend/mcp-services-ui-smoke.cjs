@@ -2,6 +2,8 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http')
 const assert=require('node:assert/strict'),{once}=require('node:events')
 async function test(){
+  const packages=['director-hub-agent','google-flow-agent','local-comfyui']
+  for(const id of packages)if(!fs.existsSync(path.resolve(__dirname,'../plugins',id)))return console.log(`Skipped MCP Studio integration: optional ${id} is not installed`)
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-services-')),data=path.join(base,'data'),work=path.join(base,'work')
   const env={...process.env}
   for(const k of Object.keys(env))if(/TOKEN|API_KEY|^(FORGE_|FLOW_|PI_|OMP_|ORBIT_|NODE_|ELECTRON_)|_PROXY$/i.test(k))delete env[k]
@@ -21,7 +23,14 @@ async function test(){
     await app.evaluate(({dialog})=>{dialog.showMessageBox=async(_,opts)=>{if(!/网页服务/.test(opts.message))throw Error('unexpected dialog');return {response:1}}})
     const call=(method,params)=>page.evaluate(([method,params])=>window.forge.call(method,params),[method,params])
     fs.mkdirSync(work)
-    await call('scopeUpdate',{scope:'global',patch:{pluginDirs:{work}}})
+    const plugins={}
+    for(const id of packages){
+      const source=path.resolve(__dirname,'../plugins',id)
+      const dir=path.join(data,'plugins',id)
+      fs.cpSync(source,dir,{recursive:true,filter:file=>!file.endsWith('.local')})
+      plugins[id]={path:dir,ai:true}
+    }
+    await call('scopeUpdate',{scope:'global',patch:{pluginDirs:{work},plugins}})
     const {projectId}=await call('projectEdit',{action:'create',name:'离线界面',cwd:work})
     const {id}=await call('createEmptyConversation',{cwd:work,projectId})
     await page.evaluate(id=>localStorage.setItem('forge.last',JSON.stringify(id)),id)

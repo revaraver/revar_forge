@@ -45,9 +45,20 @@ test('归档分类只计一次，展开副本独立显示，检查能发现缺�
   const {db,runtime}=await manager.storageScan()
   assert.equal(db.rawBytes,rawBytes)
   assert.equal(db.journals,2)
-  assert.deepEqual(db.largest,[{id,title:db.largest[0].title,files:6,rawBytes,mainBytes,childBytes,logBytes,blobBytes,otherBytes}])
+  assert.deepEqual(db.largest,[{id,title:db.largest[0].title,files:6,rawBytes,mainBytes,childBytes,logBytes,blobBytes,otherBytes,packedBytes:db.compressedBytes,sharedBytes:0}])
   assert.deepEqual(runtime.map(({id,bytes,files,busy})=>({id,bytes,files,busy})),[{id,bytes:rawBytes-blob.length,files:5,busy:true}])
   assert.deepEqual(await manager.storageCheck(),{ok:true,issues:[]})
+  // Two copies in another chat still reference only one shared block.
+  const second=randomUUID(),other=path.join(sessionDir,'bucket',second)
+  put(other+'.jsonl',encode({type:'session',version:3,id:second,cwd:root,title:'同一附件'}))
+  put(path.join(other,'a.bin'),blob)
+  put(path.join(other,'b.bin'),blob)
+  await service.checkpoint(true)
+  const updated=(await manager.storageScan()).db
+  const [a,b]=updated.largest
+  assert(a.sharedBytes>0)
+  assert.equal(b.sharedBytes,a.sharedBytes)
+  assert.equal(a.packedBytes+b.packedBytes-a.sharedBytes,updated.compressedBytes)
   const writer=new DatabaseSync(path.join(dataDir,'conversations.sqlite'))
   try {
     writer.exec('DELETE FROM file_state')

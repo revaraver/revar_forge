@@ -9,46 +9,47 @@ verify(path.join(__dirname,'forge-sql.patch'),primary.patchSha256)
 const lock={...upstream,...primary}
 const {buildSync}=require('esbuild')
 const {execFileSync}=require('node:child_process')
-const {adapter,template}=require('./adapter.cjs')
 const pack=require('./release.cjs')
+const {releaseTarget,syncFiles}=require('./sync-release.cjs')
 const args=process.argv.slice(2)
 const release=args.includes('--release')
 const candidate=args.includes('--candidate')
-const sync=args.includes('--sync')
+const syncRelease=args.includes('--sync-release')
+const sync=syncRelease||args.includes('--sync')
+const publicBuild=release||syncRelease
 const marker='.forge-standalone'
-const output=release?pack.destination(root,args):path.join(root,candidate?'.forge-runtime-next':'.forge-runtime-standalone')
+const output=syncRelease?releaseTarget(root,args):release?pack.destination(root,args):
+  path.join(root,candidate?'.forge-runtime-next':'.forge-runtime-standalone')
 if(candidate&&sync)throw Error('请单独构建待切换的完整包')
 if(!candidate&&fs.existsSync(path.join(output,'.forge-update','launch.cjs')))throw Error('独立版已准备升级。请等待任务空闲后在设置 → 运行状态中完整重启，再同步后续改动。')
 const app=path.join(root,'win-runtime')
-const installed=sync&&JSON.parse(fs.readFileSync(path.join(output,'runtime','lock.json')))
-const distributed=release||(sync?installed.sha256===primary.releaseSha256:!fs.existsSync(path.join(cache,lock.executable)))
+const installed=sync&&!syncRelease&&JSON.parse(fs.readFileSync(path.join(output,'runtime','lock.json')))
+const distributed=publicBuild||(sync?installed.sha256===primary.releaseSha256:!fs.existsSync(path.join(cache,lock.executable)))
 if(distributed)lock.sha256=primary.releaseSha256
 const source=path.join(cache,distributed?'release':'',lock.executable)
 const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 if(process.platform!=='win32'||process.arch!=='x64'||process.versions.node!==lock.nodeVersion)throw Error(`请使用 Node ${lock.nodeVersion} Windows x64`)
-if(sync){
-  if(installed.revision!==lock.revision||installed.sha256!==lock.sha256) throw Error('引擎版本已变化，请重新构建独立版')
-  verify(path.join(output,'runtime/omp',lock.executable),lock.sha256)
-  verify(path.join(output,'runtime/node/node.exe'),lock.nodeSha256)
-}else{
+if(!sync){
   verify(process.execPath,lock.nodeSha256)
   verify(source,lock.sha256)
   fs.accessSync(path.join(app,'revar_forge.exe'))
   fs.accessSync(path.join(app,'.revar-forge-runtime'))
+}else if(!syncRelease){
+  if(installed.revision!==lock.revision||installed.sha256!==lock.sha256) throw Error('引擎版本已变化，请重新构建独立版')
+  verify(path.join(output,'runtime/omp',lock.executable),lock.sha256)
+  verify(path.join(output,'runtime/node/node.exe'),lock.nodeSha256)
 }
 if(fs.existsSync(output)&&!fs.existsSync(path.join(output,marker)))throw Error('独立版输出目录已被占用')
 function assemble(stage) {
-  const copy=release?pack.copier(root,stage):
+  const copy=publicBuild?pack.copier(root,stage):
     (from,to=from,filter)=>fs.cpSync(path.resolve(root,from),path.join(stage,to),{recursive:true,filter})
   for(const file of ['desktop.cjs','preload.cjs','panel-preload.cjs','artwork/brand/revar_forge.ico','src/attachmentPaths.mjs'])copy(file)
   for(const license of ['GoogleSansFlex-OFL.txt','SmileySans-OFL.txt'])copy('src/fonts/'+license,'dist-v2/assets/'+license)
-  const pkg=pack.application(root,stage,copy,release)
+  const pkg=pack.application(root,stage,copy,publicBuild)
   if(sync && args.includes('--test-ui'))fs.cpSync(path.join(stage,'dist-v2'),path.join(root,'dist-v2'),{recursive:true})
-  pack.plugins(root,copy,release)
-  require('./magpie-plugins.cjs').stage(stage)
   // Profile sharing reads YAML in the desktop process, also on existing local installs.
   const yaml='node_modules/yaml'
-  copy(yaml,yaml,file=>{
+  if(!syncRelease)copy(yaml,yaml,file=>{
     const rel=release?file:path.relative(path.join(root,yaml),file).split(path.sep).join('/')
     return !rel||pack.runtimeFile('yaml',rel)
   })
@@ -61,16 +62,12 @@ function assemble(stage) {
     copy('LICENSE')
     copy('Notice')
     copy('README.md')
-    copy('tools/engine/adapter.cjs','magpie-adapter.cjs')
-    fs.writeFileSync(path.join(stage,'resources/forge.agent.mjs.in'),template())
     pack.windows(copy)
     const editor=path.join(root,'tools/windows/node_modules/rcedit/bin/rcedit-x64.exe')
     execFileSync(editor,[path.join(stage,'revar_forge.exe'),'--set-file-version',pkg.version,'--set-product-version',pkg.version],{windowsHide:true})
     const {name,productName,main}=JSON.parse(fs.readFileSync(path.join(app,'resources/app/package.json'),'utf8'))
     fs.writeFileSync(path.join(stage,'resources/app/package.json'),JSON.stringify({name,productName,version:pkg.version,main},null,2)+'\n')
   }else{
-    const storage=process.env.FORGE_PRIVATE_ROOT ?? path.join(root,'revar_forge-data')
-    fs.writeFileSync(path.join(stage,'forge.agent.mjs'),adapter(storage))
     if(!sync){
       copy('node_modules/diff')
       copy('node_modules/node-addon-api')
@@ -82,40 +79,27 @@ function assemble(stage) {
       copy('win-runtime/resources/app/package.json','resources/app/package.json')
     }
   }
-  if(sync){
-    require('./sync-shell.cjs').stageShell(output,stage)
-  }else{
+  if(!sync){
     require('./elevation-manifest.cjs').setExecutionLevel(path.join(stage,'revar_forge.exe'))
     copy(process.execPath,'runtime/node/node.exe')
     copy(path.join(path.dirname(process.execPath),'LICENSE'),'runtime/node/LICENSE')
     copy(source,'runtime/omp/'+lock.executable)
     copy('tools/engine/LICENSE.omp','runtime/omp/LICENSE')
-  }
+  }else if(!syncRelease)require('./sync-shell.cjs').stageShell(output,stage)
   copy('tools/engine/pinned.yml','runtime/pinned.yml')
   const extension=path.join(stage,'runtime/forge-compaction.ts')
   buildSync({absWorkingDir:root,entryPoints:[path.join(root,'backend/forge-compaction.ts')],platform:'node',format:'esm',external:['@oh-my-pi/*'],bundle:true,outfile:extension})
-  const manifest={...lock,policySha256:sha(path.join(stage,'runtime/pinned.yml')),extensionSha256:sha(extension),
-    bundledResources:require('../../backend/bundled-extensions.cjs').bundledDigests(stage)}
+  const hashes={policySha256:sha(path.join(stage,'runtime/pinned.yml')),extensionSha256:sha(extension)}
+  pack.checkProgram(stage)
+  if(syncRelease)return syncFiles(output,stage,hashes)
+  const manifest={...lock,...hashes,bundledResources:{}}
   if(release){
     fs.writeFileSync(path.join(stage,marker),lock.revision+'\n')
     require('./third-party.cjs').generate(stage)
     manifest.managedRoots=fs.readdirSync(stage).sort()
   }
   fs.writeFileSync(path.join(stage,'runtime/lock.json'),JSON.stringify(manifest,null,2)+'\n')
-  if(sync){
-    // Publish assets before the HTML entry. Old asset names still serve open windows.
-    const files=fs.readdirSync(stage,{recursive:true}).filter(name=>fs.statSync(path.join(stage,name)).isFile())
-    const rank=file=>file===path.join('dist-v2','index.html')?2:file===path.join('runtime','lock.json')?1:
-      file.startsWith('backend'+path.sep+'forge-')?-1:0
-    for(const file of files.sort((a,b)=>rank(a)-rank(b))){
-      const dest=path.join(output,file), from=path.join(stage,file)
-      if(fs.existsSync(dest)&&sha(dest)===sha(from))continue
-      fs.mkdirSync(path.dirname(dest),{recursive:true})
-      fs.renameSync(from,dest)
-    }
-    console.log('已同步独立版业务代码，未移动运行程序',output)
-    return
-  }
+  if(sync)return syncFiles(output,stage)
   verify(path.join(stage,'runtime/omp',lock.executable),lock.sha256)
   if(release)verify(path.join(stage,'runtime/node/node.exe'),lock.nodeSha256)
   if(!release)fs.writeFileSync(path.join(stage,marker),lock.revision+'\n')
@@ -133,7 +117,7 @@ async function build(){
   const stage=fs.mkdtempSync(path.join(root,'.forge-runtime-stage-'))
   try {
     const outDir=path.join(stage,'dist-v2')
-    if(release){
+    if(publicBuild){
       // A checkout's public/ and local Vite configuration are not release inputs.
       const {build}=await import('vite')
       await build({root,base:'./',configFile:false,envFile:false,envPrefix:[],publicDir:false,build:{outDir}})
