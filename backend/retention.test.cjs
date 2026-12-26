@@ -1,11 +1,23 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const {renderHistory,recentBoundary} = require('./retention.ts')
+const {renderHistory,recentBoundary,historyFor} = require('./retention.ts')
 const {recall} = require('./forge-recall.ts')
 const count = s=>Buffer.byteLength(s)
 const user = (content,fields={})=>({type:'message',message:{role:'user',content,...fields}})
 const answer = (content,fields={})=>({type:'message',message:{role:'assistant',content,...fields}})
 
+test('旧保留计划回放也受 3072 上限约束，较小配额和原切点仍生效',async()=>{
+  const branch=[user('开头'+'长'.repeat(4000)+'尾部'),{...user('保留区'),id:'cut'}]
+  const ctx={sessionManager:{getBranch:()=>branch}}
+  for (const budget of [700,18000]) {
+    const retention=Object.freeze({first:'cut',budget})
+    const entry={method:'soft',firstKeptEntryId:'cut',preserveData:{forgeCompaction:{version:2,retention}}}
+    const text=await historyFor(entry,ctx)
+    assert.match(text,/开头.*尾部/)
+    assert.doesNotMatch(text,/保留区/)
+    assert(count(text)<=Math.min(budget,3072))
+  }
+})
 test('按历史顺序配对指代和结论，省略中间回复、工具、隐藏内容和保留区',()=>{
   const branch=[user('FIRST'),answer('中间进度',{stopReason:'toolUse'}),answer('建议选项 A 和选项 B。'),
     user('第二个吧'),answer('我选了 B。'+ 'x'.repeat(1500)),user('下一步',{hidden:true}),

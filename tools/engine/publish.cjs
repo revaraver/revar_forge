@@ -74,6 +74,7 @@ function packageVersion() {
   directory(source)
   for(const name of ['THIRD_PARTY_NOTICES.txt','Notice','LICENSE','.forge-standalone','package.json'])regular(path.join(source,name))
   // A development engine can include an OAuth client that cannot be redistributed.
+  if(require('./elevation-manifest.cjs').executionLevel(regular(path.join(source,'revar_forge.exe')))!=='requireAdministrator')throw Error('桌面端缺少 Windows 管理员清单')
   const binary=regular(path.join(source,'runtime','omp','fomp.exe'))
   require('../../backend/engine.cjs').verify(binary,require('./primary-lock.json').releaseSha256)
   const {version,forgeChannel}=JSON.parse(fs.readFileSync(path.join(source,'package.json'),'utf8'))

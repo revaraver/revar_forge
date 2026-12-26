@@ -152,6 +152,11 @@ async function test() {
       const [a,b]=await Promise.all([fork.boundingBox(),count.boundingBox()])
       assert(b.x>=a.x+a.width-1 && Math.abs(a.y+a.height/2-b.y-b.height/2)<3,`${role} count must follow Fork on the same line`)
       assert(await count.evaluate(el=>el.checkVisibility({opacityProperty:true,visibilityProperty:true})))
+      const time=row.locator('.oc-message-actions time')
+      assert(await time.evaluate(el=>el.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+        el.innerText.endsWith(' · '+new Date(el.dateTime).toTimeString().slice(0,8))))
+      const clock=await time.boundingBox()
+      assert(clock.x>=a.x+a.width-1 && clock.x+clock.width<=b.x+1 && Math.abs(clock.y-b.y)<3,`${role} relative and exact time before count`)
     }
     await checkCount('user',prompt)
     await checkCount('assistant','SOURCE_DONE')

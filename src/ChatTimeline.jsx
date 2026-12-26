@@ -457,6 +457,7 @@ function Message({ timeline, row, hit, inTray = false, activeInTray = false, foo
   const user = human(message)
   // Fork lookup compares the original timestamp and text, including on a joined reply.
   const fork = !readonly && (user || row.timing) ? branch : undefined
+  const eligible = fork && canForkMessage(store, row.index)
   const marked = navigation.current.has(row.key)
   // ChatMessage is memoized and tools are updated in place. Snapshot only the
   // calls on this particular visible row to propagate live stream changes.
@@ -464,7 +465,7 @@ function Message({ timeline, row, hit, inTray = false, activeInTray = false, foo
   const stages = !inTray && row.group && stageTimes(row.split?.block === 0 ? original : message, row.calls, store, model.results)
   return <>
     <ChatMessage message={message} streaming={streaming} animate={animate} footerSlot={footerSlot} active={active} resultMap={row.calls ? model.results : null} openTab={open} selectedDiffKey={timeline.selectedDiffKey} onOpenDiffReview={timeline.openDiffReview} readonly={readonly}
-      disabled={timeline.forkDisabled || (fork && !canForkMessage(store, row.index))} onFork={fork && message !== original ? () => fork(original) : fork} onInherit={inherit} revealMatch={hit?.field.block}
+      disabled={timeline.forkDisabled || (fork && !eligible)} onFork={fork && message !== original ? () => fork(original) : fork} onInherit={inherit} revealMatch={hit?.field.block}
       liveReply={row === timeline.liveReply} inlineProgress={row === timeline.liveReply && timeline.inlineProgress}
       process={row.step!=null || row.progress || inTray ? {live:row.live, active: inTray ? activeInTray : (row.active || timeline.session.config?.autoFold===false), manual:timeline.overrides.get(row.key)?.open, inTray} : undefined}
       onExpand={open => {
@@ -478,6 +479,7 @@ function Message({ timeline, row, hit, inTray = false, activeInTray = false, foo
       {row.timing && !row.timing.hasWork && !row.timing.live && <TurnTime turn={row.timing}/>}
       <button className="icon ot-bookmark" title={marked ? '取消收藏' : '收藏消息'} aria-pressed={marked} onClick={() => navigation.toggle(row)}><Bookmark fill={marked ? 'currentColor' : 'none'}/></button>
       {user && !readonly && <button className="icon ot-undo" title="回到这条消息之前" disabled={disabled} onClick={() => setSelected(row.index)}><Undo2/></button>}
+      {eligible && !streaming && original.role === 'assistant' && <button className="icon ot-undo-answer" title="回到这条回复之后" disabled={disabled} onClick={() => setSelected(row.index)}><Undo2/></button>}
     </div>}
   </>
 }

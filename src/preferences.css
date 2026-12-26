@@ -25,6 +25,7 @@
 .pf-control .pf-sound input[type=range]{width:clamp(70px,10vw,110px);padding:0;border:none;accent-color:var(--accent)}
 .pf-sound .minor{display:flex;align-items:center;gap:4px;white-space:nowrap}
 .pf-native .pf-row{content-visibility:auto;contain-intrinsic-block-size:auto 70px}
+.pf-permission{color:var(--muted);white-space:nowrap}.pf-permission[data-elevated]{color:var(--text)}.pf-permission[data-elevated=true]{color:var(--accent);font-weight:600}
 .pf-worker-status{color:var(--text);font-variant-numeric:tabular-nums}.pf-process-actions{display:flex;flex-wrap:wrap;gap:6px}.pf-control .pf-process-actions{justify-content:flex-end}.pf-process-actions button.minor{padding:5px 8px;font-size:var(--compact-size)}
 .pf-search input:focus-visible,.hub-menu input:focus-visible,.tc-center input:focus-visible{outline:none}.chat-scope{font-family:var(--font)}
 .pf{width:min(958px,95vw);height:min(735px,calc(100vh - 78px));border-radius:14px;background:var(--bg);color:var(--text);border:1px solid var(--line);box-shadow:var(--shadow);display:grid;grid-template-columns:190px minmax(0,1fr);overflow:hidden;font-size:var(--ui-size);line-height:var(--ui-line)}

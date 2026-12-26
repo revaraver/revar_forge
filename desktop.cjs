@@ -530,6 +530,15 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
       if(w!==mainWindow||desktopPlan.state||windowReloads.size||processControls.has(p.id))throw Error('正在处理其他窗口或进程操作，请稍后重试');
       return deletion.remove(p);
     }
+    case 'processPermissions':{
+      // An older daemon can still speak protocol 2 without supporting this query.
+      const [desktop,broker]=await Promise.all([require('./backend/process-permissions.cjs')(),
+        call('brokerPermissions').catch(error=>{
+          if(error.message!=='未知操作 brokerPermissions')console.warn('后台权限查询失败',error.message);
+          return null;
+        })]);
+      return {desktop,broker};
+    }
     case 'info':{
       const reloaded=!!p.mounted&&windowReloads.has(w);
       if(p.mounted){

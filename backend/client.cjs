@@ -59,6 +59,7 @@ module.exports=function(onEvent){
     if(method==='brokerStatus')return {legacy:socket.oldBroker};
     if(socket.oldBroker){
       if(method==='nativeModes')return [];
+      if(method==='brokerPermissions')return null;
       if(!['workers','history','shutdown','liveTerminals','agyList','agyRead','transcript'].includes(method))throw Error('上一版后台仍在运行。请等待任务和终端结束，在设置的「运行状态」中退出空闲后台后重新打开。');
     }
     return new Promise((resolve,reject)=>{

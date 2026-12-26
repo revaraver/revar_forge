@@ -455,7 +455,7 @@ const ToolCard = memo(function ToolCard({ call, execution, result, openTab, reve
 
 function formatRelativeTime(date, now) {
   const diffSec = Math.max(0, Math.floor((now - date.getTime()) / 1000))
-  if (diffSec < 45) return '刚刚'
+  if (diffSec < 60) return '刚刚'
   const min = Math.floor(diffSec / 60)
   if (min < 60) return `${min} 分钟前`
   const hr = Math.floor(min / 60)
@@ -467,13 +467,15 @@ function formatRelativeTime(date, now) {
 
 function RelativeTime({ stamp, title }) {
   const [now, setNow] = useState(Date.now)
-  const ageMs = now - stamp.getTime()
+  const timestamp = stamp.getTime()
   useEffect(() => {
-    if (ageMs >= 3600000) return
-    const id = setInterval(() => setNow(Date.now()), 30000)
-    return () => clearInterval(id)
-  }, [ageMs < 3600000])
-  return <time title={title}>{formatRelativeTime(stamp, now)}</time>
+    const age = Math.max(0, Date.now() - timestamp)
+    if (age >= 30 * 86400000) return
+    const unit = age < 3600000 ? 60000 : age < 86400000 ? 3600000 : 86400000
+    const id = setTimeout(() => setNow(Date.now()), unit - age % unit)
+    return () => clearTimeout(id)
+  }, [timestamp, now])
+  return <time title={title} dateTime={stamp.toISOString()}>{formatRelativeTime(stamp, now)} · {stamp.toTimeString().slice(0,8)}</time>
 }
 
 function UserBubbleBody({ children, text }) {
@@ -613,22 +615,14 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
     {user ? <UserBubbleBody text={text}>{innerBody}</UserBubbleBody> : <div className="oc-body">{innerBody}</div>}
     {footerSlot}
     {hasText && (!notice || noticeOpen) && <div className="oc-message-actions">
-      {user ? <>
-        {stamp && title && <RelativeTime stamp={stamp} title={title}/>}
-        {text && <CopyButton text={text}/>}
-        {!readonly && onFork && <button className="icon" title="从此处创建分支" disabled={disabled} onClick={() => onFork(m)}><GitFork/></button>}
-        {readonly && onInherit && text && <button className="icon" title="从此消息继续" onClick={() => onInherit(text)}><CornerUpRight/></button>}
+      {text && <CopyButton text={text}/>}
+      {!readonly && onFork && <button className="icon" title="从此处创建分支" disabled={disabled} onClick={() => onFork(m)}><GitFork/></button>}
+      {readonly && onInherit && text && <button className="icon" title="从此消息继续" onClick={() => onInherit(text)}><CornerUpRight/></button>}
+      {liveReply && inlineProgress && <span className="oc-reply-progress ot-shimmer" role="status">{streaming ? '正在回复' : '正在处理'}</span>}
+      <span className="oc-message-meta">
+        {title && <RelativeTime stamp={stamp} title={title}/>}
         {body?.count != null && <span className="oc-message-count" title="统计正文中的非空白字符，含标点。不计思考、工具和附件内容。">{body.count} 字</span>}
-      </> : <>
-        {text && <CopyButton text={text}/>}
-        <span className="oc-message-tail">
-          {!readonly && onFork && <button className="icon" title="从此处创建分支" disabled={disabled} onClick={() => onFork(m)}><GitFork/></button>}
-          {readonly && onInherit && text && <button className="icon" title="从此消息继续" onClick={() => onInherit(text)}><CornerUpRight/></button>}
-        </span>
-        {liveReply ? inlineProgress && <span className="oc-reply-progress ot-shimmer" role="status">{streaming ? '正在回复' : '正在处理'}</span>
-          : stamp && title && <RelativeTime stamp={stamp} title={title}/>}
-        {body?.count != null && <span className="oc-message-count" title="统计正文中的非空白字符，含标点。不计思考、工具和附件内容。">{body.count} 字</span>}
-      </>}
+      </span>
     </div>}
   </article>
 })

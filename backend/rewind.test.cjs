@@ -92,6 +92,37 @@ test('按真实叶节点回溯，跨压缩和图片匹配完整文字，拒绝�
   assert.equal(requests.findLast(r=>r.type==='navigate_tree').entryId,'first')
 })
 
+test('回到回复节点本身，跨过随后的压缩，忽略同文兄弟节点且不重发',async t=>{
+  const {rpc,requests,records,latest,save}=await fixture(t)
+  const cmd={...edit,action:'after',target:{role:'assistant',timestamp:11,text:'answer'}}
+  records[5].message.stopReason='end_turn'
+  records[5].message.content=[{type:'text',text:'answer'},{type:'text',text:'hidden',hidden:true}]
+  records.at(-1).message=records[5].message
+  records.splice(6,0,{type:'compaction',id:'later',timestamp:new Date(12).toISOString()})
+  latest.leafId='later'
+  save()
+  const result=await rpc(cmd)
+  assert.equal(result.sessionId,sid)
+  assert.equal(result.editorText,undefined)
+  assert.deepEqual(requests.map(({id,...cmd})=>cmd),[
+    {type:'get_state'}, {type:'get_entries',since:'sibling'}, {type:'navigate_tree',entryId:'reply'}, {type:'get_state'}
+  ])
+})
+
+test('回复回退禁止文件、重发、未结束回复及同轮中间节点',async t=>{
+  const {rpc,records,requests,save}=await fixture(t)
+  const cmd={...edit,action:'after',target:{role:'assistant',timestamp:11,text:'answer'}}
+  for (const change of [{files:{}},{type:'forge_rewind_plan'},{action:'retry'},{images:[]},{target}]) {
+    await assert.rejects(rpc({...cmd,...change}),/无效/)
+  }
+  await assert.rejects(rpc(cmd),/唯一定位/)
+  records[5].message.stopReason='stop'
+  records.splice(6,0,entry('more',12,'continued','assistant'))
+  save()
+  await assert.rejects(rpc(cmd),/中间回复/)
+  assert.ok(requests.every(r=>r.type.startsWith('get_')))
+})
+
 test('重新生成将定位、切换和原文图片的单次提交锁在同一工作进程',async t=>{
   const {rpc,requests,methods,frame} = await fixture(t)
   const images=[{type:'image',mimeType:'image/png',data:'abc'}]

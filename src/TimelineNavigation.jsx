@@ -197,7 +197,7 @@ export function Rewind({ timeline, selected, dismiss }) {
   const [error, setError] = useState('')
   const message = store.messages[index]
   const context = useMemo(() => ({ id: session.id, sid, cwd: session.cwd }), [session.id, sid, session.cwd])
-  const files = useMemo(() => rewindFiles(data?.rows || [], model, store, index), [data, model, store, index])
+  const files = useMemo(() => data ? rewindFiles(data.rows || [], model, store, index) : [], [data, model, store, index])
   const ids = files.filter(f => !f.note && !excluded.includes(f.id)).map(f => f.id)
   const blocked = data && (!data.connected || data.project.readOnly || data.conversation.readOnly)
   const locked = disabled || checking || (restore && (blocked || !ids.length || ids.length > 128))
@@ -231,6 +231,17 @@ export function Rewind({ timeline, selected, dismiss }) {
     } catch (err) { setError(clean(err)) }
     finally { setChecking(false) }
   }
+  if (message.role === 'assistant') return <dialog className="ot-rewind" aria-label="回到这条回复之后" ref={dialog} onCancel={dismiss} onClick={e => { if (e.target === dialog.current) dismiss() }}>
+    <div>
+      <div className="ot-title"><strong>回到这条回复之后</strong><button className="icon" title="取消" onClick={dismiss}><X/></button></div>
+      <p>{preview(message)}</p>
+      <p>保留这条回复，撤销此后的消息和上下文压缩。原对话保留在「会话分支」中。不会恢复文件或重新发送消息。</p>
+      <div className="ot-confirm">
+        <button onClick={dismiss}>取消</button>
+        <button className="primary" disabled={disabled || !canForkMessage(store, index)} onClick={() => choose('after')}>确认回退</button>
+      </div>
+    </div>
+  </dialog>
   return <dialog className="ot-rewind" aria-label="回到这条消息之前" ref={dialog} onCancel={dismiss} onClick={e => { if (e.target === dialog.current) dismiss() }}>
     <div><div className="ot-title"><strong>{confirm ? retry ? '确认重新生成？' : '确认回退并恢复文件？' : '回到这条消息之前'}</strong><button className="icon" title="取消" onClick={dismiss}><X/></button></div>
       <select aria-label="选择要回退的消息" value={index} disabled={!!confirm || checking} onChange={e => { setIndex(Number(e.target.value)); reset(false) }}>

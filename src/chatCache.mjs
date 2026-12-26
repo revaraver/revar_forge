@@ -106,6 +106,10 @@ export function createChatCache(api, create, receive, {
       }
       entry.sid = snapshot.sid || sid
       entry.store = create(snapshot)
+      // A reconnect can finish before IPC delivers the start/end pair for
+      // the resubmitted question already at the end of this snapshot.
+      const last = snapshot.messages.at(-1)
+      if (last?.role === 'user' && last.timestamp != null) entry.joinedUser = messageKey(last)
       if (snapshot.bodyIds) entry.store.bodyIds = snapshot.bodyIds
       if (snapshot.historyPage) attachHistory(entry, api, snapshot.historyPage)
       // A compressed journal may still be crossing IPC while new replies arrive.
@@ -185,6 +189,11 @@ export function createChatCache(api, create, receive, {
       (entry.pid && event.pid && entry.pid !== event.pid))
     if (worker && event.pid) entry.pid = event.pid
     if (entry.store) {
+      if (entry.joinedUser && messageFrame(event.frame)) {
+        const replay = messageKey(event.frame.message) === entry.joinedUser
+        if (!replay || event.frame.type === 'message_end') entry.joinedUser = null
+        if (replay) return
+      }
       receive(entry, event)
       if (event.type === 'rpc') scheduleMeasure(entry)
     } else if (event.type === 'rpc' || worker || event.type === 'workerDraining' || event.type === 'workerDrainCancelled') {

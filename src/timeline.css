@@ -18,7 +18,8 @@
 .ot-actions button:not([aria-pressed=true]) { opacity: 0; transition: opacity .15s; }
 .ot-unit:is(:hover,:focus-within) .ot-actions button { opacity: 1; }
 .ot-actions .ot-bookmark[aria-pressed=true], .ot-navigation button[aria-pressed=true] { color: var(--accent); }
-.ot-content:has(.oc-message-actions) .oc-assistant .oc-message-actions { padding-right: 28px; }
+.ot-content:has(.oc-message-actions) .oc-assistant .oc-message-actions { padding-right: 54px; }
+.ot-content:has(> .ot-actions .ot-time) .oc-assistant .oc-message-actions { padding-right: 146px; }
 .ot-content:not(:has(.oc-message-actions)) > .ot-actions { top: 1px; bottom: auto; }
 .ot-content:not(:has(.oc-message-actions)):has(.ot-actions) { padding-right: 26px; }
 .ot-process, .ot-time, .ot-process .oc-error, .ot-pending { display: inline-flex; align-items: center; gap: 4px; }
@@ -240,7 +241,8 @@
 ::highlight(forge-current) { background: #ffc233; color: #241600; }
 .ot-excerpt { margin: 5px 0 12px; border-left: 2px solid var(--accent); padding: 6px 10px; background: var(--side); color: var(--muted); font: 12px/1.6 var(--oc-mono); white-space: pre-wrap; }
 .ot-excerpt mark { background: #ffc233; color: #241600; border-radius: 2px; }
-@container conversation (max-width: 340px) {
+@container conversation (max-width: 500px) {
+  .ot-content:has(> .ot-actions .ot-time) .oc-assistant .oc-message-actions { padding-right: 0; }
   .ot-content:has(.oc-message-actions) > .ot-actions:has(.ot-time) { position: static; justify-content: flex-end; }
 }
 @container conversation (max-width: 200px) {

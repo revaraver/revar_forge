@@ -191,6 +191,30 @@ function StorageRow({status}){
   const note=status.primary ? (mode==='sqlite'?'主存储，旧目录已冻结':'尚未确认主库可用') : '保留兼容文件'
   return <Row name="对话存储" desc={details.join(' · ')}>{label} · {note}</Row>
 }
+function ProcessPermissions({request}){
+  const [status,setStatus]=useState(null)
+  useEffect(()=>{
+    let active=true,disconnected=false
+    const off=on(e=>{
+      if(e.type==='disconnect'){
+        disconnected=true
+        setStatus(old=>old&&{desktop:old.desktop})
+      }
+    })
+    call('processPermissions').then(value=>{
+      if(active)setStatus(disconnected?{desktop:value.desktop}:value)
+    },()=>{if(active)setStatus({})})
+    return ()=>{active=false;off()}
+  },[request])
+  function row(name,process){
+    const known=typeof process?.elevated==='boolean'
+    const desc=process?.pid?`PID ${process.pid}`:status?'无法核实当前进程的权限':undefined
+    return <Row name={name} desc={desc}><span className="pf-permission" data-elevated={known?process.elevated:undefined}>
+      {!status?'查询中…':!known?'未知':process.elevated?'管理员权限':'普通权限'}
+    </span></Row>
+  }
+  return <>{row('桌面端权限',status?.desktop)}{row('后台权限',status?.broker)}</>
+}
 function Health({session,info,toast}){
   const [data,set]=useState(null),[busy,wait]=useState(true),[request,update]=useState({details:true})
   const refresh=()=>update({details:false})
@@ -224,6 +248,7 @@ function Health({session,info,toast}){
   },[session?.id,request])
   const model=data?.state?.model
   return <><h3>本机运行环境</h3><Row name="桌面端" desc={info.dataDir}>revar Forge {info.version}</Row><Row name="OMP" desc={info.ompPath}><button className="icon" title="刷新连接状态" onClick={()=>update({details:true})} disabled={busy}><RefreshCw className={busy?'spin':''}/></button></Row>
+    <ProcessPermissions request={request}/>
     {data&&<><Row name="工作进程" desc="仅查询已建立的本地连接，不向模型发送请求。">{data.workers.length} 个 · {data.workers.filter(w=>w.busy).length} 个运行中</Row>
     <Row name="活动终端" desc={data.legacy?'上一版后台不支持单独管理会话。可在下方选择「完整重启」加载新版后台。':undefined}>{data.terminals} 个{data.native>0&&` · 原生模式 ${data.native} 个`}</Row>
     {data.storage&&<StorageRow status={data.storage}/>}

@@ -32,7 +32,11 @@ export function useCommands(id, rpc, offline, ensure) {
       setError('')
     })
     rpc('get_available_commands').then(result => {
-      if (live && !notified) setCommands(result.commands)
+      if (!live || notified) return
+      const list = result?.commands ?? result
+      if (!Array.isArray(list)) return setError('无法读取会话命令，请重试')
+      setCommands(list)
+      setError('')
     }, err => { if (live && !notified) setError(err.message) })
     return () => { live = false; off() }
   }, [id, rpc, retry, offline])
@@ -191,7 +195,9 @@ export const CommandMenu = forwardRef(function CommandMenu({ id, commands, value
   const subcommand = parent && parent.subcommands?.find(s => s.name === search.split(/\s/, 1)[0])
   const hint = subcommand ? subcommand.usage : hintFor(parent)
   const unresolved = !commands.ready && parsed?.query && !parsed.command && !parsed.terminalOnly
-  const complete = !!item && (index >= 0 || (!unresolved && !parent && !parsed?.command && !parsed?.argumentsStarted && !parsed?.terminalOnly))
+  // A fuzzy match is only a suggestion. Enter submits a typed command verbatim
+  // unless the user explicitly moved the selection or opened the search palette.
+  const complete = !!item && (index >= 0 || ((!parsed?.query || palette) && !unresolved && !parent && !parsed?.command && !parsed?.argumentsStarted && !parsed?.terminalOnly))
   const isTerminal = parent?.source === 'mode'
   useLayoutEffect(() => { setIndex(-1) }, [value, mention?.start, mention?.end, pinned])
   useLayoutEffect(() => {

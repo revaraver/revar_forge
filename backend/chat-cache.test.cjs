@@ -142,6 +142,17 @@ test('读历史期间保留流式尾段，去掉快照已包含的消息和中�
   assert.deepEqual(entry.store.messages.map(f=>f.message.content),['first and second'])
 })
 
+test('重新生成的提问已在快照末尾，迟到的起止事件不重复显示，下一次相同提问仍显示', async t => {
+  const user = {role:'user',timestamp:10,content:'再试一次'}
+  const {cache,send,params} = await fixture(t,{},[user])
+  const entry = await cache.connect(params('a'))
+  const emit = (messageId,type,message) => send({type:'rpc',id:'a',frame:{messageId,type,message}})
+  emit(1,'message_start',user)
+  emit(1,'message_end',user)
+  emit(2,'message_start',{...user,timestamp:11})
+  assert.deepEqual(entry.store.messages.map(f=>f.message.timestamp),[11])
+})
+
 test('回退后分屏共享快照，补齐同一回复的末帧、工具输出与结束状态', async t => {
   const partial = {role:'assistant',timestamp:11,content:'开头',stopReason:'stop'}
   const {cache,send,params,count} = await fixture(t,{},[partial])

@@ -108,4 +108,4 @@ function forkJournal(bytes, { sid, id, cwd, title, timestamp, target, file, leaf
   return output
 }
 
-module.exports = { forkJournal }
+module.exports = { forkJournal, markMessage }

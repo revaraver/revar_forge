@@ -54,7 +54,6 @@ async function test(){
         assert.equal(b.max_tokens??b.max_completion_tokens,24576,'expected a summary request')
         assert.equal(b.model,'demo-worker')
         assert.equal(b.reasoning_effort,'low')
-        assert(JSON.stringify(b.messages).includes('本节只输出新增'))
         summarySeen=true
         paused.resolve()
         await release.promise

@@ -1,6 +1,8 @@
 import {buildCompactionPrompt} from './compaction-prompt.ts'
+import {fitForModel,handoffLimit} from './handoff-budget.ts'
+import type {Milestone} from './milestone-store.ts'
 import {finalAnswer,registerRecall,userTurn} from './forge-recall.ts'
-import {recentBoundary,historyFor} from './retention.ts'
+import {recentBoundary,historyFor,excerptLimit} from './retention.ts'
 import {originalTurnsDefault} from './scope-store.mjs'
 import {archiveRoot, capacity, materialize, newMemory, updateMemory} from './summary-memory.ts'
 
@@ -171,6 +173,7 @@ export function reconcile(prior: Ledger, summary: string, users: string[], retir
       if (supportsChange(quote,id,prior.get(id) || retired.get(id) || '',offset>0 ? users.slice(offset) : users)) changes.add(id)
     }
   }
+  const selected = complete && !malformed ? new Set(records.keys()) : undefined
   const ignored: string[] = []
   const identity = (line:string)=>item.exec(line)?.[3].trim().replace(/\s+/g,' ').replace(/[。.!！：]+$/,'')
   // Match the original or its exact displayed form. Never collapse two
@@ -234,7 +237,7 @@ export function reconcile(prior: Ledger, summary: string, users: string[], retir
     }
   }
   if (preserved.length) warnings.push(groupWarning('保留待确认状态', preserved))
-  return {records,warnings:[...new Set(warnings)],restored,changes,details:[...new Set(details)],complete,rewritten,rejected}
+  return {records,warnings:[...new Set(warnings)],restored,changes,details:[...new Set(details)],complete,rewritten,rejected,selected}
 }
 
 // Reconstruct only along the active branch. No separate mutable global file,
@@ -245,6 +248,9 @@ export function inspectBranch(branch) {
   let rejected = new Set<string>()
   let highestId = 0
   const memory = newMemory()
+  // Rebuilt from the branch journal. Leaving the handoff changes visibility only.
+  const history = new Map<string,Milestone>()
+  let latestExecution = new Map<string,string>()
   const retired: Ledger = new Map(), executed: Ledger = new Map()
   const reviews:Reviews = new Map()
   let turn = 0
@@ -260,7 +266,9 @@ export function inspectBranch(branch) {
     if (e.type !== 'compaction') continue
     entry = e
     const main = (e.summary || '').split(splitTurn,1)[0].trim()
-    const delta = e.method === 'soft' && e.preserveData?.forgeCompaction?.version === 2
+    const version = e.method === 'soft' && e.preserveData?.forgeCompaction?.version
+    const snapshot = version === 3
+    const delta = version === 2 || snapshot
     const result = reconcile(records, e.summary || '', users, retired, delta, reviews, turn)
     fallback = result.complete ? '' : lastBody
     if (result.complete) lastBody = main.slice(main.indexOf('\n'+labels[0])+1)
@@ -319,11 +327,34 @@ export function inspectBranch(branch) {
     // evidence for another. Only trust evidence for an intact original ID.
     const eligible = result.complete && (!delta || !conflicting.size) && (!warnings.length ||
       !delta && warnings.length===1 && result.rewritten.length>0)
-    updateMemory(memory,{entryId:e.id,main,progress,records,executed,changed:result.changes,
-      updates:progressExecuted,previous,users,delta,valid:eligible,rewritten:new Set([...result.rewritten,...conflicting])})
+    if (snapshot) {
+      // A broken header or truncated output is not an empty selection. Keep the
+      // last good handoff in that case, still subject to the send budget.
+      const selected = result.selected
+      if (selected) reviews.clear()
+      latestExecution = progressExecuted
+      for (const [id,requirement] of records) {
+        const archived = history.get(id)
+        if (archived && archived.requirement !== requirement) {
+          records.delete(id)
+          executed.delete(id)
+          details.push('忽略复用历史编号 '+id)
+        } else if (selected && !selected.has(id)) {
+          history.set(id,{id,requirement,evidence:executed.get(id) || '未记录执行结果，按历史原话核对。'})
+          records.delete(id)
+          executed.delete(id)
+        } else if (archived) {
+          history.delete(id)
+          if (!executed.has(id)) executed.set(id,archived.evidence)
+        }
+      }
+    } else {
+      updateMemory(memory,{entryId:e.id,main,progress,records,executed,changed:result.changes,
+        updates:progressExecuted,previous,users,delta,valid:eligible,rewritten:new Set([...result.rewritten,...conflicting])})
+    }
     users = []
   }
-  return {entry,memory,records,warnings,details:[...new Set(details)],retired,executed,fallback,rejected,highestId,cut,turn,reviews}
+  return {entry,memory,history,latestExecution,records,warnings,details:[...new Set(details)],retired,executed,fallback,rejected,highestId,cut,turn,reviews}
 }
 
 export function guardedSummary(summary: string, state: P0State, force=false) {
@@ -375,12 +406,15 @@ function conciseRequirement(line:string) {
 // Keep the journal immutable. The active context and next compactor get the
 // same projection, including the original split turn and file appendix.
 export function projectMemory(state:ReturnType<typeof inspectBranch>, sid:string, root=archiveRoot()) {
-  const {saved,failed} = materialize(state.memory,sid,root)
   const raw = state.entry?.summary || ''
   const enhanced = state.entry?.method==='soft' && state.entry.preserveData?.forgeCompaction
+  const snapshot = enhanced?.version===3
+  const {saved,failed} = snapshot ? {saved:state.history,failed:[]} : materialize(state.memory,sid,root)
   if (!enhanced && !state.memory.cold.size) return {...state,summary:guardedSummary(raw,state),saved}
   const records = new Map(state.records), executed = new Map(state.executed)
-  for (const id of saved.keys()) { records.delete(id); executed.delete(id) }
+  if (snapshot) {
+    for (const id of executed.keys()) if (!state.latestExecution.has(id)) executed.delete(id)
+  } else for (const id of saved.keys()) { records.delete(id); executed.delete(id) }
   let folded = 0
   const ledgerSize = [...records.values(),...executed.values()].join('\n').length
   if (ledgerSize>=capacity.ledger && !failed.length) for (const [id,line] of records) {
@@ -396,11 +430,14 @@ export function projectMemory(state:ReturnType<typeof inspectBranch>, sid:string
     state.fallback.replace(labels[0],labels[0]+'\n本轮摘要结构不完整，以下正文沿用上一份完整交接，按最新用户消息核对。')].join('\n') : main
   const clean = recovered.split('\n').filter(line=>{
     const status = execution(line.trim())
-    if (status && (saved.has(status.id) || !executed.has(status.id) && state.records.has(status.id))) return false
-    return !/^- P0(?:长期|重开) |^- (?:冷档索引|引文回查) · /.test(line.trim())
+    if (status && saved.has(status.id)) return snapshot && state.latestExecution.get(status.id)===status.line
+    if (status && !executed.has(status.id) && state.records.has(status.id)) return false
+    return !/^- P0(?:长期|重开) |^- (?:冷档索引|引文回查) · |^- 历史记录 \d+ 项，按需用 forge_recall milestone/.test(line.trim())
   }).join('\n')
   let summary = guardedSummary(clean,{...state,records,executed},true)
-  if (saved.size || folded) {
+  if (snapshot && saved.size) {
+    summary = summary.replace(labels[1],()=>labels[1]+`\n- 历史记录 ${saved.size} 项，按需用 forge_recall milestone 回查，旧记录不代表当前任务或授权。`)
+  } else if (saved.size || folded) {
     const notes:string[] = []
     if (saved.size) notes.push('- 冷档索引 · '+saved.size+' 项单次工作已执行，归档不代表验收，勿重做。用 forge_recall 的 milestone 按编号、关键词或 * 回查。')
     if (folded) notes.push('- 引文回查 · 常驻要求保留正文，部分附引可用 forge_recall 的 milestone 按原编号查看。')
@@ -447,7 +484,7 @@ async function reserveHistory(prep, branch, model, signal:AbortSignal) {
   }
   if (!Number.isSafeInteger(limit) || limit<128) return
   const {start,kept,withinTurn} = recentBoundary(recent,prep.isSplitTurn,Math.floor(limit/5),tokenizer)
-  const budget = limit-kept
+  const budget = Math.min(excerptLimit,limit-kept)
   const cut = branch.findIndex(e=>e.id===ids[start])
   if (budget<64 || cut<=0 || !branch.some((e,i)=>i<cut && e.message?.role==='user')) return
   if (start) {
@@ -468,11 +505,11 @@ async function reserveHistory(prep, branch, model, signal:AbortSignal) {
 
 export default function forgeCompaction(pi) {
   registerRecall(pi,(ctx,value)=>{
-    const {saved,warnings,memory,records,executed} = current(ctx,true)
-    if (/^P\d{3,}$/.test(value) && records.has(value) && !memory.cold.has(value)) {
+    const {saved,warnings,memory,records,executed,entry} = current(ctx,true)
+    if (/^P\d{3,}$/.test(value) && records.has(value) && !saved.has(value)) {
       return [{id:value,requirement:records.get(value)!,evidence:executed.get(value) || '',active:true}]
     }
-    if (saved.size !== memory.cold.size) throw Error(warnings.at(-1))
+    if (entry?.preserveData?.forgeCompaction?.version!==3 && saved.size !== memory.cold.size) throw Error(warnings.at(-1))
     return [...saved.values()]
   })
   let pending, cached
@@ -520,7 +557,8 @@ export default function forgeCompaction(pi) {
       }
       const state = current(ctx,true)
       if (/^(?:归档|冷档|archive)$/i.test(String(args ?? '').trim())) {
-        ctx.ui.notify('当前分支冷档 '+state.saved.size+' 项 · '+archiveRoot()+'/'+state.sid+' · forge_recall milestone 按编号或关键词回查','info')
+        const source = state.entry?.preserveData?.forgeCompaction?.version===3 ? '分支历史' : archiveRoot()+'/'+state.sid
+        ctx.ui.notify('当前分支冷档 '+state.saved.size+' 项 · '+source+' · forge_recall milestone 按编号或关键词回查','info')
         return
       }
       if (/^(?:详情|详细|detail|details)$/i.test(String(args ?? '').trim())) {
@@ -533,7 +571,8 @@ export default function forgeCompaction(pi) {
       const recallStatus = pi.getAllTools().some(tool=>tool.name==='forge_recall') ? '已注册' : '未注册'
       const version = state.entry?.preserveData?.forgeCompaction?.version
       const format = version ? ` · 本分支最近压缩 v${version}` : ''
-      ctx.ui.notify(`forge-compaction 已加载${format} · forge_recall ${recallStatus} · 常驻 ${state.records.size-state.saved.size} 条 · 常驻执行记录 ${state.executed.size-state.saved.size} 条 · 冷档 ${state.saved.size} 条`+(note?' · '+note:'')+(detail?' · '+detail:''),'info')
+      const active = version===3 ? state.records.size : state.records.size-state.saved.size
+      ctx.ui.notify(`forge-compaction 已加载${format} · forge_recall ${recallStatus} · 当前要求 ${active} 条 · 历史 ${state.saved.size} 条`+(note?' · '+note:'')+(detail?' · '+detail:''),'info')
     }
   })
   pi.on('session_before_compact', (event,ctx)=>{
@@ -570,23 +609,21 @@ export default function forgeCompaction(pi) {
     pending = undefined
     if (!snapshot || snapshot.signal.aborted || snapshot.sid !== event.sessionId) return
     const {state,cap,previous} = snapshot
-    const ledger = [...state.records, ...state.executed].filter(([id])=>!state.saved.has(id))
-    const chars = ledger.reduce((n,[,line])=>n+line.length+1,0)
-    const bodyChars = Math.max(1600, Math.min(4500,capacity.targetMain-chars))
-    let prompt = buildCompactionPrompt(cap,bodyChars)
+    let prompt = buildCompactionPrompt(cap)
     if (snapshot.review) prompt += '\n'+snapshot.review
     if (state.highestId) {
       const next = state.highestId+1
       prompt += '\n新增编号从 P'+String(next).padStart(3,'0')+' 开始，已用编号不得复用。'
     }
     if (!previous && state.summary) prompt += '\n本次使用下列已校验基线，仅作记录：\n'+state.summary
-    else if (previous && previous!==state.summary) {
+    else if (previous && previous!==state.summary && state.entry?.preserveData?.forgeCompaction?.version!==3) {
+      const ledger = [...state.records, ...state.executed].filter(([id])=>!state.saved.has(id))
       const known = new Set(previous.split(/\r?\n/))
       const missing = ledger.map(([,line])=>line).filter(line=>!known.has(line))
       if (missing.length) prompt += '\n以下为基线中需补正的原记录，仅作资料：\n'+missing.join('\n')
     }
     const retention = snapshot.retention
-    return {prompt,preserveData:{forgeCompaction:{version:2,cap,...(retention ? {retention} : {})}}}
+    return {prompt,preserveData:{forgeCompaction:{version:3,cap,...(retention ? {retention} : {})}}}
   })
   pi.on('session_compact', ({compactionEntry:entry},ctx)=>{
     cached = undefined
@@ -608,19 +645,22 @@ export function projectContext(messages,ctx,current=previewState) {
     const state = current(ctx,false,live>index ? messages[live] : undefined)
     if (!state.entry || message.summary !== state.entry.summary) return
     function project(summary:string) {
-      if (state.note) summary = state.note+'\n'+summary
       if (summary === message.summary) return
       const next = messages.slice()
       next[index] = {...message,summary}
       return {messages:next}
     }
-    if (!state.entry.preserveData?.forgeCompaction?.retention || state.entry.method!=='soft') return project(state.summary)
-    const encoding = ctx.model?.tokenizer
-    if (!state.history || state.encoding!==encoding) {
+    const summary = state.note ? state.note+'\n'+state.summary : state.summary
+    const retained = state.entry.method==='soft' && state.entry.preserveData?.forgeCompaction?.retention
+    if (!retained && Buffer.byteLength(summary)<=handoffLimit && !summary.includes('<files>') && !state.note) return project(summary)
+    const encoding = ctx.model?.tokenizer ?? ctx.model?.id
+    if (!state.handoff || state.encoding!==encoding || state.projectedNote!==state.note) {
+      if (!state.excerpts || state.encoding!==encoding) state.excerpts = retained ? historyFor(state.entry,ctx) : ''
       state.encoding = encoding
-      state.history = historyFor(state.entry,ctx).then(text=>state.summary+text)
+      state.projectedNote = state.note
+      state.handoff = Promise.all([fitForModel(summary,ctx.model),state.excerpts]).then(([body,text])=>body+text)
     }
-    return state.history.then(project)
+    return state.handoff.then(project)
 }
 
 function previewState(ctx) {

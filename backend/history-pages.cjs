@@ -9,7 +9,9 @@ const checksum = bytes => createHash('sha256').update(bytes).digest('base64')
 const { Worker, parentPort, workerData } = require('node:worker_threads')
 const { asMessage, hydrateImages } = require('./history.cjs')
 const { publicText, countHits, visible } = require('./conversation-journal.cjs')
+const { markMessage } = require('./fork-journal.cjs')
 const { withHistoryFile, sqlJournalStat } = require('./sql-history-reader.cjs')
+const { treeRecord, sessionTree } = require('./session-tree.cjs')
 const pageSize = 96
 const key = m => `${m.role}/${m.timestamp}/${m.toolCallId || ''}`
 function preview(m) {
@@ -65,8 +67,17 @@ function stub(m) {
 }
 // Keep the rewind index independent of renderer stubs. Even task results and
 // image blocks must stay on the indexing thread. Match ChatMessage.messageText.
-function rewindRecord({type,id,message:m}, {target,files}) {
+function rewindRecord(entry, {target,files}) {
+  const {type,id,message:m}=entry
   if (type!=='message' || !m || (m.role!=='user' && m.role!=='assistant')) return
+  if (target.role==='assistant') {
+    // Keep only turn boundaries and the candidate ID, never the reply body.
+    const event={role:m.role}
+    if (m.role==='assistant' && (m.timestamp ?? Date.parse(entry.timestamp))===target.timestamp) event.text=publicText(entry)
+    markMessage(event,entry,target)
+    if (event.shown) return event.match ? {id,match:true} : {role:m.role}
+    return
+  }
   const human=m.role==='user' && m.attribution!=='agent'
   const visible=!m.hidden && m.display!==false && (human || m.role==='assistant')
   let match=visible && m.role===target.role && m.timestamp===target.timestamp
@@ -77,19 +88,19 @@ function rewindRecord({type,id,message:m}, {target,files}) {
   }
   if (match || (files && human)) return {id,match,visible,turn:m.timestamp==null ? null : String(m.timestamp)}
 }
-function indexJournal(file, sid, rewind) {
-  return withHistoryFile(file,workerData.legacy,handle=>indexHandle(handle,sid,rewind,workerData.offline))
+function indexJournal({file, sid, legacy, ...options}) {
+  return withHistoryFile(file,legacy,handle=>indexHandle(handle,sid,options))
 }
 // A search worker already runs off the main thread. Project each entry while
 // scanning, retaining only text and empty position markers for the active leaf.
 async function legacyBranch({file,id}, legacy, project) {
   return withHistoryFile(file,legacy,async handle=>{
-    const {nodes,leaf,size}=await indexHandle(handle,id,undefined,true,project)
+    const {nodes,leaf,size}=await indexHandle(handle,id,{offline:true,project})
     if (size!==legacy.stat.size) throw Error('历史文件已变化，请刷新会话')
     return branch(nodes,leaf)
   })
 }
-async function indexHandle(handle, sid, rewind, offline, project) {
+async function indexHandle(handle, sid, {rewind, offline, project, tree}) {
   let offset = 0, header, since, leaf, fallback
   const nodes = new Map()
   const intents = {}
@@ -104,7 +115,7 @@ async function indexHandle(handle, sid, rewind, offline, project) {
       header = entry
       return
     }
-    if (!rewind && !project && entry.type === 'custom' && entry.customType === 'tool_execution_start' &&
+    if (!tree && !rewind && !project && entry.type === 'custom' && entry.customType === 'tool_execution_start' &&
         typeof entry.data?.toolCallId === 'string' && typeof entry.data?.intent === 'string' && entry.data.intent.trim()) {
       intents[entry.data.toolCallId] = entry.data.intent.trim()
     }
@@ -114,7 +125,8 @@ async function indexHandle(handle, sid, rewind, offline, project) {
     if (legacy) entry.id=nodes.size
     else if (typeof entry.id!=='string' || !entry.id || nodes.has(entry.id)) throw Error('旧版或重复的条目编号')
     let record
-    if (rewind) record=rewindRecord(entry,rewind)
+    if (tree) record=treeRecord(entry)
+    else if (rewind) record=rewindRecord(entry,rewind)
     else if (project) {
       const m=asMessage(entry)
       if (m) record=project(entry,m) || true
@@ -165,11 +177,11 @@ async function indexHandle(handle, sid, rewind, offline, project) {
   return {nodes,since,leaf,digest:handle.digest,size:offset-(fragments.length?1:0),intents}
 }
 if (parentPort && workerData?.indexHistory) {
-  indexJournal(workerData.file, workerData.sid, workerData.rewind).then(data=>parentPort.postMessage(data))
+  indexJournal(workerData).then(data=>parentPort.postMessage(data))
 }
-function scan(file,sid,rewind,offline=false,legacy) {
+function scan(file,sid,options) {
   return new Promise((resolve,reject)=>{
-    const worker = new Worker(__filename,{workerData:{indexHistory:true,file,sid,rewind,offline,legacy}})
+    const worker = new Worker(__filename,{workerData:{indexHistory:true,file,sid,...options}})
     worker.once('message',resolve)
     worker.once('error',reject)
     worker.once('exit',code=>{if(code)reject(Error('无法建立历史索引'))})
@@ -242,7 +254,7 @@ function pageStart(records,end) {
   while(start>min && !records[start].stub.turn) start--
   return start
 }
-async function journalStat(root,file,legacyAgent) {
+async function journalStat(root,file,legacyAgent,allowMissing=false) {
   if (typeof file!=='string' || !path.isAbsolute(file)) return
   const rel=path.relative(root,file)
   if(path.isAbsolute(rel)||rel.startsWith('..'+path.sep)||rel.split(path.sep).length!==2||!file.endsWith('.jsonl'))return
@@ -255,11 +267,20 @@ async function journalStat(root,file,legacyAgent) {
       const parent=await fs.promises.lstat(path.dirname(file)).catch(e=>{if(e.code!=='ENOENT')throw e})
       if(parent && !parent.isDirectory())return
       const mapped=sqlJournalStat(file)
-      if(mapped) return mapped
+      if(mapped || allowMissing) return mapped
       throw Error('找不到 SQL 历史快照')
     }
+    if (allowMissing) return
     throw error
   }
+}
+// Never request the recursive OMP tree. Read persisted previews in the index
+// worker, then ask OMP only for the active leaf and any not-yet-persisted tail.
+async function journalTree(root,{sessionFile:file,sessionId:sid},getEntries) {
+  const stat = await journalStat(root,file,undefined,true)
+  const index = stat?.size && await scan(file,sid,{tree:true})
+  const latest = await getEntries(index?.since)
+  return sessionTree(index?.nodes ?? new Map(), latest)
 }
 // OMP disables paging during a live prompt. If the live snapshot itself is
 // too large, use the persisted display path only after OMP confirms its leaf.
@@ -275,7 +296,8 @@ async function journalMessages(root,{sessionFile:file,sessionId:sid},getEntries)
 async function locateRewind(root,{sessionFile:file,sessionId:sid},target,files,getEntries) {
   const stat=await journalStat(root,file)
   if(!stat)throw Error('无法确认会话日志位置，请刷新会话')
-  const {nodes,since}=await scan(file,sid,{target,files})
+  if (target.role==='assistant' && files) throw Error('回复回退不能恢复文件')
+  const {nodes,since}=await scan(file,sid,{rewind:{target,files}})
   if(!since)throw Error('会话日志中找不到这条消息，请刷新会话')
   const duplicates=new Set()
   if(files){
@@ -295,6 +317,7 @@ async function locateRewind(root,{sessionFile:file,sessionId:sid},target,files,g
   const matches=records.filter(r=>r.match)
   if(matches.length!==1)throw Error('无法唯一定位当前分支中的这条消息，请刷新后再试')
   const entryId=matches[0].id
+  if (target.role==='assistant' && records[records.indexOf(matches[0])+1]?.role==='assistant') throw Error('不能回退到中间回复，请选择完整回复')
   if(!files)return {entryId,leafId}
   // File history is keyed by user timestamp alone. A duplicate on a sibling
   // makes attribution unsafe even when the active prompt's text is unique.
@@ -375,7 +398,7 @@ function createHistoryPages(root,{legacyAgent,searchBody}={}) {
     const stat=await journalStat(root,file,legacyAgent)
     if(!stat)throw Error('无法确认会话日志位置，请刷新会话')
     const legacy=legacyAgent && {agent:legacyAgent,stat}
-    const {nodes,leaf,digest,size,intents}=await scan(file,sid,undefined,true,legacy)
+    const {nodes,leaf,digest,size,intents}=await scan(file,sid,{offline:true,legacy})
     const state={sessionId:sid,sessionFile:file}
     const records=branch(nodes,leaf,state)
     const index={file,owner,records,digest,size,intents,sid,offline:true,textOnly,legacy}
@@ -443,4 +466,4 @@ function createHistoryPages(root,{legacyAgent,searchBody}={}) {
   }
   return {prepare,offline,page,find,release}
 }
-module.exports={createHistoryPages,locateRewind,journalMessages,legacyBranch}
+module.exports={createHistoryPages,locateRewind,journalMessages,journalTree,legacyBranch}

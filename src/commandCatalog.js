@@ -114,6 +114,20 @@ export function parseCommand(value, catalog) {
   return { query, command, args, argumentsStarted, terminalOnly: !command && terminalOnly.has(query) }
 }
 
+// A live worker supplies the current busy state and panel connection. Only
+// commands whose interpretation depends on its registry need to await both.
+export function commandWait(call, offline, ready) {
+  if (ready || !call?.query || call.terminalOnly) return null
+  const { command, args } = call
+  if (command?.source === 'forge') return offline && command.name === 'tree' ? 'worker' : null
+  if (!args && command?.source === 'rpc') {
+    if (command.name === 'model' || command.name === 'effort') return null
+    // /compact with arguments may be a native strategy, not custom instructions.
+    if (command.name === 'compact' || command.name === 'context') return offline ? 'worker' : null
+  }
+  return 'catalog'
+}
+
 // Lower scores sort first. Prefix and contiguous matches beat a subsequence.
 export function fuzzy(value, query) {
   const text = value.toLowerCase()

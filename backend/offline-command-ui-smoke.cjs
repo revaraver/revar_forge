@@ -10,7 +10,7 @@ const prefix = 'forge-offline-command-'
 
 function hiddenHost() {
   const host = require('./smoke-host.cjs')
-  const {app,session} = require('electron')
+  const {app,session,ipcMain} = require('electron')
   const {HOME:base,FORGE_PRIVATE_ROOT,FORGE_DATA} = process.env
   assert(path.isAbsolute(base) && path.basename(base).startsWith(prefix))
   assert.equal(FORGE_PRIVATE_ROOT,base)
@@ -30,7 +30,28 @@ function hiddenHost() {
       reply({cancel:!local && !['about:','data:','blob:'].includes(target.protocol)})
     })
   })
-  host.start({standalone:true})
+  // Hold the real catalog reply until the renderer has dispatched /compact.
+  // This makes an unnecessary dependency on catalog completion deterministic.
+  const gate = Promise.withResolvers()
+  const handle = ipcMain.handle
+  app.compactCalls = []
+  app.releaseCatalog = gate.resolve
+  ipcMain.handle = function(channel,handler) {
+    if (channel !== 'forge-call') return handle.call(this,channel,handler)
+    return handle.call(this,channel,async (event,method,params)=>{
+      if (method !== 'rpc' || params.id !== process.env.COLD_COMPACT_ID) return handler(event,method,params)
+      if (params.cmd.type === 'compact') {
+        // The two-message fixture can be too short to compact. Count completed
+        // attempts on either outcome before starting the next command.
+        try { return await handler(event,method,params) }
+        finally { app.compactCalls.push(params.cmd) }
+      }
+      const result = await handler(event,method,params)
+      if (params.cmd.type === 'get_available_commands') await gate.promise
+      return result
+    })
+  }
+  try { host.start({standalone:true}) } finally { ipcMain.handle = handle }
 }
 
 // Seed completed conversations before the private daemon imports its history.
@@ -88,6 +109,7 @@ async function test() {
     const unknown = saveHistory(agent,cwd,'未知命令草稿')
     const button = saveHistory(agent,cwd,'按钮冷档查询')
     const palette = saveHistory(agent,cwd,'面板冷档查询')
+    const compact = saveHistory(agent,cwd,'首次回车压缩')
     daemon = await openDaemon(dataDir,({type,id,frame})=>{
       if (type!=='rpc') return
       if (frame.type==='message_start') messages.push([id,frame.message?.role])
@@ -98,8 +120,8 @@ async function test() {
     const {call} = daemon
     await call('titleSettings',{enabled:false,model:'demo-local/demo-root'})
     const history = await call('history')
-    assert.deepEqual(history.map(row=>row.id).sort(),[known.id,unknown.id,button.id,palette.id].sort())
-    const env = {...process.env,HOME:base,USERPROFILE:base,APPDATA:base,LOCALAPPDATA:base}
+    assert.deepEqual(history.map(row=>row.id).sort(),[known.id,unknown.id,button.id,palette.id,compact.id].sort())
+    const env = {...process.env,HOME:base,USERPROFILE:base,APPDATA:base,LOCALAPPDATA:base,COLD_COMPACT_ID:compact.id}
     app = await launchDesktop({entry:__filename,env})
     page = await app.firstWindow()
     page.setDefaultTimeout(30000)
@@ -156,6 +178,12 @@ async function test() {
     await input.press('Enter')
     await notice.filter({hasText:/没有这条命令.*原文未发送/}).waitFor()
     assert.equal(await input.inputValue(),draft)
+    // A fuzzy match is not an explicit choice, even with a loaded catalog.
+    await input.fill('/compac')
+    await input.press('Enter')
+    assert.equal(await input.inputValue(),'/compac')
+    await input.press('Tab')
+    assert.match(await input.inputValue(),/^\/compact\s*$/)
     await openSaved(button)
     await input.fill('/forge-p0 冷档')
     await chat.locator('.oc-send').click()
@@ -170,6 +198,17 @@ async function test() {
     await notice.filter({hasText:palette.id}).waitFor()
     assert.equal(await input.inputValue(),'保留草稿')
     assert.deepEqual(feedback.map(row=>row.id),[known.id,button.id,palette.id])
+    await openSaved(compact)
+    await input.fill('/compact')
+    await input.press('Enter')
+    await until('cold compact before catalog reply',async()=>await input.inputValue()==='',15000)
+    await until('compact RPC',()=>app.evaluate(({app})=>app.compactCalls.length>0),5000)
+    await input.fill('/forge-p0 冷档')
+    await input.press('Enter')
+    await input.press('Enter')
+    await app.evaluate(({app})=>app.releaseCatalog())
+    await notice.filter({hasText:compact.id}).waitFor()
+    await until('extension after compact',async()=>await input.inputValue()==='',5000)
     // Checkout may move the journal to FOMP's canonical workspace bucket.
     const current = await call('history')
     assert.deepEqual(current.map(row=>row.id).sort(),history.map(row=>row.id).sort())
@@ -177,6 +216,8 @@ async function test() {
       const transcript = await call('transcript',{file:row.file})
       assert.deepEqual(transcript.filter(m=>m.role==='user' || m.role==='assistant').map(m=>m.role),['user','assistant'])
     }
+    assert.deepEqual(await app.evaluate(({app})=>app.compactCalls),[{type:'compact'}])
+    assert.deepEqual(feedback.map(row=>row.id),[known.id,button.id,palette.id,compact.id])
   } catch (error) {
     if (safe && !page.isClosed()) console.error({requests,errors,feedback,messages},(await page.locator('body').innerText({timeout:1500}).catch(()=>'')).slice(-650))
     throw error
@@ -196,5 +237,5 @@ async function test() {
 }
 
 if (process.versions.electron) hiddenHost()
-else if (require.main===module) test().then(()=>console.log('Offline command UI smoke passed: saved history, real cold archive feedback, preserved unknown command and zero model requests'))
+else if (require.main===module) test().then(()=>console.log('Offline command UI smoke passed: cold compact, real archive feedback, preserved unknown commands and zero model requests'))
   .catch(error=>{console.error(error);process.exitCode=1})

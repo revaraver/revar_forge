@@ -6,7 +6,7 @@ import { getCachedCatalog, subscribeCatalog, effortHint, effortSelectors, loadCa
 import { pickChatModel } from './newChatModel.mjs'
 import { CommandMenu, SideQuestions, mentionAt, rememberCommand, useCommands } from './CommandMenu.jsx'
 import { effortLabels as efforts } from './agentStatus.mjs'
-import { goalCommand, invocation, parseCommand, switchMode } from './commandCatalog.js'
+import { commandWait, goalCommand, invocation, parseCommand, switchMode } from './commandCatalog.js'
 import { useDraft } from './commandDrafts.js'
 import { fileMention, mediaKind, pastedMediaPaths, pathOnlyHeader, queuedDraft } from './attachmentPaths.mjs'
 
@@ -218,8 +218,8 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
   const blocked = disabled || !loaded || switching || !!reading || sending || stopping || pending
   const mention = useMemo(() => palette === null ? mentionAt(draft.text, caret) : null, [palette, draft.text, caret])
   const parsed = useMemo(() => parseCommand(draft.text, commands.catalog), [draft.text, commands.catalog])
-  const suggesting = !refreshing && !menu && !pending && !sending && (palette !== null || mention || (parsed && caret === draft.text.length && !draft.text.includes('\n')))
-  function dismiss() { waitForCommand(null); setCaret(null); setPalette(null); setMenu(null) }
+  const suggesting = !refreshing && !menu && !pending && !sending && (palette !== null || (!waitingCommand && (mention || (parsed && caret === draft.text.length && !draft.text.includes('\n')))))
+  function dismiss() { setCaret(null); setPalette(null); setMenu(null) }
   function closeSuggestions() { dismiss(); textarea.current?.focus() }
   function focusEditor() {
     if (!focusOnOpen || pending || disabled) return
@@ -430,26 +430,24 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
       waitForCommand(null)
       return
     }
-    if (!commands.ready && !commands.error) return
+    const ready = waitingCommand.wait === 'worker' ? !offline : commands.ready
+    if (!ready && !commands.error) return
+    if (ready && pending) return
     waitForCommand(null)
-    if (commands.error) return toast(commands.error)
+    if (!ready) return toast(commands.error)
     if (!isCurrent() || blocked || composing.current) return toast('会话状态已变化，命令未执行。')
     void submit(waitingCommand.behavior, waitingCommand.value, true)
-  }, [waitingCommand, commands.ready, commands.error, draft, palette, refreshing])
+  }, [waitingCommand, offline, commands.ready, commands.error, draft, palette, refreshing, pending])
   async function submit(behavior = localStorage.getItem('forge.queue')==='steer'?'steer':'followUp', value = draft.text, resumed = false) {
     const separate = palette !== null
     if (blocked || (waitingCommand && !resumed) || (!separate && !hasDraft) || composing.current) return
     const files = separate ? [] : draft.files
     const call = separate ? parseCommand(value, commands.catalog) : parsed
-    if (!commands.ready && call?.query && !call.terminalOnly) {
-      const command = call.command
-      const local = (command?.source === 'forge' && command.name !== 'tree') ||
-        (!call.args && ['model','effort'].includes(command?.name))
-      if (!local) {
-        waitForCommand({draft, palette, behavior, value})
-        void commands.reload()
-        return
-      }
+    const wait = commandWait(call, offline, commands.ready)
+    if (wait) {
+      waitForCommand({draft, palette, behavior, value, wait})
+      void commands.reload()
+      return
     }
     let action
     try {
@@ -554,7 +552,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
       if (!e.repeat) toggle('model')
       return
     }
-    if (e.key === 'Escape' && (menu || suggesting)) { closeSuggestions(); e.stopPropagation() }
+    if (e.key === 'Escape' && (menu || suggesting || waitingCommand)) { waitForCommand(null); closeSuggestions(); e.stopPropagation() }
   }}>
     {aside && <SideQuestions id={session.id} rpc={rpc} toast={toast} close={() => setAside(false)}/>}
     <Queue queue={queue} action={queueAction} editing={!!draft.saved} disabled={!loaded || sending || stopping || working || !!reading || disabled}/>
@@ -604,7 +602,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
         <div className="oc-actions">
           <UsageButton metrics={metrics} expanded={menu === 'stats'} onClick={() => toggle('stats')}/>
           {(busy || sending) && <button className="oc-stop" disabled={stopping} onClick={stop} title="停止并撤回排队的消息"><Square fill="currentColor"/></button>}
-          {(!busy || hasDraft) && <button className="oc-send" title={waitingCommand ? '正在加载会话命令' : busy ? (localStorage.getItem('forge.queue')==='steer'?'Enter 引导':'Enter 排队 · Alt + Enter 引导') : '发送 · Enter'} disabled={blocked || !!waitingCommand || !hasDraft} onClick={() => submit()}>{waitingCommand ? <LoaderCircle className="oc-spin"/> : <ArrowUp/>}</button>}
+          {(!busy || hasDraft) && <button className="oc-send" title={waitingCommand ? '命令已提交，连接后自动执行 · Esc 取消' : busy ? (localStorage.getItem('forge.queue')==='steer'?'Enter 引导':'Enter 排队 · Alt + Enter 引导') : '发送 · Enter'} disabled={blocked || !!waitingCommand || !hasDraft} onClick={() => submit()}>{waitingCommand ? <LoaderCircle className="oc-spin"/> : <ArrowUp/>}</button>}
         </div>
       </div>
     </div>

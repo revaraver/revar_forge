@@ -24,6 +24,7 @@ export function canForkMessage(store, index) {
     // An earlier answer can be followed by more assistant work in the same turn.
     for (let i = index + 1; i < store.messages.length; i++) {
       const next = store.messages[i]
+      if (next?.deferred && next.turn) break
       if (!next || !visible(next) || next.model === '<synthetic>') continue
       if (next.role === 'user') break
       if (next.role === 'assistant') return false
@@ -57,11 +58,14 @@ async function loadTurn(store, index, preview) {
 
 export async function rewindChat({ api, entry, activate, current, messageText, drafts, ui, title }, message, action = 'fork', review) {
   const { id, sid } = entry
-  const fork = action === 'fork', retry = action === 'retry'
+  const fork = action === 'fork', retry = action === 'retry', after = action === 'after'
   const locked = store => store.moving || store.forking || (fork ? store.failed || store.draining : rewindBlocked(store))
   if (locked(entry.store)) return ui.toast('请等当前操作结束后再试')
   const index = entry.store.messages.lastIndexOf(message)
-  if (!message || index < 0 || !Number.isFinite(message.timestamp) || (!fork && message.role !== 'user')) return ui.toast('历史消息已变化，请重新选择')
+  if (!message || index < 0 || !Number.isFinite(message.timestamp) ||
+      (!fork && message.role !== (after ? 'assistant' : 'user')) || (after && (review || !canForkMessage(entry.store, index)))) {
+    return ui.toast('历史消息已变化，请重新选择')
+  }
 
   // Acquire before activation or paging. Split panes can still display the
   // offline snapshot while the live store is already receiving events.
@@ -94,7 +98,7 @@ export async function rewindChat({ api, entry, activate, current, messageText, d
       throw Error('当前消息尚未保存或无法创建分支，请重新选择')
     }
     const blocks = Array.isArray(message.content) ? message.content : null
-    const text = fork && blocks ? blocks.filter(b => b.type === 'text' && visible(b)).map(b => b.text).join('\n') : messageText(message)
+    const text = (fork || after) && blocks ? blocks.filter(b => b.type === 'text' && visible(b)).map(b => b.text).join('\n') : messageText(message)
     const images = role === 'user' && blocks ? blocks.filter(b => b.type === 'image' && (!fork || visible(b))) : []
     const target = { role, timestamp, text }
     if (fork) {
@@ -113,8 +117,9 @@ export async function rewindChat({ api, entry, activate, current, messageText, d
     if (result.cancelled) return ui.toast('已取消回退')
     const { sessionId = review ? sid : undefined } = result
     if (sessionId !== sid) throw Error('返回的会话标识不匹配，请刷新后核对分支')
-    const draft = { text: result.editorText || text, images }
     navigated = true
+    if (after) return
+    const draft = { text: result.editorText || text, images }
     if (result.restored) ui.toast(`已恢复 ${result.restored} 个文件，恢复前的版本保留在文件变更中`)
     if (retry && !result.restoreError) {
       try {

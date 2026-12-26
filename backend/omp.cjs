@@ -702,8 +702,9 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       const preview = type === 'forge_rewind_plan', retry = action === 'retry'
       const { role, timestamp, text } = target || {}
       const fileMode = preview || !!files
-      if ((!preview && action !== 'edit' && !retry) || (preview && retry) ||
-          role !== 'user' || !Number.isFinite(timestamp) ||
+      const afterReply = action === 'after'
+      if ((afterReply ? fileMode || images !== undefined || role !== 'assistant' :
+          role !== 'user' || (preview ? retry : action !== 'edit' && !retry)) || !Number.isFinite(timestamp) ||
           (typeof text !== 'string' && !(fileMode && text === undefined))) throw Error('无效的回退目标')
       const { id } = this
       const check = () => {
@@ -748,6 +749,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         if (sessionId !== sid || this.sid !== sessionId || owners.get(sessionId) !== this) {
           throw Error('无法确认切换后的会话，请刷新后检查')
         }
+        if (afterReply) return { sessionId, sessionName }
         const navigation = { sessionId, sessionName, editorText: result?.editorText ?? result?.text }
         if (!retry) return navigation
         try {
@@ -798,6 +800,14 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     async dispatch(cmd, expected, guard, source) {
       await this.started
       if (cmd.type === 'get_messages') return this.messages()
+      if (cmd.type === 'get_tree') {
+        const sid = this.sid, state = await this.send({ type: 'get_state' })
+        if (state.sessionId !== sid) throw Error('会话已变化，请刷新后重试')
+        const tree = await require('./history-pages.cjs').journalTree(sessions, state,
+          since => this.send({ type: 'get_entries', since }))
+        if (this.sid !== sid) throw Error('会话已变化，请刷新后重试')
+        return tree
+      }
       if (cmd.type === 'forge_subagent_queue') {
         const { subagentId, action, message, queue } = cmd, sid = this.sid
         const roster = await this.send({ type: 'get_subagents' })

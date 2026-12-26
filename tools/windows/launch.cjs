@@ -31,11 +31,9 @@ if(smoke){
   }
   try{
     if(!fs.statSync(exe,{throwIfNoEntry:false})?.isFile())throw Error('未找到独立版可执行文件。')
-    const child=require('node:child_process').spawn(exe,[],{cwd,detached:true,stdio:'ignore'})
-    child.once('error',fail)
-    child.once('spawn',()=>{
-      child.unref()
-      app.exit(0)
-    })
+    require('electron').shell.openPath(exe).then(message=>{
+      if(message)fail(Error(message))
+      else app.exit(0)
+    },fail)
   }catch(error){fail(error)}
 }

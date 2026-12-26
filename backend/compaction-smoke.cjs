@@ -26,13 +26,14 @@ Object.assign(process.env,{HOME:base,USERPROFILE:base,APPDATA:base,LOCALAPPDATA:
 process.chdir(cwd) // The bridge's session lease probe inherits the parent directory.
 const title = '## P0 长期硬约束与未完成目标'
 const keep = '- [P001][用户已确认] 保持灰色边框'
-const summary = p0 => `${title}\n${p0}\n\n## 当前进展与决策\n已检查\n## 续接所需信息\n示例\n## 下一步\n继续检查`
+const summary = (p0,progress='已检查') => `${title}\n${p0}\n\n## 当前进展与决策\n${progress}\n## 续接所需信息\n示例\n## 下一步\n继续检查`
+const selected = summary(keep,'当前边框检查 CURRENT_BORDER')
 const milestones=Array.from({length:32},(_,i)=>{
   const id='P'+String(i+2).padStart(3,'0')
-  return {rule:'- ['+id+'][用户已确认] 修复界面 LAYER_'+id+' '+('保留原有交互细节'.repeat(30)),proof:'- '+id+' [已执行，待用户确认] UI 验证通过 PROOF_'+id}
+  return {rule:'- ['+id+'][用户已确认] 修复界面 LAYER_'+id+' '+('保留原有交互细节'.repeat(10)),proof:'- '+id+' [已执行，待用户确认] UI 验证通过 PROOF_'+id}
 })
 const inventory='- P0长期 P001 '+milestones.map(m=>m.rule.slice(3,7)).join(' ')
-const previousBig=summary([keep,...milestones.map(m=>m.rule)].join('\n')).replace('已检查',[inventory,...milestones.map(m=>m.proof)].join('\n'))
+const previousBig=summary([keep,...milestones.map(m=>m.rule)].join('\n'),[inventory,'- P001 [已执行，待用户确认] 旧边框记录 PROOF_P001',...milestones.map(m=>m.proof)].join('\n'))
 // Distinct lines keep the provider's repetition detector out of this test.
 const longReply=Array.from({length:1100},(_,i)=>`File ${i}: observed ${i*17} bytes, position ${i*997}.`).join('\n')
 let requests = [], mode = 'manual', storage
@@ -48,12 +49,13 @@ const server = http.createServer(async (req,res)=>{
   }
   const encoded=JSON.stringify(body.messages||[])
   const kind=encoded.includes('目标篇幅不超过')?'main':max===512?'short':max===8192?'prefix':'other'
-  const text=kind==='main'?summary(mode==='omit'?'无':keep):mode==='retention-fill'&&kind==='other'?longReply:'测试完成'
+  const text=kind==='main'?(mode==='omit'?summary('无','检查已结束 BORDER_DONE'):selected):mode==='retention-fill'&&kind==='other'?longReply:'测试完成'
   const routed=body.messages.some(m=>['system','developer'].includes(m.role)&&JSON.stringify(m.content).includes('Summarize user–AI coding-assistant conversations'))
   requests.push({kind,model:body.model,max,routed,effort:body.reasoning_effort,hasRule:encoded.includes(keep),prior:encoded.indexOf('<previous-summary>'),conversation:encoded.indexOf('<conversation>'),
-    cold:encoded.includes('LAYER_P002')||encoded.includes('PROOF_P002'),warm:encoded.includes('LAYER_P033')&&encoded.includes('PROOF_P033'),
+    oldRule:/LAYER_P\d+/.test(encoded),oldProof:/PROOF_P\d+/.test(encoded),selected:encoded.includes('CURRENT_BORDER'),done:encoded.includes('BORDER_DONE'),
     copies:encoded.split(keep).length-1,index:encoded.includes('冷档索引'),hasHeading:encoded.includes(title),budget:encoded.match(/目标篇幅不超过 (\d+)/)?.[1],
-    inventory:encoded.includes(inventory),shortBody:encoded.includes('1600 个中文字符'),review:/P001 → #\d+/.test(encoded)})
+    inventory:encoded.includes(inventory),review:/P001 → #\d+/.test(encoded),
+    selection:kind==='main' && /筛选[^。]*仍需/.test(encoded) && /未列出[^。]*历史/.test(encoded) && /沿用编号和原文/.test(encoded)})
   if(mode.startsWith('retention'))requests.at(-1).wire=encoded
   console.log(mode,kind,body.model,'max',max,'P0',encoded.includes(keep),'target',requests.at(-1).budget)
   const response={id:'chatcmpl-test',model:body.model,created:Math.floor(Date.now()/1000),object:'chat.completion.chunk'}
@@ -102,6 +104,13 @@ async function test(){
   function expectSummaries(model){
     const summaries=requests.filter(r=>r.kind==='main'||r.kind==='short')
     assert.deepEqual(summaries.map(r=>[r.kind,r.model]),[['main',model],['short',model]],mode)
+  }
+  function expectFiltered(request,active){
+    assert(request?.hasHeading,mode+' missing handoff')
+    assert.equal(request.copies,active?1:0,mode+' selected P001')
+    assert.equal(request.selected,active,mode+' current progress')
+    assert.equal(request.done,!active,mode+' updated progress')
+    assert(!request.oldRule && !request.oldProof && !request.inventory && !request.index,mode+' replayed old work')
   }
   function expectEfforts(level,short){
     for(const request of requests){
@@ -192,7 +201,7 @@ async function test(){
     const {rpc,prompt}=session(id)
     const commands=await rpc('get_available_commands')
     assert((commands.commands || commands).some(c=>c.name==='forge-p0'))
-    mode='omit'
+    mode='select'
     await rpc('compact')
     expectSummaries('demo-effort')
     expectEfforts('high','none')
@@ -200,28 +209,24 @@ async function test(){
     console.log('saved',entry.method,entry.preserveData?.forgeCompaction,entry.summary.slice(0,38))
     assert.equal(entry.preserveData?.otherExtension?.keep,true)
     assert.equal(entry.preserveData?.forgeCompaction?.cap,24576)
-    assert.equal(entry.preserveData.forgeCompaction.version,2)
+    assert.equal(entry.preserveData.forgeCompaction.version,3)
+    assert(entry.summary.includes(selected))
     const first=requests.find(r=>r.kind==='main')
-    assert(first.conversation>=0 && first.prior>first.conversation && first.copies===1 && first.cold && first.warm,JSON.stringify(first))
-    assert(!first.inventory && first.shortBody,JSON.stringify(first))
-    const dir=path.join(agent,'forge-milestones',sid)
-    const files=fs.readdirSync(dir)
-    assert.equal(files.length,1)
-    const cold=JSON.parse(fs.readFileSync(path.join(dir,files[0]),'utf8'))
-    assert.equal(cold.rows[0].requirement,milestones[0].rule)
-    assert.equal(cold.rows[0].evidence,milestones[0].proof)
-    assert(!cold.rows.some(row=>row.id==='P033'||row.id==='P001'))
+    assert(first.conversation>=0 && first.prior>first.conversation && first.copies===1 && first.oldRule && first.oldProof,JSON.stringify(first))
+    assert(!first.inventory && first.routed && first.max===24576 && first.budget==='4096',JSON.stringify(first))
+    assert(first.selection,'compactor must select relevant records, keep IDs and wording, and leave omitted records in history')
     await bridge.release({id})
     await bridge.connect({id,cwd,sid})
-    assert(requests.some(r=>r.kind==='main'&&r.routed&&r.max===24576&&r.budget==='8000'))
     requests=[];mode='resume'
     await prompt('继续')
-    assert(requests.some(r=>r.kind==='other'&&!r.routed&&r.copies===1&&r.index&&r.warm&&!r.cold),'P0 or cold index missing from restored context: '+JSON.stringify(requests))
+    expectFiltered(requests.find(r=>r.kind==='other'&&!r.routed),true)
     assert(requests.every(r=>r.model==='demo' && !r.effort),'fixed summary model or effort leaked into conversation')
     assert(!requests.some(r=>r.review))
     mode='new-decision';requests=[]
     await prompt('把 P001 的边框改成蓝色')
-    assert(requests.some(r=>r.kind==='other' && r.review && r.copies===1),'missing current-turn decision in the first model request')
+    const decision=requests.find(r=>r.kind==='other')
+    expectFiltered(decision,true)
+    assert(decision.review,'missing current-turn decision in the first model request')
     const firstSnapshot=await snapshot(sid,entry)
     assert.equal(firstSnapshot.model,'demo')
     assert(!JSON.stringify(firstSnapshot.payload).includes('把 P001 的边框改成蓝色'),'later prompt replaced the first')
@@ -230,7 +235,7 @@ async function test(){
       for(let turn=0;turn<3;turn++){
         await prompt(`第 ${generation} 代第 ${turn} 轮 `+'one two three four '.repeat(600))
       }
-      requests=[];mode=generation===2?'omit':'recover'
+      requests=[];mode='omit'
       if(generation===3){
         setCompaction(id,'parent')
         await bridge.release({id})
@@ -241,12 +246,19 @@ async function test(){
       if(generation===2)expectEfforts('high','none')
       else expectEfforts(undefined,undefined)
       const main=requests.find(r=>r.kind==='main')
-      assert(main?.copies===1 && main.index && main.warm && !main.cold && main.prior>main.conversation,JSON.stringify(main))
-      assert.deepEqual(fs.readdirSync(dir),files,'stable cold set must not be copied each generation')
+      expectFiltered(main,generation===2)
+      assert(main.prior>main.conversation,JSON.stringify(main))
+      if(generation===3)assert(!main.review,'previous decision index reached a later compaction')
       const latest=(await rpc('get_entries')).entries.filter(e=>e.type==='compaction').at(-1)
-      assert.equal(latest.summary.includes(keep),generation===3)
+      assert.equal(latest.preserveData.forgeCompaction.version,3)
+      assert(!latest.summary.includes(keep))
+      requests=[];mode='resume-omitted'
+      await prompt('检查新任务')
+      const resumed=requests.find(r=>r.kind==='other')
+      expectFiltered(resumed,false)
+      assert(!resumed.review,'previous decision index reached a later turn')
     }
-    console.log('Archive OK: '+cold.rows.length+' verified milestones, restart, 3 generations, one hot baseline and no cold replay')
+    console.log('Selection OK: v1 to v3, restart, 3 generations, no replay of omitted rules, proofs or decisions')
   }finally{await bridge.release({id}).catch(e=>console.log(e.message))}
   mode='retention';requests=[]
   const heading='历史原话摘录',early='保留早期原话 FORGE_EARLY_QUOTE',tail=n=>`当前轮次 FORGE_TAIL_${n}`
@@ -273,7 +285,7 @@ async function test(){
       const current=generation===1?'demo':'demo-summary'
       expectSummaries(current)
       const [main,short]=expectRequests('main','short')
-      assert(!main.wire.includes(heading) && !short.wire.includes(heading),'excerpt leaked into summarization')
+      assert(!main.wire.includes('<historical_excerpts>') && !short.wire.includes('<historical_excerpts>'),'excerpt leaked into summarization')
       assert.equal(main.wire.includes(early),generation===1,'early quote must only be summarized once')
       assert.equal(main.wire.includes(middle),generation===1,'displaced turn missing from main summary')
       assert(!main.wire.includes(tail(generation)),'active tail leaked into main summary')
@@ -283,7 +295,7 @@ async function test(){
       if(enabled){
         const retention=entry.preserveData?.forgeCompaction?.retention
         assert(Number.isFinite(retention?.budget) && retention.budget>0,'missing retention budget')
-        assert.equal(retention.budget+retention.kept,retention.limit)
+        assert(retention.budget+retention.kept<=retention.limit)
         assert(retention.limit<=8192 && retention.first===entry.firstKeptEntryId)
       } else assert.equal(entry.preserveData?.forgeCompaction?.retention,undefined)
       if(generation===1){
@@ -307,6 +319,10 @@ async function test(){
       const journal=JSON.stringify(view.payload.messages)
       assert(view.counts?.total>0,'missing tokenizer estimates')
       assert.equal(view.counts.history>0,enabled)
+      if(enabled)for(const {counts} of [preview,view]){
+        assert(counts.history>0 && counts.history<=3072,`history: ${counts.history}`)
+        assert(counts.summary>0 && counts.summary<=6144,`summary: ${counts.summary}`)
+      }
       assert.equal(journal===reply.wire,true,'stored messages differ from loopback request')
       for(const tag of ['<historical_excerpts>','</historical_excerpts>','不构成新授权'])assert.equal(journal.includes(tag),enabled)
       for(const marker of [heading,early,tail(generation)]){
@@ -388,7 +404,7 @@ async function test(){
   let stderr='',output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>stderr+=b)
   const [code]=await once(child,'close')
   console.log('cli',code,stderr.slice(-400),output.slice(-160))
-  assert.equal(code,0);assert(requests.some(r=>r.kind==='main'&&r.routed&&r.max===12000&&r.budget==='7200'))
+  assert.equal(code,0);assert(requests.some(r=>r.kind==='main'&&r.routed&&r.max===12000&&r.budget==='4096'))
   assert(requests.some(r=>r.kind==='other'&&!r.routed&&r.hasRule))
   const saved=fs.readdirSync(path.join(agent,'sessions'),{recursive:true}).find(name=>name.endsWith(autoSid+'.jsonl'))
   assert(saved && fs.readFileSync(path.join(agent,'sessions',saved),'utf8').includes('forgeCompaction'))

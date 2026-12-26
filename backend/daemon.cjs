@@ -48,6 +48,7 @@ async function call(method,params={}) {
   return value;
 }
 const ctx={broadcast, dataDir, ompPath, call, storage, modes:new Map(),isShuttingDown:()=>shuttingDown,openNative:(mode,spec)=>workspace.termOpen(mode,spec)};
+methods.brokerPermissions=require('./process-permissions.cjs');
 methods.conversationStorageStatus=()=>storage?.status()??{mode:'jsonl'};
 if(primary){
   methods.prepareConversation=async({id})=>{await storage.checkout(id);return true};

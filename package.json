@@ -1,7 +1,7 @@
 {
   "name": "revar_forge",
   "productName": "revar_forge",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "allowScripts": {

@@ -81,7 +81,10 @@ function assemble(stage) {
       copy('win-runtime/resources/app/package.json','resources/app/package.json')
     }
   }
-  if(!sync){
+  if(sync){
+    require('./sync-shell.cjs').stageShell(output,stage)
+  }else{
+    require('./elevation-manifest.cjs').requireAdministrator(path.join(stage,'revar_forge.exe'))
     copy(process.execPath,'runtime/node/node.exe')
     copy(path.join(path.dirname(process.execPath),'LICENSE'),'runtime/node/LICENSE')
     copy(source,'runtime/omp/'+lock.executable)

@@ -52,6 +52,37 @@ test('延迟提问只补到选中页，两处分屏共用一次定位，图片�
   assert.deepEqual(f.drafts.get('source'), { text: '可编辑原文', images: [image] })
 })
 
+test('回复后回退只发出一次导航，保留手写草稿且不提交私有内容', async () => {
+  const f = await fixture({ sessionId: 'source', editorText: '不应回填' })
+  const reply = { ...answer, content: [{type:'text',text:'回答'}, {type:'text',text:'隐藏',private:true}] }
+  f.store.messages.push(reply, {role:'compactionSummary'}, {...question, deferred:true, hidden:true, turn:true}, answer)
+  const draft = {text:'未发出'}
+  f.drafts.set('source', draft)
+  await f.run('after', reply)
+  assert.deepEqual(f.calls, [['rpc', { id:'worker', cmd:{type:'forge_rewind',sid:'source',action:'after',
+    target:{role:'assistant',timestamp:18,text:'回答'}} }]])
+  assert.deepEqual(f.events, [{type:'reload',id:'worker',rewind:true}])
+  assert.equal(f.drafts.get('source'), draft)
+})
+
+test('回复后回退拒绝中间回复、恢复文件、忙碌和角色错配，取消不重载', async () => {
+  const f = await fixture({cancelled:true})
+  f.store.messages.push(answer, {...answer,timestamp:19})
+  await f.run('after', answer)
+  f.store.messages.pop()
+  await f.run('after', answer, review)
+  await f.run('after', question)
+  await f.run('retry', answer)
+  f.store.busy = true
+  await f.run('after', answer)
+  assert.deepEqual(f.calls, [])
+  f.store.busy = false
+  await f.run('after', answer)
+  assert.equal(f.calls.length, 1)
+  assert.deepEqual(f.events, [])
+  assert.ok(!f.store.moving)
+})
+
 test('重新生成先回退再发送一次原提问和图片，成功时不动已有草稿，发送失败则回填', async () => {
   for (const failure of [false, true]) {
     const f = await fixture(store => {
