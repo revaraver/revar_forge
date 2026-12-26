@@ -76,6 +76,13 @@ export default forwardRef(function Dock(props,ref){
     }
     setDock(state=>closeDockTab(state,tab.key));choose(false)
   }
+  function middleClick(e){
+    if(e.button!==1||e.defaultPrevented||pop||!e.currentTarget.contains(e.target))return
+    if(e.target.closest('a,button,input,textarea,select,[contenteditable],.xterm,[role="button"],[role="tab"],.resize'))return
+    // Cancel Windows autoscroll on press. Only collapse on a completed middle click.
+    e.preventDefault()
+    if(e.type==='auxclick')toggle()
+  }
   function cycle(step){
     setDock(state=>{
       const index=state.tabs.findIndex(t=>t.key===state.key),count=state.tabs.length
@@ -132,10 +139,10 @@ export default forwardRef(function Dock(props,ref){
       paint();setDock(state=>({...state,width:next}))
     }
   }
-  return <aside ref={stage} style={{'--dock':width+'px',display:shown?'flex':'none'}} className={'dock'+(full?' full':'')+(pop?' popped':'')}>
+  return <aside ref={stage} onMouseDown={middleClick} onAuxClick={middleClick} style={{'--dock':width+'px',display:shown?'flex':'none'}} className={'dock'+(full?' full':'')+(pop?' popped':'')}>
     {!pop&&!full&&<i className="resize" title="拖动调整工作区宽度" onPointerDown={beginResize}/>}
     <div ref={nav} className="dock-head">
-      <div className="tabs" onWheel={e=>{if(e.buttons!==2&&e.deltaY)e.currentTarget.scrollLeft+=e.deltaY}}>
+      <div className="tabs" onMouseDown={e=>{if(e.button===1)e.preventDefault()}} onWheel={e=>{if(e.buttons!==2&&e.deltaY)e.currentTarget.scrollLeft+=e.deltaY}}>
       {tabs.map(t=>{const [I,name]=map[t.kind];return <div role="tab" key={t.key} aria-selected={t===active} draggable onDragStart={()=>drag.current=t} onDragOver={e=>e.preventDefault()} onDragEnd={()=>drag.current=null} onDrop={e=>{e.preventDefault();if(!drag.current)return;const next=tabs.filter(v=>v!==drag.current);next.splice(tabs.indexOf(t),0,drag.current);setDock(state=>({...state,tabs:next}))}} onClick={()=>setDock(state=>({...state,key:t.key}))} onAuxClick={e=>e.button===1&&close(t)} title={t.title||name}><I/><span>{t.title||name}</span>{t.kind!=='overview'&&<button onClick={e=>{e.stopPropagation();close(t)}}><X/></button>}</div>})}</div>
       <button title="新标签页 Ctrl+T" className="icon" onClick={()=>choose(!menu)}><Plus/></button>
       {!pop&&<>{!isOverview&&<button title="独立窗口" className="icon" onClick={popout}><ArrowUpRight/></button>}<button title="最大化 / 恢复" className="icon" onClick={()=>maximize(!full)}>{full?<Minimize2/>:<Maximize2/>}</button><button className="icon" title="收起工作面板" onClick={toggle}><PanelRightClose/></button></>}

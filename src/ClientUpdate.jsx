@@ -15,13 +15,34 @@ function UpdateNotes({version}){
   },[version])
   return <details className="pf-update-notes" open>
     <summary>v{version} 更新说明 · GitHub</summary>
-    <div>{notes?.body??(notes===undefined?'正在获取更新说明…':'暂时无法获取更新说明，仍可下载更新。')}</div>
+    <div>{notes?.body??(notes===undefined?'正在获取更新说明…':'暂时无法获取更新说明。')}</div>
     {notes?.truncated&&<small>仅显示前 4000 个字符，完整说明见 GitHub 发布页。</small>}
   </details>
 }
 
+function VersionList({items,current,version,nightly,locked,refresh,select}){
+  return <section className="pf-versions" aria-label="版本管理">
+    <header>GitHub 正式版本{nightly&&' · 选择后切回 Stable'}<button className="minor" disabled={locked} onClick={refresh}>刷新列表</button></header>
+    {items===null?<span role="status">正在获取版本列表…</span>:!items.length?<span>没有可用的正式版本。</span>:
+    <ul>{items.map(item=>{
+      const active=item.version===current,selected=item.version===version
+      const packages=[item.full&&'完整包',item.deltas.length>0&&'增量包'].filter(Boolean).join(' · ')
+      return <li key={item.version}>
+        <span>v{item.version}<small>{active?'当前版本':item.disabledReason||packages||'暂无安装包'}</small></span>
+        <button className="minor" disabled={locked||active||selected||!!item.disabledReason}
+          aria-label={`选择 v${item.version}`} onClick={()=>select(item.version)}>{selected?'已选择':'选择'}</button>
+      </li>
+    })}</ul>}
+  </section>
+}
+
+const amount=bytes=>bytes<1048576?`${Math.ceil(bytes/1024)} KiB`:`${(bytes/1048576).toFixed(1)} MiB`
+const legacyWarning='v0.3.8 无法以普通权限运行。请先以管理员身份运行当前版本，再降级。降级后仍以管理员身份启动。'
+const installHint='普通模式下，检查和下载无需提权，仅在安装切换版本时申请管理员权限（UAC）。取消授权会保留当前版本。安装后仍以普通权限启动。管理员模式下重启后仍为管理员。'
+
 export default function ClientUpdate({Row,toast}){
   const [state,set]=useState(null),[plan,planChanged]=useState(null)
+  const [open,setOpen]=useState(false),[items,setItems]=useState(null)
   useEffect(()=>{
     let initial=true,initialPlan=true
     const off=on(event=>{
@@ -33,31 +54,73 @@ export default function ClientUpdate({Row,toast}){
     return ()=>{initial=initialPlan=false;off()}
   },[])
   if(!state)return null
-  const {current,stage,release,version,size,received,message,delta,fullSize}=state
-  const amount=bytes=>bytes<1048576?`${Math.ceil(bytes/1024)} KiB`:`${(bytes/1048576).toFixed(1)} MiB`
+  const {current,currentBase,channel,stage,release,version,size,received,message,delta,restore,fullSize,hasFull,route,downgrade,diskVersion,root}=state
+  const nightly=channel==='nightly'
   const installing=plan?.action==='update'
-  const run=action=>call('clientUpdate',{action}).catch(toast)
-  const descriptions={idle:'按需检查 GitHub 上的正式版本。',checking:'正在检查 GitHub Release…',current:'已是最新版本',
-    available:`发现 v${version}，${delta?`增量 ${amount(size)}，完整包 ${amount(fullSize)}`:`完整包 ${amount(size)}`}。`,downloading:`正在下载${delta?'增量更新':'完整包'} v${version}，${Math.floor(received*100/size)}%`,
-    unpacking:delta?'正在重建并校验新版程序…':'正在校验并解压更新…',ready:`v${version} 已就绪，安装会完整重启。`}
-  const hint=installing?(plan.stage==='waiting'?'等待所有任务、终端和原生会话结束后安装。':'正在准备安装…'):
-    [message||descriptions[stage],!release&&stage!=='saved'&&'仅下载便携包，保留本地开发改动。'].filter(Boolean).join(' ')
+  const busy=['checking','downloading','unpacking'].includes(stage)
+  const loading=open&&items===null
+  const run=(action,options)=>call('clientUpdate',{action,...options}).catch(toast)
+  async function refresh(){
+    setItems(null)
+    try{setItems(await call('clientUpdate',{action:'versions'}))}
+    catch(error){setOpen(false);toast(error)}
+  }
+  function toggle(){
+    if(!open&&!items)refresh()
+    setOpen(!open)
+  }
+  const install=()=>call('requestDesktopAction',{action:'update'}).catch(toast)
+  const alternative=delta||restore
+  const kind=restore?'业务基线还原':nightly?'Nightly 合计':state.viaBase?'基线还原及增量':state.baseFull?'完整包及增量':'增量'
+  const packages=[alternative&&`${kind} ${amount(size)}`,hasFull&&`完整包 ${amount(fullSize)}`].filter(Boolean)
+  const path=delta&&route?.length&&(state.baseFull||state.viaBase?route:[currentBase&&nightly?state.base:current,...route])
+  const idle=nightly?'按需检查 GitHub 上的 Nightly。':currentBase?'检查更新可返回最新正式版，也可在版本管理中选择正式版。':'按需检查 GitHub 上的正式版本。'
+  const descriptions={idle,checking:'正在检查 GitHub Release…',current:'已是最新版本',
+    available:[`${downgrade?(release?'降级到':'另存'):'发现'} v${version}`,...packages].join('，')+'。',
+    downloading:`正在下载${restore?'正式基线':delta?'增量更新':'完整包'} v${version}，${Math.floor(received*100/size)}%（${amount(received)} / ${amount(size)}）`,
+    unpacking:alternative?'正在重建并校验程序…':'正在校验并解压更新…',ready:`v${version} 已就绪，安装会完整重启。`}
+  const hint=installing?(plan.stage==='waiting'?'等待所有任务、终端和原生会话结束后安装。':'正在准备安装…'):message||descriptions[stage]
   return <>
-  <Row name={`revar_forge v${current} · ${release?'正式版':'开发版'}`} desc={<span role="status">{hint}</span>}>
+  <Row name="更新通道" desc={stage==='ready'?'切换通道会清除待安装的更新。':release?'切换后请手动检查更新，下载后仍需确认安装。':'切换后请手动检查更新，下载的独立版将另存。'}>
+    <select aria-label="更新通道" value={channel} disabled={busy||loading||installing} onChange={e=>run('channel',{version:e.target.value})}>
+      <option value="stable">Stable 正式版</option>
+      <option value="nightly">Nightly 实验版</option>
+    </select>
+  </Row>
+  {nightly&&<div className="pf-update-info pf-nightly-warning">Nightly 是实验版，可能出现崩溃或数据不兼容。请先备份重要会话和设置。可通过版本管理切回 Stable。</div>}
+  <Row name={`revar_forge v${current} · ${!release?'开发版':currentBase?'Nightly 实验版':'正式版'}`} desc={<span role="status">{hint}</span>}>
     <div className="pf-process-actions">
       {installing?plan.stage==='waiting'&&<button className="minor" onClick={()=>call('cancelDesktopPlan').catch(toast)}>取消等待</button>:
       stage==='ready'?<>
         <button className="minor" onClick={()=>run('discard')}>取消更新</button>
-        <button className="minor" disabled={!!plan} onClick={()=>call('requestDesktopAction',{action:'update'}).catch(toast)}>安装并重启</button>
-      </>:['checking','downloading'].includes(stage)?<button className="minor" onClick={()=>run('cancel')}>取消</button>:
-      stage==='unpacking'?<RefreshCw className="spin" size={14}/>:<>
+        {release&&<button className="minor" disabled={!!plan} onClick={install}>{downgrade?'降级并重启':'安装并重启'}</button>}
+      </>:busy?<button className="minor" onClick={()=>run('cancel')}>取消</button>:<>
         {stage==='saved'&&<button className="minor" onClick={()=>run('reveal')}>查看文件</button>}
-        {stage==='available'&&<button className="minor" onClick={()=>run('download')}><Download size={14}/>{delta?'下载增量更新':`下载完整包 ${amount(size)}`}</button>}
-        {stage==='available'&&delta&&<button className="minor" onClick={()=>run('downloadFull')}>改用完整包</button>}
-        <button className="minor" onClick={()=>run('check')}><RefreshCw size={14}/>检查更新</button>
+        {stage==='available'&&alternative&&<button className="minor" disabled={loading} onClick={()=>run('download')}><Download size={14}/>{!release?'另存独立版':restore?'准备还原正式版':nightly?'下载 Nightly':'下载增量更新'}</button>}
+        {stage==='available'&&hasFull&&<button className="minor" disabled={loading} onClick={()=>run(alternative?'downloadFull':'download')}>{release&&alternative?'改用完整包':`下载完整包 ${amount(fullSize)}`}</button>}
+        <button className="minor" disabled={loading} aria-expanded={open} onClick={toggle}>版本管理</button>
+        <button className="minor" disabled={loading} onClick={()=>run('check')}><RefreshCw size={14}/>检查更新</button>
       </>}
     </div>
   </Row>
+  {currentBase&&currentBase!==state.base&&<div className="pf-update-info">当前 Nightly 的正式基线为 v{currentBase}。</div>}
+  {state.commit&&<div className="pf-update-info pf-nightly-meta">
+    <div>Nightly v{version||current} · 正式基线 v{state.base}</div>
+    <code>提交 {state.commit}</code>
+    {state.baseSize&&(state.baseCached?'已缓存正式基线，同基线更新无需重复下载。':`首次下载需缓存正式基线 ${amount(state.baseSize)}，已计入合计大小。`)}
+  </div>}
+  {restore&&<div className="pf-update-info">使用正式版业务基线还原 v{version}。如已有可用缓存，将直接复用。</div>}
+  {!release&&<div className="pf-update-info">开发版不会被覆盖。{diskVersion&&diskVersion!==current&&`磁盘版本为 v${diskVersion}，请重启以加载。`}
+    {root&&<code>{root}</code>}
+    {delta&&'独立版将保存到下载目录，请手动启动。它使用独立的数据目录。'}
+  </div>}
+  {path&&<div className="pf-update-info">{state.viaBase?'先还原正式基线，再增量更新':state.baseFull?'重建路径':'更新路径'}：{path.map(v=>`v${v}`).join(' → ')}</div>}
+  {release&&<div className="pf-update-info">
+    {downgrade&&'请先备份重要会话和设置。降级不会回退数据，旧版可能无法读取新版写入的数据。'}
+    {downgrade&&version==='0.3.8'?legacyWarning:installHint}
+  </div>}
+  {open&&<VersionList items={items} current={current} version={version} nightly={nightly} locked={loading||busy||installing||stage==='ready'}
+    refresh={refresh} select={version=>run('select',{version})}/>}
   {version&&<UpdateNotes key={version} version={version}/>}
   <details className="pf-update-notes">
     <summary>本版更新说明 · v{current}</summary>

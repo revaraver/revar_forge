@@ -63,6 +63,7 @@ async function verifyPair(from,stage){
     let installed
     const helper=require(join(root,'backend/update-helper.cjs'))
     const update=require(join(root,'backend/client-update.cjs'))({root,dataDir,notify(){},
+      list:async()=>[{version:full.version,full:false,deltas:[from]}],
       fetch:async url=>{
         if(url===`${repo}/latest/download/update.json`)return Response.redirect(base+'update.json',302)
         const name=files.shift()
@@ -108,7 +109,7 @@ async function verifyPair(from,stage){
         assert.equal(child.exitCode,0,`新版启动检查失败 ${child.signalCode??child.exitCode}`)
         assert.equal(read(join(previous,'package.json')).version,from)
         installed=read(join(root,'package.json')).version
-        if(compareVersions(installed,'0.3.7')>=0)assert.equal(require('./elevation-manifest.cjs').executionLevel(join(root,'revar_forge.exe')),'requireAdministrator')
+        if(compareVersions(installed,'0.3.7')>=0)assert.equal(require('./elevation-manifest.cjs').executionLevel(join(root,'revar_forge.exe')),compareVersions(installed,'0.3.9')>=0?'asInvoker':'requireAdministrator')
       }})
     const check=await update.run('check')
     assert.equal(check.current,from)

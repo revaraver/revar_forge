@@ -675,7 +675,7 @@ function App(){
   useEffect(()=>{if(pop&&session?.source==='agy')call('agyRead',{id:active}).then(archive=>setLoaded({archive})).catch(toast)},[active,session?.source])
   return <><WindowBar session={session} theme={displayTheme} pop={pop} openSettings={()=>settings(true)} openCommands={()=>menu(true)} openTasks={()=>center(true)} activity={workers.filter(w=>w.busy).length}/>
     {!pop&&info.shellFallback&&<aside className="shell-fallback" role="alert">
-      <div><strong>当前为兜底启动</strong>　正在使用原来的启动程序，已暂停自动切换同一版本。
+      <div><strong>当前为兜底启动</strong>　{info.shellFallback.permission?'权限切换未完成，请在设置 → 常规查看实际权限。':'正在使用原来的启动程序，已暂停自动切换同一版本。'}
         <div>{info.shellFallback.reason}</div>
         <div>启动日志　{info.shellFallback.log}</div>
       </div>

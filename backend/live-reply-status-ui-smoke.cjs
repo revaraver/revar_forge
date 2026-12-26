@@ -30,7 +30,12 @@ async function replay(app,page,worker){
   const chat=page.locator('.primary-view .oc-chat'),stop=chat.locator('.oc-compose .oc-stop')
   const assistant=text=>chat.locator('.oc-assistant').filter({hasText:text})
   const history=assistant('上一轮答复'),question=chat.locator('.oc-user').filter({hasText:'本轮问题'})
-  const stamp=row=>row.locator('time').evaluate(el=>[el.title,el.innerText])
+  const stamp=async row=>{
+    const [title,text,clock]=await row.locator('time').evaluate(el=>[el.title,el.innerText,new Date(el.dateTime).toTimeString().slice(0,8)])
+    const suffix=' · '+clock
+    assert(text.endsWith(suffix),`时间应包含本地时分秒 ${clock}，实际显示 ${text}`)
+    return [title,text.slice(0,-suffix.length)]
+  }
   const previous=await stamp(history)
   await emit({...worker,type:'worker',busy:true})
   await rpc({type:'agent_start'})
@@ -47,9 +52,9 @@ async function replay(app,page,worker){
     const status=chat.locator('.oc-status:visible').or(row.locator('.oc-message-actions .ot-shimmer:visible'))
     await status.filter({hasText:label}).waitFor()
     assert(await stop.isVisible(),'stop must remain visible until settlement')
-    assert.equal(await row.locator('time').count(),0,'unfinished answer displayed a completion time')
+    assert.equal((await stamp(row))[1],'刚刚','live reply must show its message timestamp')
     assert.equal(await status.count(),1,'duplicate status underneath the live reply')
-    assert.equal(await row.locator('[title="从此处创建分支"]').count(),0)
+    if(label==='正在回复')assert.equal(await row.locator('[title="从此处创建分支"]:enabled').count(),0)
     await checkTimes()
   }
 
@@ -80,6 +85,10 @@ async function replay(app,page,worker){
   await checkTimes()
   assert.equal(await chat.locator('.oc-status,.ot-shimmer').count(),0,'status remained after settlement')
   assert(await assistant(final).getByTitle('从此处创建分支').isEnabled())
+  const footer=label=>assistant(label).locator('.oc-message-actions')
+  assert.equal(await footer(first).locator('button').count(),1)
+  const timeLeft=label=>footer(label).locator('time').evaluate(el=>el.getBoundingClientRect().left)
+  assert.equal(await timeLeft(first),await timeLeft(final),'只有复制按钮时，时间应与可创建分支的答复对齐')
   await emit({...worker,type:'worker',busy:false})
   await rpc({type:'agent_start'})
   await message({role:'user',attribution:'user',content:'再看一次'})

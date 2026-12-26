@@ -191,7 +191,7 @@ function StorageRow({status}){
   const note=status.primary ? (mode==='sqlite'?'主存储，旧目录已冻结':'尚未确认主库可用') : '保留兼容文件'
   return <Row name="对话存储" desc={details.join(' · ')}>{label} · {note}</Row>
 }
-function ProcessPermissions({request}){
+function useProcessPermissions(request){
   const [status,setStatus]=useState(null)
   useEffect(()=>{
     let active=true,disconnected=false
@@ -206,6 +206,9 @@ function ProcessPermissions({request}){
     },()=>{if(active)setStatus({})})
     return ()=>{active=false;off()}
   },[request])
+  return status
+}
+function ProcessPermissions({status}){
   function row(name,process){
     const known=typeof process?.elevated==='boolean'
     const desc=process?.pid?`PID ${process.pid}`:status?'无法核实当前进程的权限':undefined
@@ -215,8 +218,33 @@ function ProcessPermissions({request}){
   }
   return <>{row('桌面端权限',status?.desktop)}{row('后台权限',status?.broker)}</>
 }
+function StartupPermissions({administrator,change,toast}){
+  const status=useProcessPermissions()
+  const [pending,wait]=useState(false)
+  const mismatch=[status?.desktop,status?.broker].some(p=>typeof p?.elevated==='boolean'&&p.elevated!==administrator)
+  async function save(value){
+    wait(true)
+    try{await change('administrator',value==='administrator')}finally{wait(false)}
+  }
+  async function restart(){
+    wait(true)
+    try{await call('requestDesktopAction',{action:'restartAll'})}catch(e){toast(e)}finally{wait(false)}
+  }
+  return <><h3>运行权限</h3>
+    <Row name="启动权限" desc="默认使用普通权限，兼容更多输入法。选择管理员权限后，Windows 可能会请求授权。新启动的后台继承桌面端权限，命令和终端继承后台权限。">
+      <select aria-label="启动权限" disabled={pending} value={administrator?'administrator':'ordinary'} onChange={e=>save(e.target.value)}>
+        <option value="ordinary">普通权限（默认）</option><option value="administrator">管理员权限</option>
+      </select>
+    </Row>
+    <ProcessPermissions status={status}/>
+    <Row name={mismatch?'当前权限与启动设置不同':'应用启动设置'} desc={<>更改不会中断任务，完整重启后生效。有任务时可选择等待空闲。{!administrator&&'在 Windows 中手动选择「以管理员身份运行」会覆盖普通权限。若每次都提权，请检查快捷方式和兼容性设置。'}</>}>
+      <button className="minor" disabled={pending} onClick={restart}><RefreshCw/>完整重启</button>
+    </Row>
+  </>
+}
 function Health({session,info,toast}){
   const [data,set]=useState(null),[busy,wait]=useState(true),[request,update]=useState({details:true})
+  const permissions=useProcessPermissions(request)
   const refresh=()=>update({details:false})
   useEffect(()=>{
     const off=on(e=>{
@@ -248,7 +276,7 @@ function Health({session,info,toast}){
   },[session?.id,request])
   const model=data?.state?.model
   return <><h3>本机运行环境</h3><Row name="桌面端" desc={info.dataDir}>revar Forge {info.version}</Row><Row name="OMP" desc={info.ompPath}><button className="icon" title="刷新连接状态" onClick={()=>update({details:true})} disabled={busy}><RefreshCw className={busy?'spin':''}/></button></Row>
-    <ProcessPermissions request={request}/>
+    <ProcessPermissions status={permissions}/>
     {data&&<><Row name="工作进程" desc="仅查询已建立的本地连接，不向模型发送请求。">{data.workers.length} 个 · {data.workers.filter(w=>w.busy).length} 个运行中</Row>
     <Row name="活动终端" desc={data.legacy?'上一版后台不支持单独管理会话。可在下方选择「完整重启」加载新版后台。':undefined}>{data.terminals} 个{data.native>0&&` · 原生模式 ${data.native} 个`}</Row>
     {data.storage&&<StorageRow status={data.storage}/>}
@@ -289,6 +317,7 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
         <FontSettings toast={toast}/>
         <Row name="界面缩放"><select value={options.zoom} onChange={e=>change('zoom',Number(e.target.value))}>{[75,80,90,100,110,120,125,135,150].map(n=><option key={n} value={n}>{n}%</option>)}</select></Row>
         <Row name="界面动效"><select aria-label="界面动效" value={options.motion} onChange={e=>change('motion',e.target.value)}><option value="full">开启</option><option value="system">跟随系统</option><option value="reduce">减少动效</option></select></Row>
+        {typeof options.administrator==='boolean'&&navigator.platform.startsWith('Win')&&<StartupPermissions administrator={options.administrator} change={change} toast={toast}/>}
         {info.standalone&&<><h3>侧栏对话来源</h3>
           {info.archiveSources?<p>自动显示检测到的本机来源。手动选择会保留，刷新侧栏可重新检测。</p>:<p>重启桌面端后可自动检测来源并查看 Hermes 历史。后台任务会保留。</p>}
           {sources.map(([key,label,desc])=>{

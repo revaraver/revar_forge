@@ -50,7 +50,7 @@ public static class Manifest {
         if (levels.Count != 1) throw new Exception("Expected one requestedExecutionLevel");
         return levels[0].Value;
     }
-    public static string Run(string file, bool elevate) {
+    public static string Run(string file, string target) {
         var changes = new Dictionary<ushort, byte[]>();
         string level = null;
         IntPtr module = Check(LoadLibraryEx(file, IntPtr.Zero, LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE));
@@ -66,14 +66,14 @@ public static class Manifest {
                 string current = Level(text);
                 if (level != null && level != current) throw new Exception("Inconsistent execution levels");
                 level = current;
-                if (!elevate || level == "requireAdministrator") continue;
-                if (level != "asInvoker") throw new Exception("Unexpected execution level: " + level);
+                if (String.IsNullOrEmpty(target) || level == target) continue;
+                if (level != "asInvoker" && level != "requireAdministrator") throw new Exception("Unexpected execution level: " + level);
                 // Keep the BOM, formatting, namespaces and every other attribute byte-for-byte.
                 int index = text.IndexOf(level, StringComparison.Ordinal);
                 if (index < 0 || index != text.LastIndexOf(level, StringComparison.Ordinal))
-                    throw new Exception("Ambiguous asInvoker value");
-                string updated = text.Remove(index, level.Length).Insert(index, "requireAdministrator");
-                if (Level(updated) != "requireAdministrator") throw new Exception("Invalid manifest edit");
+                    throw new Exception("Ambiguous execution level");
+                string updated = text.Remove(index, level.Length).Insert(index, target);
+                if (Level(updated) != target) throw new Exception("Invalid manifest edit");
                 changes.Add(lang, utf8.GetBytes(updated));
             }
         } finally { FreeLibrary(module); }
@@ -89,26 +89,27 @@ public static class Manifest {
         } finally {
             if (!EndUpdateResourceW(update, discard) && !discard) throw new Win32Exception();
         }
-        return Run(file, false);
+        return Run(file, null);
     }
 }
 '@
-[Manifest]::Run($env:FORGE_MANIFEST_FILE, $env:FORGE_MANIFEST_WRITE -eq '1')
+[Manifest]::Run($env:FORGE_MANIFEST_FILE, $env:FORGE_MANIFEST_LEVEL)
 `
-function run(file,write){
+function run(file,target){
   const powershell=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
   const result=spawnSync(powershell,['-NoProfile','-NonInteractive','-Command',script],{
     windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe'],
-    env:{...process.env,FORGE_MANIFEST_FILE:path.resolve(file),FORGE_MANIFEST_WRITE:write?'1':'0'}
+    env:{...process.env,FORGE_MANIFEST_FILE:path.resolve(file),FORGE_MANIFEST_LEVEL:target}
   })
   if(result.error)throw result.error
   if(result.status!==0)throw Error(`EXE 清单处理失败 ${file} ${result.stderr.trim()}`)
   return result.stdout.trim()
 }
-function executionLevel(file){return run(file,false)}
-function requireAdministrator(file){
-  const level=run(file,true)
-  if(level!=='requireAdministrator')throw Error(`EXE 提权清单校验失败 ${file}: ${level}`)
+function executionLevel(file){return run(file,'')}
+function setExecutionLevel(file,target='asInvoker'){
+  if(target!=='asInvoker'&&target!=='requireAdministrator')throw Error('无效的 EXE 执行级别')
+  const level=run(file,target)
+  if(level!==target)throw Error(`EXE 执行级别校验失败 ${file}: ${level}`)
   return level
 }
-module.exports={requireAdministrator,executionLevel}
+module.exports={setExecutionLevel,executionLevel}

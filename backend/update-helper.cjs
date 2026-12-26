@@ -96,12 +96,13 @@ function checkPackage(dir,version){
 function checkPaths({root,work,dataDir}){
   const profile=path.dirname(dataDir)
   if(![root,work,dataDir].every(path.isAbsolute)||same(root,work)||!same(path.dirname(root),path.dirname(work))||
-    !same(dataDir,join(profile,'data'))||path.basename(root)==='.forge-runtime-standalone')throw Error('程序、更新或数据目录不正确')
+    !same(dataDir,join(profile,'data'))||path.basename(root).toLowerCase()==='.forge-runtime-standalone'||
+    !/^\.revar-forge-update-[a-z0-9]+$/i.test(path.basename(work)))throw Error('程序、更新或数据目录不正确')
   const data=fs.realpathSync.native(dataDir),storage=fs.realpathSync.native(profile)
   for(const base of [root,work]){
     if(inside(base,profile)||inside(base,storage)||inside(base,data)||inside(data,base))throw Error('程序包与更新目录必须和用户数据分开')
   }
-  return {root:directory(root),work:directory(work),data:directory(data),exe:stamp(regular(join(root,'revar_forge.exe')))}
+  return {parent:directory(path.dirname(root)),root:directory(root),work:directory(work),data:directory(data),exe:stamp(regular(join(root,'revar_forge.exe')))}
 }
 function prepare(plan){
   const {root,work,dataDir,manifest}=plan,stage=join(work,'revar_forge')
@@ -171,17 +172,22 @@ function report(plan,ok,message){
   fs.writeFileSync(tmp,JSON.stringify({ok,version:manifest.version,message}),{flag:'wx'})
   fs.renameSync(tmp,target)
 }
-function move(from,to,expected){
+async function move(from,to,expected,elevation){
   unchanged(directory(from),expected)
   if(exists(to))throw Error('更新目标已被占用 '+to)
-  fs.renameSync(from,to)
+  if(!elevation)return fs.renameSync(from,to)
+  try{await elevation.move(from,to)}catch(error){
+    // A lost reply can follow a successful rename. Reconcile by file identity.
+    if(exists(from)||!exists(to)||directory(to)!==expected)throw error
+  }
+  unchanged(directory(to),expected)
 }
 // Windows can retain image handles briefly after either client exits.
-async function switchDirectory(from,to,expected,checkIdle){
+async function switchDirectory(from,to,expected,checkIdle,elevation){
   const end=performance.now()+8000
   for(;;){
     checkIdle?.()
-    try{return move(from,to,expected)}catch(error){
+    try{return await move(from,to,expected,elevation)}catch(error){
       if(error.syscall!=='rename'||!['EBUSY','EPERM','EACCES'].includes(error.code))throw error
       if(performance.now()>=end)throw Error(`无法重命名 ${from}（${error.code}）。请关闭占用该目录的程序或终端，并检查文件夹修改权限。`)
       await delay(200)
@@ -194,12 +200,32 @@ function moveExtra(from,to,{name,identity}){
   if(exists(target))throw Error('文件已存在，未覆盖 '+target)
   fs.renameSync(source,target)
 }
-async function install(plan,{start=spawn,timeout=60000,lockId}={}){
+async function install(plan,{start=spawn,timeout=60000,lockId,elevation,previous=plan.root+'.previous-'+randomUUID()}={}){
   const {root,work,dataDir,ids,manifest}=plan,stage=join(work,'revar_forge'),zip=join(work,'package.zip')
-  const previous=root+'.previous-'+randomUUID(),token=randomUUID()
+  if(!previous.startsWith(root+'.previous-')||!same(path.dirname(previous),path.dirname(root)))throw Error('备份必须位于原程序旁')
+  const token=randomUUID()
   function checkIdle(){
+    unchanged(directory(path.dirname(root)),ids.parent)
+    unchanged(directory(fs.realpathSync.native(dataDir)),ids.data)
     idle(dataDir)
     if(lockId)unchanged(directory(root+'.update.lock'),lockId)
+  }
+  function checkSwitched(){
+    unchanged(directory(root),ids.stage)
+    unchanged(directory(previous),ids.root)
+  }
+  async function restore(from,to,identity,guard){
+    // Never fall back to an unprivileged rename through a substituted parent.
+    function checkDestination(){
+      guard?.()
+      unchanged(directory(path.dirname(to)),to===stage?ids.work:ids.parent)
+    }
+    try{await switchDirectory(from,to,identity,checkDestination,elevation)}catch(error){
+      // If the privileged pipe broke mid-switch, the portable install may
+      // still be restorable with our original rights. Recheck paths and locks.
+      if(!elevation||error instanceof Occupied||!exists(from)||exists(to))throw error
+      await switchDirectory(from,to,identity,checkDestination)
+    }
   }
   let saved=false,switched=false,child
   const moved=[],conflicts=[]
@@ -214,17 +240,19 @@ async function install(plan,{start=spawn,timeout=60000,lockId}={}){
     // the signed staging tree or trust file paths from the handoff message.
     const current=prepare(plan)
     unchanged(current.ids,ids)
-    await switchDirectory(root,previous,ids.root,checkIdle)
+    await switchDirectory(root,previous,ids.root,checkIdle,elevation)
     saved=true
-    await switchDirectory(stage,root,ids.stage,checkIdle)
+    await switchDirectory(stage,root,ids.stage,checkIdle,elevation)
     switched=true
     checkIdle()
     for(const item of current.extras){
+      checkSwitched()
       if(exists(join(root,item.name))){conflicts.push(item.name);continue}
       moveExtra(previous,root,item)
       moved.push(item)
     }
     checkIdle()
+    checkSwitched()
     child=launch(plan,start,token)
     await once(child,'spawn')
     child.unref()
@@ -238,13 +266,15 @@ async function install(plan,{start=spawn,timeout=60000,lockId}={}){
         if(child?.pid&&alive(child.pid))throw Error('新版仍在运行，未移动使用中的目录')
         checkIdle()
         while(moved.length){
+          checkSwitched()
           moveExtra(root,previous,moved.at(-1))
           moved.pop()
         }
-        await switchDirectory(root,stage,ids.stage,checkIdle)
+        // Keep the installed tree in place if the old one cannot be restored.
+        await restore(root,stage,ids.stage,()=>{checkIdle();unchanged(directory(previous),ids.root)})
       }
       // Once the installation path is empty always put the original back.
-      if(saved)await switchDirectory(previous,root,ids.root)
+      if(saved)await restore(previous,root,ids.root)
       unchanged(directory(root),ids.root)
       unchanged(stamp(regular(join(root,'revar_forge.exe'))),ids.exe)
       message+='。已保留原版本。'
@@ -253,7 +283,7 @@ async function install(plan,{start=spawn,timeout=60000,lockId}={}){
       message+=`。${rollback.message}。请检查 ${root}`+(saved?` 和 ${previous}`:'')
     }
     try{report(plan,false,message)}finally{
-      if(restart&&!occupied(dataDir)){
+      if(restart&&!occupied(dataDir)&&directory(fs.realpathSync.native(dataDir))===ids.data){
         const old=launch(plan,start)
         await once(old,'spawn')
         old.unref()
@@ -271,7 +301,7 @@ async function install(plan,{start=spawn,timeout=60000,lockId}={}){
 async function cleanup(work,files,pid){
   await waitForExit(pid)
   unchanged(directory(work),files.work)
-  for(const name of ['package.zip','update-helper.cjs','node.exe']){
+  for(const name of ['package.zip','update-helper.cjs','node.exe',...(files['update-elevation.cjs']?['update-elevation.cjs']:[])]){
     const file=join(work,name)
     unchanged(stamp(regular(file)),files[name])
     fs.unlinkSync(file)
@@ -290,19 +320,29 @@ async function main(){
   if(process.argv[2]==='--cleanup')return cleanup(plan.work,plan.files,plan.pid)
   const {root,work,ids,pid}=plan
   const lock=root+'.update.lock'
-  let owned
+  let owned,elevation
   try{
     if(!same(work,__dirname)||pid!==process.ppid)throw Error('安装助手交接路径或进程不符')
     unchanged(prepare(plan).ids,ids)
     fs.mkdirSync(lock)
     owned=directory(lock)
+    const backup=root+'.previous-'+randomUUID()
+    // The node helper never changes its token. Only directory renames use
+    // the elevated worker, including rollback. Both launches inherit our token.
+    if(plan.temporaryElevation){
+      unchanged(stamp(regular(join(work,'update-elevation.cjs'))),plan.files['update-elevation.cjs'])
+      elevation=await require('./update-elevation.cjs').openElevation({root,stage:join(work,'revar_forge'),previous:backup})
+      if(!process.connected)return
+      unchanged(prepare(plan).ids,ids)
+    }
     const commit=receive()
     process.send({ready:true})
     if(await commit!=='install')return
     if(process.connected)process.disconnect()
     try{await waitForExit(pid)}catch(error){report(plan,false,error.message);return}
-    const previous=await install(plan,{lockId:owned})
+    const previous=await install(plan,{lockId:owned,elevation,previous:backup})
     if(previous){
+      unchanged(directory(previous),ids.root)
       const cleaner=spawn(join(previous,nodeFile),[join(previous,'backend/update-helper.cjs'),'--cleanup'],{
         cwd:path.dirname(root),stdio:['ignore','ignore','ignore','ipc'],windowsHide:true,detached:true,env:childEnv(plan.dataDir)})
       await once(cleaner,'spawn')
@@ -310,11 +350,12 @@ async function main(){
       cleaner.unref()
     }
   }finally{
+    elevation?.close()
     if(owned&&exists(lock)&&directory(lock)===owned)fs.rmdirSync(lock)
   }
 }
 if(require.main===module&&process.send)main().catch(error=>{
-  if(process.connected)process.send({error:error.message},()=>process.disconnect())
+  if(process.connected)process.send({error:error.message},()=>{if(process.connected)process.disconnect()})
   process.exitCode=1
 })
 module.exports={digestTree,hashFile,prepare,childEnv,install,confirmStartup,nodeFile,regular,stamp}

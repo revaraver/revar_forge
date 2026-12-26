@@ -13,7 +13,7 @@ const windows={skip:process.platform!=='win32'}
 const staged='new shell'
 const hash=createHash('sha256').update(staged).digest('hex')
 
-function fixture(t,script,{bridge=true,contents=staged}={}){
+function fixture(t,script,{bridge=true,contents=staged,busy=false}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'forge fallback '))
   t.after(()=>fs.promises.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:100}))
   const exe=path.join(root,'revar_forge.exe'),next=exe+'.pending'
@@ -30,6 +30,16 @@ function fixture(t,script,{bridge=true,contents=staged}={}){
   // Preload it after pending sanitizes the bridge environment. Only the
   // relaunched executable records proof, without changing its arguments.
   fs.writeFileSync(path.join(root,'index.js'),`
+    if(${busy}&&process.execPath===${JSON.stringify(node)}){
+      const fs=require('node:fs'),rename=fs.renameSync
+      fs.renameSync=(from,to)=>{
+        if(to===${JSON.stringify(exe)}){
+          fs.renameSync=rename
+          throw Object.assign(Error('image still mapped'),{code:'EPERM'})
+        }
+        return rename(from,to)
+      }
+    }
     if(process.execPath===${JSON.stringify(exe)}){
       const fs=require('node:fs')
       const proof=${JSON.stringify(proof)}
@@ -51,13 +61,14 @@ function fixture(t,script,{bridge=true,contents=staged}={}){
     process.type='browser'
     function start(require){
       const resume=()=>fs.writeSync(1,'resume')
-      if(!(${pending.toString()})(${JSON.stringify(hash)},${JSON.stringify(script)},resume))fs.writeSync(1,'direct')
+      const permission=require(${JSON.stringify(require.resolve('../../backend/launch-permission.cjs'))})
+      if(!(${pending.toString()})(${JSON.stringify(hash)},${JSON.stringify(script)},resume,permission))fs.writeSync(1,'direct')
     }
     start(name=>name==='electron'?{app}:require(name))
   `)
   function launch(){
     const env={...process.env}
-    for(const key of Object.keys(env))if(/^(?:FORGE_PRIVATE_ROOT|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(key))delete env[key]
+    for(const key of Object.keys(env))if(/^(?:FORGE_PRIVATE_ROOT|FORGE_UPDATE_TOKEN|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(key))delete env[key]
     const parent=spawnSync(exe,[entry],{cwd:root,env,windowsHide:true,encoding:'utf8',timeout:10000})
     assert.equal(parent.status,0,parent.error?.message||parent.stderr)
     return parent.stdout
@@ -91,10 +102,9 @@ test('PowerShell 静默退出码为零时重启旧版，同一待安装版本下
   assert.equal(launch(),'direct')
 })
 
-// Shadow Start-Process for every invocation of the real swap script, including
-// the integrity failure case. Never dispatch a real elevation request.
+// Supply the swap script with a private launcher. Never invoke Explorer or UAC.
 function interceptStart(body){
-  return `function Start-Process($FilePath,$WorkingDirectory,$Verb,[switch]$PassThru){
+  return `function Start-ForgeDesktop($FilePath,$WorkingDirectory,$backup){
     $observed=[IO.Path]::Combine($WorkingDirectory,'observed.txt')
     [IO.File]::WriteAllText($observed,'unexpected executable')
     if ((Get-Item -LiteralPath $FilePath).Length -lt 256) { [IO.File]::WriteAllText($observed,[IO.File]::ReadAllText($FilePath)) }
@@ -102,11 +112,27 @@ function interceptStart(body){
   }\n`+swap
 }
 
-test('待安装文件哈希不符时跳过提权并重启旧版',windows,async t=>{
+test('待安装文件哈希不符时跳过切换并重启旧版',windows,async t=>{
   const {root,next,expectFallback}=fixture(t,interceptStart("throw 'unexpected launch'"),{contents:'tampered'})
   await expectFallback()
   assert.equal(fs.existsSync(path.join(root,'observed.txt')),false)
   assert.equal(fs.readFileSync(next,'utf8'),'tampered')
+})
+
+test('过期的就绪标记不能授权替换或清理旧版',windows,async t=>{
+  const {root,exe,next,expectFallback}=fixture(t,interceptStart("throw 'unexpected launch'"))
+  const ready=exe+'.previous-'+hash+'.ready'
+  fs.writeFileSync(ready,'stale')
+  await expectFallback()
+  assert.equal(fs.existsSync(path.join(root,'observed.txt')),false)
+  assert.equal(fs.readFileSync(next,'utf8'),staged)
+  assert.equal(fs.readFileSync(ready,'utf8'),'stale')
+})
+
+test('新版退出时映像短暂占用，释放后仍可还原并启动旧版',windows,async t=>{
+  const {exe,expectFallback}=fixture(t,interceptStart("throw 'launch failed'"),{busy:true})
+  await expectFallback()
+  assert.equal(fs.existsSync(exe+'.previous-'+hash),false)
 })
 
 for(const [reason,body] of [

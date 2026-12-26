@@ -1,0 +1,62 @@
+name: Nightly
+on:
+  pull_request:
+    branches: [nightly, main]
+  push:
+    branches: [nightly]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.7.0'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: node --test backend/update-{fetch,routes,delta}.test.cjs backend/nightly-*.test.cjs tools/engine/nightly.test.cjs
+      - name: Build and reconstruct against signed Stable files
+        run: node tools/engine/nightly-release.cjs build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/nightly'
+        with:
+          name: nightly-delta
+          path: nightly-output/*.delta
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: build
+    if: github.repository == 'revaraver/revar_forge' && github.event_name != 'pull_request' && github.ref == 'refs/heads/nightly'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: nightly
+    concurrency:
+      group: publish-nightly
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      # The signer and pinned public keys come from main. No PR or build code runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-delta
+          path: nightly-output
+      - name: Sign and publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_SIGNING_KEY: ${{ secrets.NIGHTLY_SIGNING_KEY }}
+        run: node tools/engine/nightly-release.cjs publish

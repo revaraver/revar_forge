@@ -6,10 +6,11 @@ const os=require('node:os')
 const {join,dirname}=require('node:path')
 const crypto=require('node:crypto')
 const createUpdate=require('./client-update.cjs')
-const {createDelta}=require('./update-delta.cjs')
+const {createDelta,inventory,DIRECTORY}=require('./update-delta.cjs')
+const {metadata,runtimePath}=require('./nightly-tree.cjs')
 const {digestTree}=require('./update-install.cjs')
 const {checkRelease:checkTree}=require('./update-unpack.cjs')
-const {checkRelease,signedBytes,deltaName,deltaIndex}=require('./update-fetch.cjs')
+const {checkRelease,signedBytes,deltaName,deltaIndex,nightlyBytes,baseBytes,BASE_FILE,packageName}=require('./update-fetch.cjs')
 
 const current='0.3.0',version='0.3.1'
 const releases='https://github.com/revaraver/revar_forge/releases'
@@ -87,6 +88,7 @@ function fixture(t,index=delta){
   writeTree(root,oldFiles);writeTree(dataDir,{draft:'keep'})
   const {fetch,requests}=transport(index),installs=[],stages=[]
   const up=createUpdate({root,dataDir,publicKey,fetch,notify:s=>stages.push(s.stage),install:async plan=>installs.push(plan),
+    list:async()=>[{version,full:true,deltas:[current]}],
     unpack:async({work,manifest})=>{
       const dir=join(work,'revar_forge')
       writeTree(dir,JSON.parse(fs.readFileSync(join(work,'package.zip'),'utf8')))
@@ -94,6 +96,95 @@ function fixture(t,index=delta){
     }})
   return {tmp,root,dataDir,up,requests,installs,stages}
 }
+
+async function chain(t,{from='0.3.6',local=false,corrupt=false,elevated=true}={}){
+  const tmp=temporary(t),root=join(tmp,'app'),dataDir=join(tmp,'private','data')
+  const files=new Map(),trees=[],catalog=[],downloads=[],installs=[]
+  const targets=['0.3.6','0.3.7','0.3.8']
+  for(const [i,v] of targets.entries()){
+    const dir=join(tmp,v),content=release(v,v+'.js')
+    trees.push(dir);writeTree(dir,content)
+    const archive=Buffer.from(JSON.stringify(content)),file=`revar_forge-v${v}-windows-x64.zip`
+    const header=sign({version:v,file,size:archive.length,sha256:sha(archive)})
+    files.set(v+'/update.json',header)
+    catalog.push({version:v,full:i===0,deltas:i?[targets[i-1]]:[]})
+    if(i===0){files.set(v+'/'+file,archive);continue}
+    const base=targets[i-1],name=deltaName(v,base),dest=join(tmp,name)
+    await createDelta({base:trees[i-1],target:dir,dest})
+    const bytes=fs.readFileSync(dest)
+    files.set(v+'/'+name,bytes)
+    files.set(v+'/'+deltaIndex(base),sign({version:v,from:base,file:name,size:bytes.length,sha256:sha(bytes),
+      fullSha256:header.sha256,tree:i===1&&corrupt?'0'.repeat(64):await digestTree(dir)}))
+  }
+  writeTree(root,release(from,from+'.js'));writeTree(dataDir,{draft:'keep'})
+  if(local)fs.unlinkSync(join(root,'.forge-standalone'))
+  let fail=false
+  const up=createUpdate({root,dataDir,publicKey,notify(){},downloads:()=>tmp,permissions:async()=>({elevated}),
+    list:async()=>catalog,install:async plan=>installs.push(plan),
+    fetch:async url=>{
+      if(url===latest)return Response.redirect(releases+'/download/v0.3.8/update.json',302)
+      const name=url.slice((releases+'/download/v').length),value=files.get(name)
+      if(!value)return new Response(null,{status:404})
+      if(!Buffer.isBuffer(value))return Response.json(value)
+      downloads.push(name)
+      if(fail&&name.startsWith('0.3.8/')){fail=false;return new Response(null,{status:503})}
+      return new Response(value)
+    },unpack:async({work})=>writeTree(join(work,'revar_forge'),JSON.parse(fs.readFileSync(join(work,'package.zip'),'utf8')))})
+  t.after(()=>up.close())
+  return {up,downloads,installs,root,dataDir,interrupt(){fail=true},tree:await digestTree(trees[2])}
+}
+
+test('两段增量在临时目录连续重建，下载中断后只补末段，只交接一次',async t=>{
+  const f=await chain(t)
+  const state=await f.up.run('check')
+  assert.deepEqual(state.route,['0.3.7','0.3.8'])
+  f.interrupt()
+  assert.match((await f.up.run('download')).message,/复用/)
+  const ready=await f.up.run('download')
+  assert.equal(ready.stage,'ready',ready.message)
+  assert.equal(f.downloads.length,3)
+  assert.equal(f.downloads[1],f.downloads[2])
+  assert.equal(f.installs.length,0)
+  await f.up.apply()
+  assert.equal(f.installs.length,1)
+  assert.equal(f.installs[0].digest,f.tree)
+  assert.deepEqual(fs.readdirSync(f.installs[0].work).sort(),['package.zip','revar_forge'])
+  assert.equal(JSON.parse(fs.readFileSync(join(f.root,'package.json'))).version,'0.3.6')
+})
+
+test('中间版本目录签名不符时停止，保留当前程序和数据',async t=>{
+  const f=await chain(t,{corrupt:true})
+  await f.up.run('check')
+  assert.match((await f.up.run('download')).message,/0.3.7.*签名/)
+  await assert.rejects(f.up.apply(),/没有可安装/)
+  assert.equal(fs.readFileSync(join(f.dataDir,'draft'),'utf8'),'keep')
+})
+
+test('降级只从已发布完整包向上叠加，不复用新版安装，保留用户数据',async t=>{
+  const f=await chain(t,{from:'0.3.9'})
+  await f.up.run('versions')
+  assert.match((await f.up.run('select','0.3.7')).message,/分叉/)
+  const state=await f.up.run('select','0.3.8')
+  assert.equal(state.downgrade,true)
+  assert.deepEqual(state.route,['0.3.6','0.3.7','0.3.8'])
+  const ready=await f.up.run('download')
+  assert.equal(ready.stage,'ready',ready.message)
+  await f.up.apply()
+  assert.equal(f.installs[0].digest,f.tree)
+  assert.equal(f.installs[0].downgrade,true)
+  assert.equal(fs.readFileSync(join(f.dataDir,'draft'),'utf8'),'keep')
+})
+
+test('普通权限禁止直接安装要求管理员权限的旧版，开发版可独立另存',async t=>{
+  for(const local of [false,true]){
+    const f=await chain(t,{from:'0.3.9',local,elevated:false})
+    await f.up.run('versions');await f.up.run('select','0.3.8')
+    const result=await f.up.run('download')
+    if(local)assert.equal(result.stage,'saved',result.message)
+    else{assert.match(result.message,/管理员权限/);assert.equal(f.downloads.length,0)}
+    await assert.rejects(f.up.apply(),/没有可安装/)
+  }
+})
 
 function expectFull(state){
   assert.equal(state.stage,'available',state.message)
@@ -177,4 +268,61 @@ test('旧客户端只读取 update.json，仍能按原有四字段顺序验签',
   assert.deepEqual(Object.keys(manifest).sort(),['file','sha256','signature','size','version'])
   const bytes=Buffer.from(JSON.stringify([version,full.file,fullBytes.length,sha(fullBytes)]))
   assert.ok(crypto.verify(null,bytes,publicKey,Buffer.from(manifest.signature,'base64')))
+})
+
+test('跨多次 Nightly 从正式基线重建，手动安装后可复用缓存还原原版',async t=>{
+  const tmp=temporary(t),root=join(tmp,'app'),dataDir=join(tmp,'data'),empty=join(tmp,'empty')
+  const stable=join(tmp,'stable'),target=join(tmp,'target'),from='0.4.0',version='0.4.1-nightly.32'
+  const files=release(from,'stable.js'),lock=JSON.parse(files['runtime/lock.json'])
+  const managedRoots=[...new Set(Object.keys(files).map(name=>name.split('/')[0]))].sort()
+  files['runtime/lock.json']=JSON.stringify({...lock,managedRoots,bundledResources:{}})
+  const business=Object.fromEntries(Object.entries(files).filter(([name])=>!runtimePath(name)))
+  writeTree(root,files);writeTree(stable,business);fs.mkdirSync(empty);fs.mkdirSync(dataDir)
+  const original=await digestTree(root),runtime=[]
+  for(const [name,entry] of await inventory(root)){
+    if(runtimePath(name))runtime.push(entry.size===DIRECTORY?{name,size:null}:{name,size:entry.size,sha256:sha(files[name])})
+  }
+  writeTree(stable,{[metadata]:JSON.stringify({from,inputs:'a'.repeat(64),files:runtime})})
+  const baseFile=join(tmp,BASE_FILE),file=`revar_forge-v${version}-windows-x64.delta`
+  await createDelta({base:empty,target:stable,dest:baseFile})
+  fs.unlinkSync(join(stable,metadata))
+  function nightly(v){
+    return {'package.json':JSON.stringify({...JSON.parse(files['package.json']),version:v,forgeBase:from}),
+      'resources/app/package.json':JSON.stringify({...JSON.parse(files['resources/app/package.json']),version:v}),
+      'desktop.cjs':`desktop ${v}`}
+  }
+  writeTree(root,nightly('0.4.1-nightly.2'));writeTree(target,{...business,...nightly(version)})
+  await createDelta({base:stable,target,dest:join(tmp,file)})
+  const base=fs.readFileSync(baseFile),bytes=fs.readFileSync(join(tmp,file)),key=crypto.generateKeyPairSync('ed25519')
+  const m={version,from,file,sha256:sha(bytes),size:bytes.length,baseSize:base.length,baseSha256:sha(base),commit:'a'.repeat(40)}
+  m.signature=crypto.sign(null,nightlyBytes(m),key.privateKey).toString('base64')
+  const restore={version:from,file:BASE_FILE,sha256:sha(base),size:base.length}
+  restore.signature=crypto.sign(null,baseBytes(restore),privateKey).toString('base64')
+  const archive=Buffer.from(JSON.stringify(files)),full=sign({version:from,file:packageName(from),sha256:sha(archive),size:archive.length})
+  const prefix=`${releases}/download/`,published=`${prefix}v${from}/`,url=prefix+'nightly/'
+  const assets=new Map([[url+'nightly.json',m],[url+file,bytes],[published+'update.json',full],
+    [published+'nightly-base.json',restore],[published+BASE_FILE,base]])
+  const installs=[],requests=[]
+  const options={dataDir,publicKey,nightlyKey:key.publicKey,notify(){},install:async plan=>installs.push(plan),fetch:async address=>{
+    requests.push(address)
+    if(address===latest)return Response.redirect(published+'update.json',302)
+    const asset=assets.get(address)
+    return Buffer.isBuffer(asset)?new Response(asset):Response.json(asset)
+  }}
+  const up=createUpdate({...options,root})
+  await up.run('channel','nightly');await up.run('check')
+  const ready=await up.run('download')
+  assert.equal(ready.stage,'ready',ready.message);assert.deepEqual(installs,[])
+  await up.apply();up.close()
+  const updated=join(installs[0].work,'revar_forge')
+  assert.equal(fs.readFileSync(join(updated,'desktop.cjs'),'utf8'),`desktop ${version}`)
+  assert.equal(installs[0].nightlyKey,key.publicKey);assert.deepEqual(installs[0].steps,[m])
+  const back=createUpdate({...options,root:updated})
+  await back.run('channel','stable')
+  assert.equal((await back.run('check')).restore,true)
+  const restored=await back.run('download')
+  assert.equal(restored.stage,'ready',restored.message);assert.equal(installs.length,1)
+  await back.apply();back.close()
+  assert.equal(installs[1].digest,original);assert.equal(installs[1].downgrade,true)
+  assert.deepEqual(requests,[url+'nightly.json',published+BASE_FILE,url+file,latest,published+'update.json',published+'nightly-base.json'])
 })

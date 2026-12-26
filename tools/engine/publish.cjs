@@ -1,9 +1,10 @@
 'use strict'
 const fs=require('node:fs')
 const path=require('node:path')
-const {execFileSync}=require('node:child_process')
+const {execFileSync,execFile}=require('node:child_process')
+const run=require('node:util').promisify(execFile)
 const {generateKeyPairSync,createPrivateKey,createHash,sign}=require('node:crypto')
-const {verifyManifest,signedBytes,deltaName,deltaIndex,compareVersions}=require('../../backend/update-fetch.cjs')
+const {verifyManifest,signedBytes,deltaName,deltaIndex,compareVersions,baseBytes,verifyBase,BASE_FILE}=require('../../backend/update-fetch.cjs')
 const {unpackRelease}=require('../../backend/update-unpack.cjs')
 const {digestTree,hashFile}=require('../../backend/update-helper.cjs')
 const {createDelta,applyDelta}=require('../../backend/update-delta.cjs')
@@ -74,7 +75,7 @@ function packageVersion() {
   directory(source)
   for(const name of ['THIRD_PARTY_NOTICES.txt','Notice','LICENSE','.forge-standalone','package.json'])regular(path.join(source,name))
   // A development engine can include an OAuth client that cannot be redistributed.
-  if(require('./elevation-manifest.cjs').executionLevel(regular(path.join(source,'revar_forge.exe')))!=='requireAdministrator')throw Error('桌面端缺少 Windows 管理员清单')
+  if(require('./elevation-manifest.cjs').executionLevel(regular(path.join(source,'revar_forge.exe')))!=='asInvoker')throw Error('桌面端必须使用 Windows asInvoker 清单')
   const binary=regular(path.join(source,'runtime','omp','fomp.exe'))
   require('../../backend/engine.cjs').verify(binary,require('./primary-lock.json').releaseSha256)
   const {version,forgeChannel}=JSON.parse(fs.readFileSync(path.join(source,'package.json'),'utf8'))
@@ -123,13 +124,14 @@ async function manifestFor(archive,version,file,extra={}) {
   }
   const sha256=hash.digest('hex')
   const fields={version,file,size,sha256,...extra}
-  const message=signedBytes(fields)
+  const base=file===BASE_FILE
+  const message=base?baseBytes(fields):signedBytes(fields)
   const der=dpapi('Unprotect',fs.readFileSync(privateFile))
   try {
     const key=createPrivateKey({key:der,format:'der',type:'pkcs8'})
     if(key.asymmetricKeyType!=='ed25519')throw Error('更新签名私钥必须为 Ed25519')
     const signature=sign(null,message,key).toString('base64')
-    return verifyManifest({...fields,signature},require(publicFile))
+    return (base?verifyBase:verifyManifest)({...fields,signature},require(publicFile))
   } finally { der.fill(0) }
 }
 
@@ -186,6 +188,15 @@ async function buildDelta(stage,work,previous,full,tree){
   return [file,index]
 }
 
+async function verifyBaseline(stage,previous,manifest,tree){
+  const work=path.join(stage,'base-'+previous.version)
+  const delta=await buildDelta(stage,work,previous,manifest,tree)
+  await fs.promises.rm(work,{recursive:true,force:true})
+  if(!delta.length)return []
+  await require('./verify-release.cjs').verify(previous.version,stage)
+  return delta
+}
+
 async function main(args) {
   if(process.platform!=='win32')throw Error('请在 Windows 上生成发布包')
   if(args.length===1&&args[0]==='--init')return initialize()
@@ -201,6 +212,8 @@ async function main(args) {
   regular(privateFile)
   regular(publicFile)
   const version=packageVersion()
+  // Last bridge for clients that only understand a single direct delta.
+  if(version==='0.4.0'&&!requested.size)for(let patch=8;patch>=2;patch--)requested.add(`0.3.${patch}`)
   const baselines=previousReleases(version,requested)
   const file=`revar_forge-v${version}-windows-x64.zip`
   const stage=fs.mkdtempSync(path.join(release,'.publish-'))
@@ -210,19 +223,33 @@ async function main(args) {
     zip(archive)
     const manifest=await manifestFor(archive,version,file)
     fs.writeFileSync(json,JSON.stringify(manifest,null,2)+'\n')
-    const files=[]
+    const base=path.join(stage,BASE_FILE)
+    execFileSync(process.execPath,[path.join(__dirname,'nightly.cjs'),'base',source,base],{windowsHide:true,stdio:'inherit'})
+    const baseline=await manifestFor(base,version,BASE_FILE)
+    fs.writeFileSync(path.join(stage,'nightly-base.json'),JSON.stringify(baseline,null,2)+'\n')
+    const files=[BASE_FILE,'nightly-base.json']
     const tree=baselines.length?await digestTree(source):null
-    const work=path.join(stage,'base')
-    for(const previous of baselines){
-      const delta=await buildDelta(stage,work,previous,manifest,tree)
-      fs.rmSync(work,{recursive:true,force:true})
-      if(!delta.length){
-        if(baselines.length>1)throw Error(`v${previous.version} 差分不小于完整包，已停止发布`)
-        console.log('差分不小于完整包，仅发布完整包')
-        continue
-      }
-      await require('./verify-release.cjs').verify(previous.version,stage)
+    if(baselines.length===1){
+      const delta=await verifyBaseline(stage,baselines[0],manifest,tree)
+      if(!delta.length)console.log('差分不小于完整包，仅发布完整包')
       files.push(...delta)
+    }else if(baselines.length){
+      // Each historical client must run in its own process, with its own module cache.
+      const parallel=Math.min(24,require('node:os').availableParallelism(),baselines.length)
+      for(let offset=0;offset<baselines.length;offset+=parallel){
+        const batch=baselines.slice(offset,offset+parallel)
+        const results=await Promise.allSettled(batch.map(async previous=>{
+          const {stdout}=await run(process.execPath,['-e',
+            'require("./publish.cjs").verifyBaseline(...JSON.parse(process.argv[1])).then(files=>{if(!files.length)throw Error("差分不小于完整包")})',
+            JSON.stringify([stage,previous,manifest,tree])],{cwd:__dirname,windowsHide:true})
+          console.log(stdout.trim())
+          return [deltaName(version,previous.version),deltaIndex(previous.version)]
+        }))
+        for(const result of results){
+          if(result.status==='rejected')throw result.reason
+          files.push(...result.value)
+        }
+      }
     }
     for(const name of [file,...files,'update.json'])fs.renameSync(path.join(stage,name),path.join(release,name))
     console.log('已完成压缩和签名验证',path.join(release,file),path.join(release,'update.json'))
@@ -230,3 +257,4 @@ async function main(args) {
 }
 
 if(require.main===module)main(process.argv.slice(2)).catch(error=>{console.error(error.message);process.exitCode=1})
+module.exports={verifyBaseline}

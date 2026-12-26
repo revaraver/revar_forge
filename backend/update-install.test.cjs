@@ -30,7 +30,7 @@ function release(dir,version){
   for(const name of ['revar_forge.exe','desktop.cjs','backend/locations.cjs','resources/app/launch.cjs','dist-v2/index.html','runtime/omp/fomp.exe']){
     write(join(dir,name),version)
   }
-  fs.mkdirSync(join(dir,'plugins'))
+  fs.mkdirSync(join(dir,'plugins'),{recursive:true})
   write(lock,JSON.stringify({revision,nodeSha256:sha('node'),managedRoots:fs.readdirSync(dir)}))
 }
 async function fixture(t){
@@ -51,7 +51,7 @@ async function fixture(t){
 
 // Run small, headless clients in the selected program directory. The new client
 // uses the same token and per-PID acknowledgement as the mounted main window.
-async function switchClient(plan,behavior='mount',launches=[]){
+async function switchClient(plan,behavior='mount',launches=[],options={}){
   const children=[]
   function start(exe,args,options){
     launches.push(version(plan.root))
@@ -62,7 +62,7 @@ async function switchClient(plan,behavior='mount',launches=[]){
       const profile=process.env.FORGE_PRIVATE_ROOT,data=path.join(profile,'data')
       const version=require('./package.json').version
       fs.writeFileSync(path.join(data,version+'.json'),JSON.stringify({version,cwd:process.cwd(),profile}))
-      if(version==='0.4.0'){
+      if(version===${JSON.stringify(plan.manifest.version)}){
         switch(${JSON.stringify(behavior)}){
           case 'mount':
             fs.writeFileSync(path.join(data,'broker.json'),'new')
@@ -77,7 +77,7 @@ async function switchClient(plan,behavior='mount',launches=[]){
     children.push(child)
     return child
   }
-  try{return await install(plan,{start,timeout:behavior==='running'?0:5000})}
+  try{return await install(plan,{start,timeout:behavior==='running'?0:5000,...options})}
   finally{
     for(const child of children){
       if(child.exitCode!==null||child.signalCode!==null)continue
@@ -86,6 +86,38 @@ async function switchClient(plan,behavior='mount',launches=[]){
     }
   }
 }
+for(const behavior of ['mount','exit'])test(`独立改名助手处理${behavior==='mount'?'安装':'失败回滚'}，桌面由发起安装的进程启动`,{skip:process.platform!=='win32'},async t=>{
+  const {openElevation}=require('./update-elevation.cjs')
+  const plan=await fixture(t),previous=plan.root+'.previous-'+require('node:crypto').randomUUID()
+  const elevation=await openElevation({root:plan.root,stage:plan.stage,previous},{launch:spawn})
+  const launches=[]
+  try{
+    const saved=await switchClient(plan,behavior,launches,{previous,elevation})
+    if(behavior==='mount'){
+      assert.equal(saved,previous)
+      assert.equal(version(previous),'0.3.0')
+      assert.equal(version(plan.root),'0.4.0')
+      assert.deepEqual(launches,['0.4.0'])
+    }else{
+      assert.equal(saved,null)
+      original(plan)
+      assert.deepEqual(launches,['0.4.0','0.3.0'])
+    }
+  }finally{elevation.close()}
+})
+
+test('提权助手在移走原目录后断开，普通权限可恢复原版',async t=>{
+  const plan=await fixture(t),backup=plan.root+'.previous-test'
+  const elevation={async move(from,to){
+    if(from!==plan.root)throw Error('安装助手已断开')
+    fs.renameSync(from,to)
+  }}
+  const saved=await switchClient(plan,'mount',[],{previous:backup,elevation})
+  assert.equal(saved,null)
+  original(plan)
+  assert.equal(fs.existsSync(backup),false)
+})
+
 function original(plan){
   assert.equal(version(plan.root),'0.3.0')
   assert.equal(version(plan.stage),'0.4.0')
@@ -93,6 +125,70 @@ function original(plan){
   assert.equal(json(join(plan.dataDir,'0.3.0.json')).cwd,plan.root)
   assert.equal(fs.readFileSync(join(plan.dataDir,'draft'),'utf8'),'private')
 }
+
+test('不能把上一版移动到指定的其他目录',async t=>{
+  const plan=await fixture(t),other=join(path.dirname(plan.root),'其他目录')
+  fs.mkdirSync(other)
+  await assert.rejects(switchClient(plan,'mount',[],{previous:join(other,'backup')}),/备份/)
+  assert.equal(version(plan.root),'0.3.0')
+  assert.deepEqual(fs.readdirSync(other),[])
+})
+
+test('切换后备份被替换为联接，不通过联接迁移外加文件',async t=>{
+  const plan=await fixture(t),previous=plan.root+'.previous-test',saved=previous+'-saved'
+  write(join(plan.root,'个人文件'),'保留')
+  const elevation={async move(from,to){
+    fs.renameSync(from,to)
+    if(from===plan.stage){
+      fs.renameSync(previous,saved)
+      fs.symlinkSync(saved,previous,'junction')
+    }
+  }}
+  const launches=[]
+  assert.equal(await switchClient(plan,'mount',launches,{previous,elevation}),null)
+  assert.equal(fs.readFileSync(join(saved,'个人文件'),'utf8'),'保留')
+  assert.equal(version(plan.root),'0.4.0')
+  assert.deepEqual(launches,[])
+  assert.match(result(plan).message,/链接/)
+})
+
+test('回滚时暂存父目录被替换，普通权限重试也不能将程序移进其他目录',async t=>{
+  const plan=await fixture(t),other=join(path.dirname(plan.root),'其他目录')
+  fs.mkdirSync(other)
+  const elevation={async move(from,to){
+    if(to===plan.stage)throw Error('拒绝通过联接回滚')
+    fs.renameSync(from,to)
+    if(from===plan.stage){
+      fs.renameSync(plan.work,plan.work+'-old')
+      fs.symlinkSync(other,plan.work,'junction')
+    }
+  }}
+  assert.equal(await switchClient(plan,'exit',[],{elevation}),null)
+  assert.deepEqual(fs.readdirSync(other),[])
+  assert.equal(version(plan.root),'0.4.0')
+  assert.match(result(plan).message,/链接/)
+})
+
+test('显式降级保留原目录，旧版本启动失败时回滚到新版',async t=>{
+  for(const behavior of ['mount','exit']){
+    const plan=await fixture(t)
+    release(plan.root,'0.4.1')
+    plan.ids=prepare(plan).ids
+    await assert.rejects(handoff(plan),/安装方向/)
+    write(join(plan.root,'runtime/node/node.exe'),'unexpected')
+    await assert.rejects(handoff({...plan,downgrade:true}),/固定 Node/)
+    write(join(plan.root,'runtime/node/node.exe'),'node')
+    const previous=await switchClient(plan,behavior)
+    if(behavior==='mount'){
+      assert.equal(version(previous),'0.4.1')
+      assert.equal(version(plan.root),'0.4.0')
+    }else{
+      assert.equal(previous,null)
+      assert.equal(version(plan.root),'0.4.1')
+    }
+    assert.equal(fs.readFileSync(join(plan.dataDir,'draft'),'utf8'),'private')
+  }
+})
 
 test('整目录切换，原路径重启并保留上一版与外置用户数据',async t=>{
   const plan=await fixture(t)
@@ -288,12 +384,57 @@ test('目录摘要拒绝指向外部数据的联接和硬链接',async t=>{
   assert.equal(fs.readFileSync(join(plan.dataDir,'draft'),'utf8'),'private')
 })
 
-test('真实脱离助手先交接再等待宿主退出，随后拦截新后台', {timeout:20000},async t=>{
-  const plan=await fixture(t)
+async function pinNode(plan){
   const node=join(plan.root,'runtime/node/node.exe'),lock=join(plan.root,'runtime/lock.json')
   fs.copyFileSync(process.execPath,node)
   fs.chmodSync(node,0o755)
   write(lock,JSON.stringify({...json(lock),nodeSha256:await hashFile(node)}))
+}
+
+test('独立安装助手取消授权后已释放锁与副本，立即复用同一下载重试',{skip:process.platform!=='win32',timeout:20000},async t=>{
+  const plan=await fixture(t)
+  await pinNode(plan)
+  // Run both copied modules outside the source tree. Substitute only the
+  // PowerShell child, and point SystemRoot at a fixture with no PowerShell.
+  fs.mkdirSync(join(path.dirname(plan.work),'System32'))
+  const cancel=`
+    const cp=require('node:child_process'),spawn=cp.spawn,env={...process.env}
+    process.env.SystemRoot=require('node:path').dirname(process.cwd())
+    cp.spawn=(exe,args,options)=>{
+      require('node:assert/strict').equal(require('node:path').basename(exe),'powershell.exe')
+      const child=spawn(process.execPath,['-e','process.stdin.resume();process.stdin.on("end",()=>process.exit(1223))'],{...options,env})
+      setTimeout(()=>{},250)
+      return child
+    }
+    require('node:module').runMain(process.argv[1])`
+  const host=spawn(process.execPath,['-e',`
+    const cp=require('node:child_process'),spawn=cp.spawn
+    cp.spawn=(node,args,options)=>spawn(node,['-e',${JSON.stringify(cancel)},...args],options)
+    process.on('message',async plan=>{
+      try{await require(${api}).handoff({...plan,temporaryElevation:true});process.send('unexpected install')}
+      catch(error){process.send(error.message)}
+    })`],{cwd:plan.work,windowsHide:true,stdio:['ignore','ignore','inherit','ipc']})
+  const exited=once(host,'exit')
+  try{
+    for(let attempt=0;attempt<2;attempt++){
+      const reply=once(host,'message')
+      host.send(plan)
+      assert.match((await reply)[0],/已取消管理员授权/)
+      assert.equal(fs.existsSync(plan.root+'.update.lock'),false)
+      assert.deepEqual(fs.readdirSync(plan.work).sort(),['package.zip','revar_forge'])
+      assert.equal(version(plan.root),'0.3.0')
+      assert.equal(version(plan.stage),'0.4.0')
+      assert.equal(fs.readFileSync(join(plan.dataDir,'draft'),'utf8'),'private')
+    }
+  }finally{
+    if(host.connected)host.disconnect()
+    await exited
+  }
+})
+
+test('真实脱离助手先交接再等待宿主退出，随后拦截新后台', {timeout:20000},async t=>{
+  const plan=await fixture(t)
+  await pinNode(plan)
   const host=spawn(process.execPath,['-e',`
     process.on('message',async plan=>{
       try{process.send({pid:await require(${api}).handoff(plan)})}

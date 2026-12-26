@@ -295,4 +295,5 @@ async function applyDelta({ base, dest, root, signal, managedRoots }) {
   }
 }
 
-module.exports = { createDelta, applyDelta }
+// The Nightly runtime inventory follows the same Windows path, file and size rules.
+module.exports = { createDelta, applyDelta, inventory, directory, outside, regular, withInput, treeValidator, DIRECTORY }

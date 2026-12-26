@@ -9,12 +9,12 @@ const worker={...identity,busy:true,forceable:true}
 const term={id:'chat',key:'shell',pid:51}
 const native={id:'chat',key:'native',pid:52}
 
-function scenario(choices,initial={}){
+function scenario(choices,initial={},updateTarget){
   const state={version:1,workers:[worker],terminals:[],native:[],...initial}
   const writes=[],dialogs=[],stages=[],errors=[]
   const f={state,writes,dialogs,stages,errors,status:()=>({...state})}
   f.plan=createDesktopPlan({
-    interval:10,grace:0,closeGrace:0,locked:()=>false,
+    interval:10,grace:0,closeGrace:0,locked:()=>false,updateTarget,
     notify:plan=>stages.push(plan?.stage??null),report:error=>errors.push(error),
     ask:dialog=>{dialogs.push(dialog);return choices.shift()},
     prepare:queues=>writes.push(['prepare',queues]),
@@ -48,6 +48,47 @@ test('更新只能等待空闲，终端退出后才保存草稿并安装',async 
   f.state.nativeClients=0
   t.mock.timers.tick(10);await flush()
   assert.deepEqual(f.writes,[['prepare',[]],['finish','update']])
+})
+
+test('升级确认说明提权时机和重启权限，取消不启动安装',async()=>{
+  const f=scenario([0],{workers:[]},()=>({current:'0.4.0',version:'0.4.1',downgrade:false}))
+  await f.plan.request('update')
+  const [dialog]=f.dialogs
+  assert.match(dialog.message,/v0\.4\.0.*升级到 v0\.4\.1/)
+  assert.deepEqual(dialog.buttons,['取消','安装并重启'])
+  assert.match(dialog.detail,/检查和下载无需提权.*仅在.*切换版本.*UAC/)
+  assert.match(dialog.detail,/取消授权.*保留当前版本/)
+  assert.match(dialog.detail,/安装后仍以普通权限启动.*管理员模式.*仍为管理员/)
+  assert.deepEqual(f.writes,[])
+  assert.equal(f.plan.state,null)
+})
+
+test('忙时降级只确认一次，同时提示目标版本、备份和数据兼容风险',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const f=scenario([1],{},()=>({current:'0.4.1',version:'0.4.0',downgrade:true}))
+  await f.plan.request('update')
+  const [dialog]=f.dialogs
+  assert.match(dialog.message,/v0\.4\.1.*降级到 v0\.4\.0/)
+  assert.deepEqual(dialog.buttons,['取消','等待空闲后降级'])
+  assert.match(dialog.detail,/备份.*不会回退数据.*旧版可能无法读取新版/)
+  assert.match(dialog.detail,/运行中会话 1 个/)
+  assert.match(dialog.detail,/UAC/)
+  assert.deepEqual(f.writes,[])
+  f.state.workers=[]
+  t.mock.timers.tick(10);await flush()
+  assert.equal(f.dialogs.length,1)
+  assert.deepEqual(f.writes,[['prepare',[]],['finish','update']])
+})
+
+test('降级到 v0.3.8 时明确要求管理员运行',async()=>{
+  const f=scenario([0],{workers:[]},()=>({current:'0.4.0',version:'0.3.8',downgrade:true}))
+  await f.plan.request('update')
+  const [dialog]=f.dialogs
+  assert.deepEqual(dialog.buttons,['取消','降级并重启'])
+  assert.match(dialog.detail,/备份/)
+  assert.match(dialog.detail,/v0\.3\.8 无法以普通权限运行.*管理员身份启动/)
+  assert.doesNotMatch(dialog.detail,/仍以普通权限启动/)
+  assert.deepEqual(f.writes,[])
 })
 
 test('安装期间新增任务或关闭超时，均不强制停止',async()=>{

@@ -26,11 +26,12 @@ function lifecycle(event,details={}){
   }catch{ /* diagnostics must never interfere with shutdown */ }
 }
 const {createSoundTracker,validSound,validSounds,soundOptions}=require('./backend/notification-sounds.mjs');
-const options={acceleration:true,keepAwake:false,tray:false,zoom:100,download:'',motion:'full',bell:'system',sounds:null};
+const options={administrator:false,acceleration:true,keepAwake:false,tray:false,zoom:100,download:'',motion:'full',bell:'system',sounds:null};
 if(fs.existsSync(preferenceFile)){
   try{Object.assign(options,JSON.parse(fs.readFileSync(preferenceFile,'utf8')))}
   catch(error){console.warn('无法读取桌面设置',error.message)}
 }
+options.administrator=options.administrator===true;
 const startupAcceleration=options.acceleration;
 if(!startupAcceleration)app.disableHardwareAcceleration();
 const overlay=dark=>({color:dark?'#0d0e10':'#f6f7f9',symbolColor:dark?'#d6d8de':'#373b44',height:36});
@@ -248,10 +249,13 @@ async function prepareDesktopExit(queues){
 }
 const clientUpdate=require('./backend/client-update.cjs')({
   root:__dirname,dataDir,downloads:()=>app.getPath('downloads'),
+  install:plan=>require('./backend/update-install.cjs').handoff({...plan,
+    temporaryElevation:process.platform==='win32'&&!require('./backend/launch-permission.cjs').isAdministrator()}),
   fetch:require('./backend/update-fetch.cjs').desktopFetch.bind(null,require('electron').net),
   reveal:file=>shell.showItemInFolder(file),notify:state=>send({type:'clientUpdate',state})
 });
 const desktopPlan=require('./backend/desktop-plan.cjs')({
+  updateTarget:()=>clientUpdate.target(),
   call,prepare:prepareDesktopExit,finish:action=>desktopAction(action,true),report:reportDesktopError,
   locked:()=>exiting||drainingViews||processControls.busy||deletion.busy||windowReloads.size>0,
   ask:async options=>{
@@ -307,7 +311,13 @@ async function desktopAction(action,planned=false){
     }
     lifecycle('desktop-action',{action});
     if(action==='restart'||action==='restartAll'){
-      try{app.relaunch()}
+      try{
+        if(standalone&&process.platform==='win32'&&action==='restartAll'&&!options.administrator&&
+           require('./backend/launch-permission.cjs').isAdministrator()){
+          await require('./backend/launch-permission.cjs').relaunchNormal();
+        }else if(standalone)app.relaunch({args:process.argv.slice(1)});
+        else app.relaunch();
+      }
       catch(error){
         if(action==='restartAll'){
           try{
@@ -526,7 +536,7 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
     case 'cancelDesktopPlan':return desktopPlan.cancel();
     case 'clientUpdate':
       if(p.action!=='status'&&desktopPlan.state?.action==='update')throw Error('请先取消等待安装');
-      return clientUpdate.run(p.action);
+      return clientUpdate.run(p.action,p.version);
     case 'requestDesktopAction':
       if(p.action==='update')clientUpdate.assertReady();
       return desktopPlan.request(p.action);

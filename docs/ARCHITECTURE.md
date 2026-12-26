@@ -5,7 +5,8 @@
 - **请求**　`window.forge.call` → 根目录 `preload.cjs` → `desktop.cjs` 的 `forge-call`。主进程直接处理窗口、离线历史和面板等请求。
 - **后台**　`client.cjs` 经命名管道连接或启动 `daemon.cjs`，`call` 按方法名分发。事件经 `broadcast` → `forge-event` → `window.forge.on` 返回。
 - **重启后仍是旧代码**　对照 `ProcessControls.jsx` 和 `desktop.cjs` 的 `desktopAction`。完整重启和正式版安装更新会在重启前请求后台 `shutdown`。查 `desktop-plan.test.cjs`、`broker-shutdown.test.cjs`。
-- **版本更新**　设置中的 `ClientUpdate.jsx` 经主进程请求 `client-update.cjs`。`update-fetch.cjs` 验证完整包清单和针对当前版本的增量清单。`update-delta.cjs` 在独立目录重建目标树，校验签名对应的目录摘要。完整包和增量包都经过 `update-unpack.cjs` 的入口与引擎检查，空闲后交给 `update-install.cjs`。`update-helper.cjs` 等旧进程退出后替换程序目录，保留上一版，等待新版窗口确认。开发版只保存完整包。
+- **版本更新**　「版本管理」读取 GitHub 正式发行目录，在已验签的可达路径中选择下载量较小的方案。每个补丁单独重建并核对目录摘要，中间版本不会启动。空闲后一次性切换，保留原程序，等待目标窗口确认。开发版只另存文件。原地降级最低支持能读取分叉数据块的 v0.3.8。
+- **Nightly**　`main` 的正式包提供签名业务基线与运行环境文件摘要。`nightly` 推送只生成相对该基线的业务增量。客户端缓存小基线，按清单从本地复用并校验运行环境。预览版签名与正式版签名隔离。检查失败时核对预发行说明中的提交号和基线版本，切回 Stable 可恢复对应正式版程序。
 
 ## 会话
 
