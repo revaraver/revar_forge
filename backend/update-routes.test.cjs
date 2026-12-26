@@ -4,49 +4,11 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { generateKeyPairSync, sign } = require('node:crypto')
 const { signedBytes, deltaName, deltaIndex, packageName } = require('./update-fetch.cjs')
-const { listReleases, planRoute } = require('./update-routes.cjs')
+const { planRoute } = require('./update-routes.cjs')
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-const api = 'https://api.github.com/repos/revaraver/revar_forge/releases?per_page=100&page='
 const download = 'https://github.com/revaraver/revar_forge/releases/download/v'
 const current = '0.3.5', middle = '0.3.7', target = '0.3.8'
-
-function row(version, ...names) {
-  return { tag_name: `v${version}`, assets: ['update.json', ...names].map(name => ({ name, browser_download_url: 'https://example.org/' })) }
-}
-
-test('catalog uses fixed GitHub pages, stable tags and matching uploaded asset pairs only', async () => {
-  const pages = [
-    Response.json([
-      row(target, deltaIndex(current), deltaName(target, current), deltaIndex(middle), deltaName(target, '0.3.6')),
-      row('0.3.08'), row('0.4.0-beta'), { ...row('0.4.1'), draft: true }, { ...row('0.4.2'), prerelease: true },
-      { tag_name: 'v0.3.9', assets: [{ name: packageName('0.3.9') }] },
-    ], { headers: { link: '<https://example.org/>; rel="next"' } }),
-    Response.json([row(current, packageName(current)), row(target), row('0.3.10', packageName(target))]),
-  ]
-  const calls = []
-  const catalog = await listReleases({ fetch: async (url, options) => {
-    calls.push([url, options.credentials, options.redirect])
-    return pages.shift()
-  } })
-  assert.deepEqual(calls, [1, 2].map(n => [api + n, 'omit', 'manual']))
-  assert.deepEqual(catalog, [
-    { version: '0.3.10', full: false, deltas: [] },
-    { version: target, full: false, deltas: [current] },
-    { version: current, full: true, deltas: [] },
-  ])
-})
-
-test('catalog rejects redirects and oversized pages and stops following endless pagination', async () => {
-  await assert.rejects(listReleases({ fetch: async () => Response.redirect('https://example.org/') }), /重定向/)
-  await assert.rejects(listReleases({ fetch: async () => Response.json(Array(101).fill(null)) }), /数量/)
-  let pages = 0
-  await listReleases({ fetch: async () => {
-    if (++pages > 4) throw Error('unexpected page')
-    return Response.json([row(current)], { headers: { link: '<https://example.org/>; rel="next"' } })
-  } })
-  assert.equal(pages, 4)
-})
 
 function signed(fields) {
   return { ...fields, signature: sign(null, signedBytes(fields), privateKey).toString('base64') }

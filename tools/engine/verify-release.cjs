@@ -98,7 +98,7 @@ async function verifyPair(from,stage){
             assert(fs.existsSync(path.join(loc.agent,'settings-zh-dict.json')))
             assert.equal(require('yaml').parse('a: 1').a,1)
             require('./backend/update-helper.cjs').confirmStartup(loc.dataDir)
-          `,full.version,dataDir,agent],{...opts,stdio:['ignore','ignore','inherit'],env:{...opts.env,HOME:tmp,USERPROFILE:tmp,APPDATA:tmp,LOCALAPPDATA:tmp}})
+          `,full.version,dataDir,agent],{...opts,windowsHide:true,stdio:['ignore','ignore','inherit'],env:{...opts.env,HOME:tmp,USERPROFILE:tmp,APPDATA:tmp,LOCALAPPDATA:tmp}})
           return child
         }})
         const report=read(result)

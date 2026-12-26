@@ -11,8 +11,10 @@ const latest = `${releases}/latest/download/update.json`
 const nextVersion = version.replace(/\d+$/,patch=>String(Number(patch)+1))
 const nightlyVersion = `${nextVersion}-nightly.42`, nightlyCommit = 'd'.repeat(40)
 const nightlyURL = `${releases}/download/nightly/nightly-v2.json`
-const api = 'https://api.github.com/repos/revaraver/revar_forge/releases'
-const catalogURL = `${api}?per_page=100&page=1`
+const catalogURL = target=>`${releases}/download/v${target}/versions.json`
+const builtIn = '0.4.0'
+const baseDeltas = require('./update-catalog.cjs').bundled.find(row=>row.version===builtIn).deltas
+  .map(from=>`${releases}/download/v${builtIn}/delta-v${from}.json`)
 const legacy = '0.3.8', anchor = '0.3.7'
 const notesBody = '修复下载问题\n<img src=x onerror=alert(1)> [链接](https://example.com)'
 const prefix = 'forge-client-update-ui-'
@@ -46,6 +48,7 @@ function signedManifests(root) {
   const key = require.resolve(path.join(root,'backend/update-key.cjs'))
   require.cache[key] = {loaded:true,exports:publicKey}
   const {signedBytes,nightlyBytes,packageName,deltaName,deltaIndex} = require('./update-fetch.cjs')
+  const {catalogBytes} = require('./update-catalog.cjs')
   const signed = manifest=>{
     const signature = sign(null,signedBytes(manifest),privateKey).toString('base64')
     return Buffer.from(JSON.stringify({...manifest,signature}))
@@ -57,24 +60,26 @@ function signedManifests(root) {
     size:256*1024,sha256:'e'.repeat(64),commit:nightlyCommit,baseSha256:'f'.repeat(64),baseSize:512*1024,notes:'Nightly 更新说明正文'}
   responses.set(nightlyURL,Buffer.from(JSON.stringify({...nightly,
     signature:sign(null,nightlyBytes(nightly),nightlyKey.privateKey).toString('base64')})))
-  function release(target,from,zip=true) {
+  function release(target,from,fullPackage=true) {
     const url = `${releases}/download/v${target}`
     const full = {version:target,file:packageName(target),size:128.5*1024**2,sha256:'a'.repeat(64)}
     responses.set(`${url}/update.json`,signed(full))
     responses.set(`${url}/update-v2.json`,signed({...full,notes:notesBody}))
-    const names = ['update.json']
-    if(zip) names.push(full.file)
     if(from){
       const delta = {version:target,from,file:deltaName(target,from),
         size:384*1024,sha256:'b'.repeat(64),fullSha256:full.sha256,tree:'c'.repeat(64)}
       responses.set(`${url}/${deltaIndex(from)}`,signed(delta))
-      names.push(deltaIndex(from),delta.file)
     }
-    return {tag_name:`v${target}`,draft:false,prerelease:false,assets:names.map(name=>({name}))}
+    return {version:target,full:fullPackage,deltas:from?[from]:[]}
   }
-  responses.set(catalogURL,Buffer.from(JSON.stringify([
-    release(nextVersion,version),release(version),release(legacy,anchor,false),release(anchor)
-  ])))
+  const rows = [release(nextVersion,version),release(version),release(legacy,anchor,false),release(anchor)]
+  function catalog(rows) {
+    const data = {version:rows[0].version,rows}
+    const signature = sign(null,catalogBytes(data),privateKey).toString('base64')
+    responses.set(catalogURL(data.version),Buffer.from(JSON.stringify({...data,signature})))
+  }
+  catalog(rows)
+  if(version!==builtIn) catalog(rows.slice(1))
   return responses
 }
 
@@ -110,25 +115,28 @@ function hiddenHost() {
   }
   net.request = Object.assign(({url,method='GET',redirect,credentials})=>{
     requests.push(url)
-    assert(url===latest || manifests.has(url),`Unexpected net.request: ${url}`)
+    assert(url===latest || manifests.has(url) || baseDeltas.includes(url),`Unexpected net.request: ${url}`)
     assert.equal(method,'GET')
     assert.equal(redirect,'manual')
     assert.equal(credentials,'omit')
     const request = new EventEmitter()
+    request.abort = ()=>request.emit('close')
     request.end = ()=>queueMicrotask(()=>{
-      if(url===latest){
-        const location = `${releases}/download/v${requests.length===1?version:nextVersion}/update.json`
-        request.emit('redirect',302,'GET',location)
+      if(url===latest && net.request.latest!==403){
+        if(net.request.latest==='offline') request.emit('error',Error('net::ERR_INTERNET_DISCONNECTED'))
+        else request.emit('redirect',302,'GET',`${releases}/download/v${net.request.latest}/update.json`)
         request.emit('close')
       }else{
-        const body = manifests.get(url)
+        // The bundled baseline also advertises older optional deltas. Only its ZIP is available here.
+        const statusCode = url===latest?403:manifests.has(url)?200:404
+        const body = manifests.get(url)??Buffer.alloc(0)
         const response = Readable.from([body])
         response.once('end',()=>request.emit('close'))
-        request.emit('response',Object.assign(response,{statusCode:200,headers:{'content-length':String(body.length)}}))
+        request.emit('response',Object.assign(response,{statusCode,headers:{'content-length':String(body.length)}}))
       }
     })
     return request
-  },{requests})
+  },{requests,latest:version})
   host.start({[FORGE_UPDATE_SMOKE]:true})
 }
 
@@ -200,7 +208,30 @@ async function check(channel) {
     await button(row,'检查更新').click()
     await current.waitFor()
     assert.deepEqual(await requests(),[latest])
+    const serveLatest = target=>app.evaluate(({net},target)=>{net.request.latest=target},target)
+    const manager = panel.getByRole('region',{name:'版本管理'})
+    const select = target=>button(manager,`选择 v${target}`)
+    const refresh = button(manager,'刷新列表')
+    const source = manager.getByRole('status')
+    await serveLatest('offline')
+    await button(row,'版本管理').click()
+    await source.filter({hasText:'内置'}).waitFor()
+    assert.match(await source.innerText(),/网络/)
+    await select(builtIn).waitFor()
+    assert(await refresh.isEnabled())
+    await serveLatest(403)
+    await refresh.click()
+    await source.filter({hasText:'403'}).waitFor()
+    assert.match(await source.innerText(),/内置/)
+    await select(builtIn).waitFor()
+    await serveLatest(builtIn)
+    await refresh.click()
+    await select(builtIn).waitFor()
+    assert.deepEqual(await requests(),[latest,latest,latest,latest])
+    await button(row,'版本管理').click()
+    await serveLatest(nextVersion)
     if(channel==='release'){
+      const checked = (await requests()).length
       await button(row,'检查更新').click()
       await row.getByRole('status').filter({hasText:`发现 v${nextVersion}，增量 384 KiB，完整包 128.5 MiB。`}).waitFor()
       for(const name of ['下载增量更新','改用完整包']){
@@ -212,15 +243,26 @@ async function check(channel) {
       await onlineNotes.getByText('修复下载问题',{exact:false}).waitFor()
       assert.equal(await onlineNotes.locator('div').innerText(),notesBody)
       assert.equal(await onlineNotes.locator('a,img').count(),0)
-      assert.deepEqual(await requests(),[latest,latest,`${releases}/download/v${nextVersion}/update-v2.json`,
-        catalogURL,`${releases}/download/v${nextVersion}/delta-v${version}.json`])
+      assert.deepEqual((await requests()).slice(checked),[latest,`${releases}/download/v${nextVersion}/update-v2.json`,
+        catalogURL(nextVersion),`${releases}/download/v${nextVersion}/delta-v${version}.json`])
     }else{
       await panel.getByText(root,{exact:true}).waitFor()
     }
+    const opened = (await requests()).length
     await button(row,'版本管理').click()
-    const manager = panel.getByRole('region',{name:'版本管理'})
-    const select = target=>button(manager,`选择 v${target}`)
+    await select(nextVersion).waitFor()
+    assert.equal(await source.count(),0)
+    assert.deepEqual((await requests()).slice(opened),[latest,catalogURL(nextVersion)])
+    await serveLatest(403)
+    await refresh.click()
+    await source.filter({hasText:'403'}).waitFor()
+    assert.match(await source.innerText(),/缓存/)
+    await select(nextVersion).waitFor()
+    await serveLatest(nextVersion)
+    await refresh.click()
+    await source.waitFor({state:'hidden'})
     await select(version).waitFor()
+    assert.deepEqual((await requests()).slice(opened+2),[latest,latest,catalogURL(nextVersion)])
     assert(await select(version).isDisabled())
     assert.equal(await select(anchor).isDisabled(),channel==='release')
     await select(legacy).click()
@@ -237,7 +279,6 @@ async function check(channel) {
       await panel.locator('details').filter({hasText:`v${anchor} 更新说明 · 历史摘要`}).getByText('压缩优化',{exact:false}).waitFor()
       assert.equal(await row.getByRole('button',{name:/另存独立版|安装|重启/}).count(),0)
     }
-    assert((await requests()).includes(catalogURL))
     const before = await requests()
     await selector.selectOption('nightly')
     await panel.getByText('Nightly 是实验版',{exact:false}).waitFor()
@@ -250,14 +291,15 @@ async function check(channel) {
     await panel.getByText('Nightly 更新说明正文',{exact:true}).waitFor()
     assert(await button(row,channel==='release'?'下载 Nightly':'另存独立版').isEnabled())
     assert.equal(await row.getByRole('button',{name:/完整包|安装|重启/}).count(),0)
-    const index = version==='0.4.0'?'update.json':'update-v2.json'
-    assert.deepEqual((await requests()).slice(before.length),channel==='release'?[nightlyURL]:
-      [nightlyURL,catalogURL,`${releases}/download/v${version}/${index}`])
+    const baseRequests = version===builtIn ? [`${releases}/download/v${version}/update.json`,...baseDeltas] :
+      [catalogURL(version),`${releases}/download/v${version}/update-v2.json`]
+    assert.deepEqual((await requests()).slice(before.length),channel==='release'?[nightlyURL]:[nightlyURL,...baseRequests])
     await select(nextVersion).click()
     await panel.locator('details').filter({hasText:`v${nextVersion} 更新说明 · 签名已验证`}).getByText('修复下载问题',{exact:false}).waitFor()
     assert.equal(await selector.inputValue(),'stable')
     assert.equal(await panel.getByText('Nightly 更新说明正文',{exact:true}).count(),0)
     assert.equal(await panel.locator('.pf-nightly-warning').count(),0)
+    assert.deepEqual((await requests()).filter(url=>url.includes('api.github.com')),[])
     assert.deepEqual(await page.evaluate(()=>window.forge.call('workers')),[])
     assert.deepEqual(errors,[])
     await page.evaluate(()=>window.forge.call('shutdown'))

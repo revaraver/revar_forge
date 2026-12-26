@@ -3,7 +3,8 @@ const fs=require('node:fs')
 const path=require('node:path')
 const {randomUUID}=require('node:crypto')
 const {checkRelease,checkDelta,fetchRelease,fetchNightly,fetchNightlyBase,nightlyBase,BASE_FILE,compareVersions}=require('./update-fetch.cjs')
-const {listReleases,planRoute}=require('./update-routes.cjs')
+const {planRoute}=require('./update-routes.cjs')
+const {listReleases}=require('./update-catalog.cjs')
 const {downloadSteps,rebuild,cachedBase}=require('./update-stage.cjs')
 const {unpackRelease}=require('./update-unpack.cjs')
 const {digestTree,handoff}=require('./update-install.cjs')
@@ -57,7 +58,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     if(JSON.parse(fs.readFileSync(settings,'utf8'))?.channel==='nightly')channel='nightly'
   }catch(error){if(error.code!=='ENOENT')console.warn('无法读取更新通道，已使用 Stable')}
   let manifest,full,transfer,staged,saved,handedOff=false
-  let catalog,steps,hasFull,partial,baseCached,closed=false
+  let displayed,steps,hasFull,partial,baseCached,closed=false
   let state={...info,channel,stage:'idle'}
   function changeChannel(next){
     if(next===channel)return
@@ -83,11 +84,12 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     staged=full=manifest=saved=steps=null
     hasFull=baseCached=false
   }
-  async function versions(signal){
-    const rows=await list({fetch,signal})
-    catalog=rows.map(row=>release&&compareVersions(row.version,'0.3.8')<0&&compareVersions(row.version,current)<0
+  async function versions(signal,version){
+    let message
+    const entries=await list({fetch,signal,version,dataDir,publicKey,onFallback:text=>{message=text}})
+    const rows=entries.map(row=>release&&compareVersions(row.version,'0.3.8')<0&&compareVersions(row.version,current)<0
       ?{...row,disabledReason:'此版本无法读取分叉数据块'}:row)
-    return catalog
+    return {rows,message}
   }
   const result=path.join(dataDir,'client-update-result.json')
   function status(){
@@ -110,7 +112,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     notify(state)
     return state
   }
-  async function routeTo(target,signal){
+  async function routeTo(target,signal,catalog){
     const options={catalog,target,knownFull:full,publicKey,fetch,signal}
     const normal=()=>planRoute({...options,current:stableCurrent,allowBase})
     if(!currentBase||!canRestore(currentBase)||compareVersions(target,currentBase)<=0||
@@ -154,8 +156,8 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     if(compareVersions(nightly.version,current)<0)return set('current')
     const local=allowBase&&current===nightly.from||canRestore(nightly.from)
     if(!local){
-      await versions(signal)
-      steps=(await routeTo(nightly.from,signal)).steps
+      const {rows}=await versions(signal,nightly.from)
+      steps=(await routeTo(nightly.from,signal,rows)).steps
     }else steps=[]
     baseCached=await cachedBase(dataDir,nightly)
     signal.throwIfAborted()
@@ -191,7 +193,11 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     if(staged)throw Error('已有待安装更新，请先安装或取消')
     if(action==='versions'){
       transfer=new AbortController()
-      try{return await versions(transfer.signal)}finally{transfer=null}
+      try{
+        const result=await versions(transfer.signal)
+        displayed=result.rows
+        return result
+      }finally{transfer=null}
     }
     const checking=action==='check'||action==='select'
     if(!checking&&!(['download','downloadFull'].includes(action)&&manifest&&!saved))throw Error('请先检查更新')
@@ -206,15 +212,16 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
       if(checking){
         clearSelection()
         set('checking')
+        let catalog=displayed
         if(action==='check'){
           if(channel==='nightly')return await checkNightly(signal)
           full=await checkRelease({current:stableCurrent,publicKey,fetch,signal})
           if(!full)return set('current')
           version=full.version
           if(canRestore(version))return await restoreBase(version,signal,true)
-          try{await versions(signal)}catch(error){
+          try{catalog=(await versions(signal,version)).rows}catch(error){
             signal.throwIfAborted()
-            // GitHub's catalog can be rate limited independently of release assets.
+            // A direct patch is independently bound to this signed release.
             const direct=allowBase&&await checkDelta({current,full,publicKey,fetch,signal})
             if(!direct)throw error
             steps=[direct];manifest=direct;hasFull=false
@@ -228,7 +235,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
           const restored=await restoreBase(version,signal,target.full)
           if(restored)return restored
         }
-        const route=await routeTo(version,signal)
+        const route=await routeTo(version,signal,catalog)
         full=route.full;steps=route.steps;hasFull=route.hasFull
         manifest=steps.at(-1)
         return set('available',route.warning?{message:`增量检查失败，${route.warning}。可下载已验证清单中的完整包。`}:undefined)

@@ -19,11 +19,13 @@ function UpdateNotes({version}){
   </details>
 }
 
-function VersionList({items,current,version,nightly,locked,refresh,select}){
+function VersionList({catalog,current,version,nightly,locked,refresh,select}){
+  const {rows,message}=catalog||{}
   return <section className="pf-versions" aria-label="版本管理">
     <header>GitHub 正式版本{nightly&&' · 选择后切回 Stable'}<button className="minor" disabled={locked} onClick={refresh}>刷新列表</button></header>
-    {items===null?<span role="status">正在获取版本列表…</span>:!items.length?<span>没有可用的正式版本。</span>:
-    <ul>{items.map(item=>{
+    {!catalog?<span role="status">正在获取版本列表…</span>:message?
+      <span role="status">{message} 可点击「刷新列表」重试。</span>:!rows.length&&<span>没有可用的正式版本。</span>}
+    {rows?.length>0&&<ul>{rows.map(item=>{
       const active=item.version===current,selected=item.version===version
       const packages=[item.full&&'完整包',item.deltas.length>0&&'增量包'].filter(Boolean).join(' · ')
       return <li key={item.version}>
@@ -41,7 +43,7 @@ const installHint='普通模式下，检查和下载无需提权，仅在安装�
 
 export default function ClientUpdate({Row,toast}){
   const [state,set]=useState(null),[plan,planChanged]=useState(null)
-  const [open,setOpen]=useState(false),[items,setItems]=useState(null)
+  const [open,setOpen]=useState(false),[catalog,setCatalog]=useState(null)
   useEffect(()=>{
     let initial=true,initialPlan=true
     const off=on(event=>{
@@ -57,15 +59,15 @@ export default function ClientUpdate({Row,toast}){
   const nightly=channel==='nightly'
   const installing=plan?.action==='update'
   const busy=['checking','downloading','unpacking'].includes(stage)
-  const loading=open&&items===null
+  const loading=open&&catalog===null
   const run=(action,options)=>call('clientUpdate',{action,...options}).catch(toast)
   async function refresh(){
-    setItems(null)
-    try{setItems(await call('clientUpdate',{action:'versions'}))}
-    catch(error){setOpen(false);toast(error)}
+    setCatalog(null)
+    try{setCatalog(await call('clientUpdate',{action:'versions'}))}
+    catch(error){setCatalog({rows:[],message:`获取版本列表失败：${error.message||error}`})}
   }
   function toggle(){
-    if(!open&&!items)refresh()
+    if(!open)refresh()
     setOpen(!open)
   }
   const install=()=>call('requestDesktopAction',{action:'update'}).catch(toast)
@@ -118,7 +120,7 @@ export default function ClientUpdate({Row,toast}){
     {downgrade&&'请先备份重要会话和设置。降级不会回退数据，旧版可能无法读取新版写入的数据。'}
     {downgrade&&version==='0.3.8'?legacyWarning:installHint}
   </div>}
-  {open&&<VersionList items={items} current={current} version={version} nightly={nightly} locked={loading||busy||installing||stage==='ready'}
+  {open&&<VersionList catalog={catalog} current={current} version={version} nightly={nightly} locked={loading||busy||installing||stage==='ready'}
     refresh={refresh} select={version=>run('select',{version})}/>}
   {version&&<UpdateNotes key={version} version={version}/>}
   <details className="pf-update-notes">

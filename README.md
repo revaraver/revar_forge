@@ -106,7 +106,7 @@ Windows 上若有 `D:\git`，项目中心位于 `D:\git\Revar-Projects`，否则
 本机使用的扩展、模型路径及凭据不随公开包分发，也不要求朋友安装。公开版保留通用工作流。
 
 - 在「设置 → 常规 → 检查更新」查看下载量和补丁路径。正式版可以连续应用多个增量包，在临时目录逐步验证，最后只安装一次。请预留下载文件和两份解压目录的空间。同一次下载中断后，直接重试可复用已下载并验证的完整文件。只有发布了 ZIP 的版本才显示完整包下载。
-- 「版本管理」可选择历史版本。降级从已签名的完整包开始，必要时叠加补丁重建。原地降级最低支持 v0.3.8，更早版本无法读取分叉存储。降至 v0.3.8 前须以管理员权限运行当前程序。降级只替换程序，无法撤销历史数据变更，请先备份重要数据。
+- 「版本管理」通过正式版附件获取签名目录。网络受限时仍可浏览已验证的缓存或内置目录，恢复联网后点「刷新列表」。下载仍需联网。降级从已签名的完整包开始，必要时叠加补丁重建。原地降级最低支持 v0.3.8，更早版本无法读取分叉存储。降至 v0.3.8 前须以管理员权限运行当前程序。降级只替换程序，无法撤销历史数据变更，请先备份重要数据。
 - 安装会等任务、终端和原生会话结束，保存草稿，完整重启并保留上一个程序目录。可以取消等待。开发版可下载 ZIP 或另存独立版，使用独立数据目录，不覆盖开发安装。
 - 普通模式检查和下载更新不申请提权。确认安装并等任务空闲后，Windows 会按系统策略为切换程序目录的助手请求管理员权限。取消授权会保留当前程序及已准备好的更新。安装或回滚后，由原权限的进程启动桌面。程序与数据仍应放在当前用户可写的位置。
 - 从已安装的 v0.3.4 发起后续更新时，程序根目录额外放置的普通文件、解压的插件包和文件夹会保留原路径。若新版新增同名项，原件留在上一版备份目录，更新结果会提示位置。请勿把个人文件放进 `backend`、`runtime`、`plugins` 等程序自带目录。目录联接、源码目录和内嵌数据目录仍受限制。
@@ -125,7 +125,7 @@ Windows 上若有 `D:\git`，项目中心位于 `D:\git\Revar-Projects`，否则
 - 日常改动从 [`nightly`](https://github.com/revaraver/revar_forge/tree/nightly) 分支开始，PR 的目标也选 `nightly`。每次推送或合并后，[Actions](https://github.com/revaraver/revar_forge/actions/workflows/nightly.yml) 在 GitHub 上测试、构建、重建校验，再发布到 [Nightly 预发行页](https://github.com/revaraver/revar_forge/releases/tag/nightly)。一次推送包含多个提交时构建分支末尾的版本。仅在本地提交不会触发构建。PR 只运行只读检查。
 - 提交标题和合并标题用 `类型(范围): 用户能感知的变化`，例如 `fix(chat): 对齐不同回复的时间`。类型用 `feat`、`fix`、`perf`、`refactor`、`test`、`docs` 或 `ci`。一项独立改动一次提交。正文交代兼容性、数据影响和验证方法。建议 Squash 合并，标题会显示在预发行说明中。
 - `main` 保存稳定代码。只有发布正式版才修改 `package.json`、锁文件中的版本和 `src/release-notes.txt`。以 `0.4.0` 为例，Actions 自动生成 `0.4.1-nightly.N`，N 为工作流运行编号，允许跳号。每个补丁独立基于 `0.4.0`，`0.4.1` 正式版优先级更高。运行环境和锁定依赖发生变化时，先由维护者发布新的正式基线。
-- 发布正式版时，把已验收改动合入 `main`，用本机正式密钥签名并发布正式资产，随 `update.json` 上传带签名说明的 `update-v2.json`、`nightly-base.json` 和 `nightly-base.delta`，再把 `main` 合入 `nightly`。Nightly 使用 GitHub 环境 `nightly` 中的独立 `NIGHTLY_SIGNING_KEY`，把提交标题和正文写入 `nightly-v2.json`。签名任务只运行 `main` 上的发布脚本。正式私钥保留在维护者本机。
+- 发布正式版时，把已验收改动合入 `main`，用本机正式密钥签名并发布正式资产，随 `update.json` 上传 `versions.json`、带签名说明的 `update-v2.json`、`nightly-base.json` 和 `nightly-base.delta`，再把 `main` 合入 `nightly`。Nightly 使用 GitHub 环境 `nightly` 中的独立 `NIGHTLY_SIGNING_KEY`，把提交标题和正文写入 `nightly-v2.json`。签名任务只运行 `main` 上的发布脚本。正式私钥保留在维护者本机。
 
 ## 开发导航
 
@@ -168,4 +168,4 @@ Windows 上若有 `D:\git`，项目中心位于 `D:\git\Revar-Projects`，否则
 
 `npm run check` 做语法检查。用 `node --test backend/engine.test.cjs` 验证路径和受管扩展。独立版用 `npm run test:standalone` 验证命令行与后台，用 `npm run test:standalone-ui` 验证桌面界面。
 
-维护者可用 `npm run release:check -- --from 0.3.3 --from 0.3.2` 一次完成打包测试、正式构建、签名和隔离升级验证。将版本号换成已发布且本地留有签名清单和 ZIP 的基线。生成增量时，打包脚本会用旧版客户端离线验证完整包和增量重建、程序切换、个人配置保留及分享包导入，通过后才替换分发文件。单独复核可运行 `node tools/engine/verify-release.cjs 旧版本号`。命令不上传文件。只发增量时上传 `update.json`、各基线的 `.delta` 和 `delta-v旧版本.json`，保留本地 ZIP 供下次差分。需要首次安装和完整包回退时一并上传 ZIP。
+维护者可用 `npm run release:check -- --from 0.3.3 --from 0.3.2` 一次完成打包测试、正式构建、签名和隔离升级验证。将版本号换成已发布且本地留有签名清单和 ZIP 的基线。生成增量时，打包脚本会用旧版客户端离线验证完整包和增量重建、程序切换、个人配置保留及分享包导入，通过后才替换分发文件。单独复核可运行 `node tools/engine/verify-release.cjs 旧版本号`。命令不上传文件。只发增量时给打包命令加 `--delta-only`，让 `versions.json` 正确标记完整包不可用。两种发布方式都上传上述清单、Nightly 基线和已生成的各组 `.delta` 与 `delta-v旧版本.json`。默认还需上传 ZIP。保留本地 ZIP、更新清单和 `versions-v版本号.json` 供下一次打包。

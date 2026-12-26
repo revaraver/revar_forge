@@ -56,7 +56,9 @@ async function switchClient(plan,behavior='mount',launches=[],options={}){
   function start(exe,args,options){
     launches.push(version(plan.root))
     assert.equal(exe,join(plan.root,'revar_forge.exe'))
-    if(behavior==='missing'&&options.env.FORGE_UPDATE_TOKEN)return spawn(join(plan.root,'missing.exe'),args,options)
+    assert.equal(options.windowsHide,false,'安装和回滚都必须允许桌面显示')
+    const hidden={...options,windowsHide:true}
+    if(behavior==='missing'&&options.env.FORGE_UPDATE_TOKEN)return spawn(join(plan.root,'missing.exe'),args,hidden)
     const script=`
       const fs=require('node:fs'),path=require('node:path')
       const profile=process.env.FORGE_PRIVATE_ROOT,data=path.join(profile,'data')
@@ -73,7 +75,7 @@ async function switchClient(plan,behavior='mount',launches=[],options={}){
           case 'broker':fs.writeFileSync(path.join(data,'broker.json'),'busy');process.exit(9)
         }
       }`
-    const child=spawn(process.execPath,['-e',script],options)
+    const child=spawn(process.execPath,['-e',script],hidden)
     children.push(child)
     return child
   }
@@ -296,7 +298,9 @@ test('新客户端无法创建进程时恢复原路径，不依赖子进程退�
 })
 test('新客户端在挂载前退出，回滚两个目录并重新启动原版本',async t=>{
   const plan=await fixture(t)
-  assert.equal(await switchClient(plan,'exit'),null)
+  const launches=[]
+  assert.equal(await switchClient(plan,'exit',launches),null)
+  assert.deepEqual(launches,['0.4.0','0.3.0'])
   original(plan)
   assert.match(result(plan).message,/界面就绪前退出/)
   assert.equal(await digestTree(plan.stage),plan.digest)

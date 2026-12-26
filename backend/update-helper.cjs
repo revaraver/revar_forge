@@ -154,7 +154,8 @@ function confirmStartup(dataDir){
 function launch({root,dataDir},start,token){
   const env=childEnv(dataDir)
   if(token)env.FORGE_UPDATE_TOKEN=token
-  return start(join(root,'revar_forge.exe'),[],{cwd:root,env,detached:true,windowsHide:true,stdio:'ignore'})
+  // SW_HIDE suppresses the GUI's first ShowWindow on both install and rollback.
+  return start(join(root,'revar_forge.exe'),[],{cwd:root,env,detached:true,windowsHide:false,stdio:'ignore'})
 }
 async function mounted(child,dataDir,token,timeout){
   const ready=readyFile(dataDir,token,child.pid),end=performance.now()+timeout

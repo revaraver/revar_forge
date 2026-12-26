@@ -127,7 +127,7 @@ function playSound(sound,target=mainWindow&&!mainWindow.isDestroyed()?mainWindow
   if(sound.tone==='system')return shell.beep();
   if(target&&!target.isDestroyed())target.webContents.send('forge-event',{type:'completionTone',sound});
 }
-let mainWindow;
+let mainWindow,updateMounted;
 // OMP has one subscription per parent worker. A window can have several mounted
 // views, and the worker can outlive both its windows and this desktop process.
 const agentViews=new Map(),agentSubscriptions=new Map();
@@ -441,6 +441,7 @@ function windowFor(pop){
   w.webContents.on('did-navigate',()=>releaseAgentViews(w));
   if(pop)popouts.set(w,pop);
   windows.add(w);w.on('closed',()=>{
+    if(w===mainWindow)updateMounted=undefined;
     releaseHistories(w);
     releaseAgentViews(w);
     clearTimeout(windowReloads.get(w));windowReloads.delete(w);windows.delete(w);
@@ -464,7 +465,9 @@ function windowFor(pop){
     wc.session.setPermissionRequestHandler((contents,permission,answer)=>answer(false));
     attachGestures(wc,w);
   });
-  w.once('ready-to-show',()=>w.show());
+  if(!pop&&process.env.FORGE_UPDATE_TOKEN&&!w.webContents.isOffscreen()){
+    updateMounted=require('./backend/update-window.cjs')(w,()=>require('./backend/update-install.cjs').confirmStartup(dataDir));
+  }else w.once('ready-to-show',()=>w.show());
   w.loadFile(ui,pop?{query:{pop:JSON.stringify(pop)}}:{});
   return w;
 }
@@ -565,7 +568,7 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
         lifecycle('window-ready',{window:w.id,reloaded,build});
         if(w===mainWindow&&!reloaded){
           process.forgeShellReady?.();
-          require('./backend/update-install.cjs').confirmStartup(dataDir);
+          updateMounted?.();updateMounted=undefined;
         }
       }
       return {home:os.homedir(),defaultWork:standalone?loc.work:os.homedir(),privateAgent,ompPath,dataDir,standalone,version:require('./package.json').version,reloaded,canDeleteSession:true,clientUpdates:true,

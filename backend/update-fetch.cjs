@@ -79,6 +79,11 @@ function authenticate(manifest, publicKey, message) {
   const { size, sha256, signature } = manifest
   if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_PACKAGE) throw Error('更新包大小无效')
   if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw Error('更新包 SHA-256 格式无效')
+  verifySignature(signature, publicKey, message)
+  return manifest
+}
+
+function verifySignature(signature, publicKey, message) {
   if (typeof signature !== 'string' || signature.length !== 88) throw Error('更新清单签名格式无效')
   const bytes = Buffer.from(signature, 'base64')
   if (bytes.length !== 64 || bytes.toString('base64') !== signature) throw Error('更新清单签名格式无效')
@@ -90,7 +95,6 @@ function authenticate(manifest, publicKey, message) {
   }
   if (key.type !== 'public' || key.asymmetricKeyType !== 'ed25519') throw Error('更新签名公钥必须为 Ed25519')
   if (!verify(null, message, key, bytes)) throw Error('更新清单签名验证失败，已停止更新')
-  return manifest
 }
 
 const BASE_FILE = 'nightly-base.delta'
@@ -172,15 +176,25 @@ function desktopFetch(net, url, options) {
     request.once('response', response => {
       const headers = new Headers()
       for (const [key, value] of Object.entries(response.headers)) headers.set(key, String(value))
+      // Rejecting a status or size cancels the reader before Electron drains
+      // its queued data/end events. Detach the writers before aborting the request.
+      let detach
       const body = new ReadableStream({
         start(controller) {
-          response.on('data', data => { controller.enqueue(data); if (controller.desiredSize <= 0) response.pause() })
-          response.once('end', () => controller.close())
-          response.once('error', error => controller.error(error))
-          response.once('aborted', () => controller.error(networkError()))
+          const data = chunk => { controller.enqueue(chunk); if (controller.desiredSize <= 0) response.pause() }
+          const end = () => { detach(); controller.close() }
+          const fail = error => { detach(); controller.error(error) }
+          detach = () => {
+            response.off('data', data)
+            response.off('end', end)
+          }
+          response.on('data', data)
+          response.once('end', end)
+          response.once('error', fail)
+          response.once('aborted', () => fail(networkError()))
         },
         pull() { response.resume() },
-        cancel() { request.abort() }
+        cancel() { detach(); request.abort() }
       })
       resolve({status:response.statusCode, headers, body})
     })
@@ -199,7 +213,7 @@ async function receive(url, { fetch, signal, optional, catalog }, size = MAX_MAN
   const options = {
     signal: stop, credentials: 'omit', redirect: 'manual', referrerPolicy: 'no-referrer',
     cache: 'no-store', bypassCustomProtocolHandlers: true,
-    headers: { 'User-Agent': 'revar_forge', Accept: catalog ? 'application/vnd.github+json' : 'application/octet-stream' },
+    headers: { 'User-Agent': 'revar_forge', Accept: 'application/octet-stream' },
   }
   const idle = setTimeout(() => timeout.abort(), 30_000)
   const deadline = write && setTimeout(() => timeout.abort(), 60 * 60_000)
@@ -225,7 +239,7 @@ async function receive(url, { fetch, signal, optional, catalog }, size = MAX_MAN
       if (response.redirected || (response.url && response.url !== url)) throw Error('GitHub 更新来源不受信任')
       if (![301, 302, 303, 307, 308].includes(response.status)) break
       if (latest && response.status === 302) return latestVersion(response.headers.get('location'))
-      if (catalog || latest || hop) throw Error('GitHub 返回了意外的重定向')
+      if (latest || hop) throw Error('GitHub 返回了意外的重定向')
       url = releaseRedirect(response.headers.get('location'))
       cancel()
       reader = null
@@ -275,10 +289,6 @@ async function receive(url, { fetch, signal, optional, catalog }, size = MAX_MAN
     } catch {
       throw Error(`GitHub 返回的${label}不是有效的 JSON`)
     }
-    if (catalog) {
-      if (!Array.isArray(result)) throw Error(`${label}格式无效`)
-      return { rows: result, next: /\brel="next"/.test(response.headers.get('link')) }
-    }
     if (!result || typeof result !== 'object' || Array.isArray(result)) throw Error(`${label}格式无效`)
     return result
   } catch (error) {
@@ -293,17 +303,19 @@ async function receive(url, { fetch, signal, optional, catalog }, size = MAX_MAN
   }
 }
 
-async function fetchReleasePage({ page, fetch = globalThis.fetch, signal }) {
-  if (!Number.isSafeInteger(page) || page < 1) throw Error('版本列表页码无效')
-  const url = `https://api.github.com/repos/${REPO}/releases?per_page=100&page=${page}`
-  const { rows, next } = await receive(url, { fetch, signal, catalog: true }, 8 * 1024 ** 2)
-  if (rows.length > 100) throw Error('版本列表超出数量限制')
-  return { rows, next: next || rows.length === 100 }
+const MAX_CATALOG = 512 * 1024
+function latestRelease({ fetch = globalThis.fetch, signal }) {
+  return receive(LATEST, { fetch, signal })
+}
+
+function fetchCatalog({ version, fetch = globalThis.fetch, signal }) {
+  versionParts(version)
+  return receive(assetURL(version, 'versions.json'), { fetch, signal, catalog: true }, MAX_CATALOG)
 }
 
 async function checkRelease({ current, publicKey, fetch = globalThis.fetch, signal }) {
   versionParts(current)
-  const version = await receive(LATEST, { fetch, signal })
+  const version = await latestRelease({ fetch, signal })
   if (!version || compareVersions(version, current) <= 0) return null
   return fetchRelease({ version, publicKey, fetch, signal })
 }
@@ -363,6 +375,6 @@ async function downloadRelease({ manifest, publicKey, nightlyKey, dest, fetch = 
   }
 }
 
-module.exports = { checkRelease, fetchRelease, fetchReleasePage, checkDelta, downloadRelease, verifyManifest,
+module.exports = { checkRelease, fetchRelease, latestRelease, fetchCatalog, MAX_CATALOG, verifySignature, checkDelta, downloadRelease, verifyManifest,
   isVersion, compareVersions, desktopFetch, signedBytes, packageName, deltaName, deltaIndex,
   nightlyBase, nightlyBytes, verifyNightly, baseBytes, verifyBase, BASE_FILE, verifyStep, fetchNightly, fetchNightlyBase }

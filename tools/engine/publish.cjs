@@ -4,7 +4,8 @@ const path=require('node:path')
 const {execFileSync,execFile}=require('node:child_process')
 const run=require('node:util').promisify(execFile)
 const {generateKeyPairSync,createPrivateKey,createHash,sign}=require('node:crypto')
-const {verifyManifest,signedBytes,deltaName,deltaIndex,compareVersions,baseBytes,verifyBase,BASE_FILE}=require('../../backend/update-fetch.cjs')
+const {verifyManifest,signedBytes,deltaName,deltaIndex,compareVersions,baseBytes,verifyBase,BASE_FILE,MAX_CATALOG}=require('../../backend/update-fetch.cjs')
+const {bundled,catalogBytes,verifyCatalog}=require('../../backend/update-catalog.cjs')
 const {unpackRelease}=require('../../backend/update-unpack.cjs')
 const {digestTree,hashFile}=require('../../backend/update-helper.cjs')
 const {createDelta,applyDelta}=require('../../backend/update-delta.cjs')
@@ -128,14 +129,36 @@ async function manifestFor(archive,version,file,extra={}) {
 
 function signFields(fields) {
   const base=fields.file===BASE_FILE
-  const message=base?baseBytes(fields):signedBytes(fields)
+  const signature=signMessage(base?baseBytes(fields):signedBytes(fields))
+  return (base?verifyBase:verifyManifest)({...fields,signature},require(publicFile))
+}
+
+function signMessage(message){
   const der=dpapi('Unprotect',fs.readFileSync(privateFile))
   try {
     const key=createPrivateKey({key:der,format:'der',type:'pkcs8'})
     if(key.asymmetricKeyType!=='ed25519')throw Error('更新签名私钥必须为 Ed25519')
-    const signature=sign(null,message,key).toString('base64')
-    return (base?verifyBase:verifyManifest)({...fields,signature},require(publicFile))
+    return sign(null,message,key).toString('base64')
   } finally { der.fill(0) }
+}
+
+function releaseCatalog(dir,version,full,deltas,publicKey,signer){
+  // Keep a versioned copy alongside each retained ZIP, so rebuilding the same
+  // release never adds a duplicate or silently drops prior upgrade paths.
+  const prior=fs.readdirSync(dir).map(name=>/^update-v(\d+\.\d+\.\d+)\.json$/.exec(name)?.[1])
+    .filter(v=>v&&compareVersions(v,version)<0&&compareVersions(v,bundled[0].version)>0).sort(compareVersions).at(-1)
+  let history=bundled
+  if(prior){
+    const file=regular(path.join(dir,`versions-v${prior}.json`))
+    history=verifyCatalog(JSON.parse(fs.readFileSync(file,'utf8')),publicKey,prior).rows
+  }
+  if(!full&&!deltas.length)throw Error('仅发布增量时，至少需要一个已验证的补丁')
+  const row={version,full,deltas:deltas.sort(compareVersions)}
+  const fields={version,rows:[row,...history.filter(r=>compareVersions(r.version,version)<0)]}
+  const index=verifyCatalog({...fields,signature:signer(catalogBytes(fields))},publicKey,version)
+  const text=JSON.stringify(index)+'\n'
+  if(Buffer.byteLength(text)>MAX_CATALOG)throw Error('版本目录超过客户端下载上限')
+  return text
 }
 
 function previousReleases(version,requested){
@@ -204,9 +227,12 @@ async function main(args) {
   if(process.platform!=='win32')throw Error('请在 Windows 上生成发布包')
   if(args.length===1&&args[0]==='--init')return initialize()
   const requested=new Set()
-  for(let i=0;i<args.length;i+=2){
+  let full=true
+  for(let i=0;i<args.length;i++){
+    if(args[i]==='--delta-only'&&full){full=false;continue}
     const from=args[i+1]
-    if(args[i]!=='--from'||!versionPattern.test(from))throw Error('用法：node tools/engine/publish.cjs [--init | --from x.y.z [--from x.y.z ...]]')
+    if(args[i]!=='--from'||!versionPattern.test(from))throw Error('用法：node tools/engine/publish.cjs [--init | [--delta-only] [--from x.y.z ...]]')
+    i++
     if(requested.has(from))throw Error('重复的差分基线 v'+from)
     requested.add(from)
   }
@@ -257,10 +283,17 @@ async function main(args) {
         }
       }
     }
+    const deltas=baselines.map(m=>m.version).filter(from=>files.includes(deltaIndex(from)))
+    const catalog=releaseCatalog(release,version,full,deltas,require(publicFile),signMessage)
+    for(const name of ['versions.json',`versions-v${version}.json`]){
+      fs.writeFileSync(path.join(stage,name),catalog)
+      files.push(name)
+    }
+    console.log('请随更新清单发布 versions.json',full?'及完整 ZIP':'，本次只发布增量，ZIP 留在本地')
     for(const name of [file,...files,'update.json'])fs.renameSync(path.join(stage,name),path.join(release,name))
     console.log('已完成压缩和签名验证',path.join(release,file),path.join(release,'update.json'))
   } finally { fs.rmSync(stage,{recursive:true,force:true}) }
 }
 
 if(require.main===module)main(process.argv.slice(2)).catch(error=>{console.error(error.message);process.exitCode=1})
-module.exports={verifyBaseline}
+module.exports={verifyBaseline,releaseCatalog}
