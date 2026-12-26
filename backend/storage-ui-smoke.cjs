@@ -182,11 +182,21 @@ async function test() {
     await button('检查数据库').click()
     await database.getByRole('status').filter({ hasText: '数据库检查通过' }).waitFor()
 
-    // Create the backup after the first snapshot so a stale rescan cannot pass.
+    // Both the automatic and manual rescans must pick up files absent from the previous snapshot.
+    const firstDir = path.join(base, 'backups/手动备份-20261222')
+    const firstBackup = writeFile(path.join(firstDir, 'notes.txt'), '优化前的备份')
+    const optimization = panel.getByRole('region', { name: '对话数据库', exact: true })
+    await button('优化对话数据库').click()
+    const result = optimization.getByRole('status').filter({ hasText: '优化完成' })
+    await result.waitFor()
+    assert.match(await result.textContent(), /主库和 WAL 合计 [\d.]+ \w+ → [\d.]+ \w+，(?:(?:释放|增加) [\d.]+ \w+|占用不变)/)
+    const backups = panel.getByRole('region', { name: '历史备份', exact: true })
+    await backups.getByText(path.basename(firstDir), { exact: true }).waitFor()
+    await checkRanking(database, chats, scan.db.largest)
     const backupDir = path.join(base, 'backups/手动备份-20261223')
     const backup = writeFile(path.join(backupDir, 'notes.txt'), '应保留的手动备份')
     await button('重新扫描').click()
-    const backups = panel.getByRole('region', { name: '历史备份', exact: true })
+    await result.waitFor({ state: 'hidden' })
     await checkBackup(app, backups, backupDir)
     assert.equal(await checkbox.isChecked(), false)
     const viewport = await checkLayout(settings)
@@ -220,10 +230,11 @@ async function test() {
       if (chat.log) chat.checkLog()
     }
     ordinary()
+    firstBackup()
     backup()
     assert.deepEqual(await daemon.call('workers'), [])
     assert.deepEqual(errors, [])
-    console.log(`Storage settings at ${viewport.join('×')} and 900×580: SQLite ranking, details and check, rescan, backup location, cancelled and confirmed cleanup, protected files and chats OK.`)
+    console.log(`Storage settings at ${viewport.join('×')} and 900×580: SQLite ranking, details, check, optimization and rescan, backup location, cancelled and confirmed cleanup, protected files and chats OK.`)
   } finally {
     try { await app?.close() } finally {
       try { await daemon?.close() } finally {

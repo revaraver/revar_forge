@@ -65,6 +65,8 @@
 ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 body, #root { height: 100vh; margin: 0; overflow: hidden; }
 #root { display: flex; flex-direction: column; }
+.shell-fallback { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 16px; color: light-dark(#734309, #ffda94); background: light-dark(#fff3d8, #372910); border-bottom: 1px solid currentColor; font-size: var(--compact-size); max-height: 25vh; overflow: auto; overflow-wrap: anywhere; user-select: text; }
+.shell-fallback button { flex: none; color: inherit; border: 1px solid currentColor; border-radius: 6px; padding: 4px 10px; }
 button, input, textarea, select { color: inherit; background: transparent; border: 0; font: inherit; outline: none; }
 button {
   display: inline-flex;

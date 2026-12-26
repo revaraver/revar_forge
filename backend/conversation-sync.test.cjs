@@ -18,6 +18,52 @@ function setup(t){
   t.after(async()=>{await service?.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5})})
   return {file,db,bytes,id,dataDir,sessionDir,async open(){service=start({dataDir,sessionDir});await service.ready;return service},async stop(){await service.close();service=null}}
 }
+test('优化前拒绝活动任务、原生占用、重复请求及未同步的截断日志',async t=>{
+  const f=setup(t),s=await f.open()
+  await assert.rejects(s.optimize(()=>true),/等待任务结束/)
+  await s.nativeStart([])
+  try{await assert.rejects(s.optimize(),/退出原生会话/)}finally{await s.nativeEnd()}
+  fs.writeFileSync(f.file,f.bytes.split('\n')[0]+'\n')
+  try {
+    const pending=s.optimize()
+    await assert.rejects(s.optimize(),/正在优化/)
+    await assert.rejects(pending,/未同步完成.*历史事件缺失/)
+    assert.equal(s.status().events,1)
+  } finally {fs.writeFileSync(f.file,f.bytes)}
+})
+
+ test('优化压实空闲页，重压后两份同内容工具日志仍可逐字节恢复',async t=>{
+   const f=setup(t),dir=path.join(f.file.slice(0,-6),'local')
+   const raw=Buffer.from(Array.from({length:18000},(_,i)=>`tool ${i%97}: ${i} ${i%357} output\n`).join(''))
+   fs.mkdirSync(dir,{recursive:true})
+   for(const name of ['1.log','2.log'])fs.writeFileSync(path.join(dir,name),raw)
+   const s=await f.open()
+   const db=new DatabaseSync(f.db)
+   try{db.exec('CREATE TABLE scratch(x); INSERT INTO scratch VALUES(zeroblob(2097152)); DROP TABLE scratch; PRAGMA wal_checkpoint(TRUNCATE)')}
+   finally{db.close()}
+   const result=await s.optimize()
+   assert.ok(result.reclaimedBytes>1024*1024)
+   assert.ok(result.repackedBlocks>0)
+   await f.stop()
+   const index=new NativeIndex(f.db)
+   try{
+     const logs=[...index._files(f.id)].filter(file=>file.name.endsWith('.log'))
+     assert.equal(logs.length,2)
+     for(const log of logs)assert.deepEqual(log.bytes,raw)
+     index._verifySearch()
+   }finally{index.close()}
+ })
+test('优化经单写线程同步追加消息，返回物理字节统计并保留检索结果',async t=>{
+  const f=setup(t),s=await f.open()
+  fs.appendFileSync(f.file,msg('b','a','优化前追加'))
+  const result=await s.optimize()
+  for(const key of ['beforeBytes','afterBytes','reclaimedBytes','repackedBlocks','sharedBytes'])
+    assert.ok(Number.isSafeInteger(result[key])&&result[key]>=0,key)
+  assert.ok(result.afterBytes>0)
+  assert.equal(result.reclaimedBytes,Math.max(0,result.beforeBytes-result.afterBytes))
+  assert.equal(s.status().events,2)
+  assert.deepEqual(await s.matches('优化前追加'),[f.id])
+})
 test('正式接入：首次导入整批校验失败回退、保留原件、修复后再启动',async t=>{
   const f=setup(t),bad=path.join(path.dirname(f.file),'broken.jsonl')
   fs.writeFileSync(bad,'{')

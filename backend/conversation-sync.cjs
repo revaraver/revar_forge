@@ -16,6 +16,10 @@ if(parentPort && workerData?.conversationIndex) {
     if(action==='searchIndex')return db.searchIndex(query)
     if(action==='searchContext')return db.searchContext(query)
     db??=await (workerData.primary?primary.openPrimary(workerData):initialize(workerData))
+    if(action==='optimize') {
+      const result=await require('./optimize-storage.cjs').optimizeStorage(db,workerData)
+      return {result,stats:db.stats()}
+    }
     if(action==='saveContext')return saveContext(db,id,snapshot)
     if(action==='readContext')return readContext(db,id,query)
     if(action==='createEmpty' && workerData.primary)return db.createEmpty(workerData,empty)
@@ -48,7 +52,7 @@ if(parentPort && workerData?.conversationIndex) {
 
 module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()=>{}}) {
   const primary=!!legacyDir, pins=new Set(), removing=new Set(), restoring=new Set()
-  let nativeClients=0, cleanup=Promise.resolve(), failures=new Map(), globalError=''
+  let nativeClients=0, cleanup=Promise.resolve(), failures=new Map(), globalError='', optimizing=false
   const file=path.join(dataDir,'conversations.sqlite')
   let state={mode:'initializing',file,pending:1},records=new Map(),seq=0,active,closing=false,timer,dirty=false,deep=false,watcher,dead
   const requests=new Map()
@@ -167,6 +171,24 @@ module.exports=function start({dataDir,sessionDir,legacyDir,ompPath,broadcast=()
   }
   return {
     ready,checkpoint,schedule,primary,checkout,sweepIdle,
+    async optimize(isBusy=()=>false) {
+      if(optimizing)throw Error('正在优化对话数据库，请稍候')
+      function ensureIdle() {
+        if(closing||nativeClients||removing.size||restoring.size||isBusy())throw Error('请等待任务结束并退出原生会话后再优化对话数据库')
+      }
+      optimizing=true
+      try {
+        ensureIdle()
+        await cleanup
+        await checkpoint(true)
+        ensureIdle()
+        if(state.mode!=='sqlite'||state.pending||state.error||globalError||active)throw Error('对话数据库未同步完成，无法优化。'+(state.error||globalError||'请稍后重试'))
+        const {result,stats}=await request('optimize')
+        state={...state,...stats}
+        if(!closing)broadcast({type:'conversationStorage'})
+        return result
+      } finally {optimizing=false}
+    },
     async saveContext(sid,snapshot) {
       if(closing||removing.has(sid))return false
       // A new journal can send its first request before the scheduled checkpoint.

@@ -52,7 +52,9 @@ function prepare(sessionDir,params,db) {
   const active=fs.existsSync(file), main=saved.get(old)
   if(!active&&(!main||main.sid!==sid))throw Error('原对话位置已变化，请刷新后重试')
   const created=Date.now(),timestamp=new Date(created).toISOString()
-  const bytes=forkJournal(active?snapshot(file,params.leafId):archivedBytes(db,main),{...params,timestamp})
+  const source=active?snapshot(file,params.leafId):archivedBytes(db,main)
+  const fork=db?{main,spans:[],live:active?source:null}:null
+  const bytes=forkJournal(source,{...params,timestamp},fork)
   const name=timestamp.replace(/[.:]/g,'-')+'_'+id+'.jsonl'
   const dest=path.join(path.dirname(file),name)
   const stamp=JSON.stringify([bytes.length,created,created])
@@ -79,6 +81,7 @@ function prepare(sessionDir,params,db) {
     }
   }
   Object.assign(entries[0],{name:'files/'+name,stamp})
+  if(fork)entries[0].fork=fork
   for(let i=1;i<entries.length;i++) {
     const item=entries[i]
     if(item.name.startsWith(stem+'/'))item.name=safeName('files/'+name.slice(0,-6)+item.name.slice(stem.length))
@@ -99,16 +102,8 @@ function createFork(db,{sessionDir},params) {
     sql.run`INSERT INTO chats VALUES(${id},${project},${row.title},${row.cwd},${randomUUID()},${row.created},0)`
     for(const entry of entries) {
       const {name,prior}=entry
-      if(prior&&!prior.sid) {
-        const file=sql.run`INSERT INTO files(chat,name,size,digest) VALUES(${id},${name},${prior.size},${prior.digest})`.lastInsertRowid
-        sql.run`INSERT INTO parts SELECT ${file},pos,hash FROM parts WHERE file=${prior.id}`
-      } else {
-        if(prior) {
-          entry.bytes=archivedBytes(db,prior)
-          entry.journal=inspectJournal(entry.bytes)
-        }
-        db._saveFile(id,entry)
-      }
+      if(prior)db._copyFile(id,name,prior)
+      else db._saveFile(id,entry)
       sql.run`INSERT INTO file_state SELECT id,${entry.stamp},${JSON.stringify(prior?.refs??entry.refs)} FROM files WHERE chat=${id} AND name=${name}`
     }
     sql.run`UPDATE chats SET raw_bytes=(SELECT sum(size) FROM files WHERE chat=${id}) WHERE id=${id}`

@@ -169,6 +169,31 @@ test('primary 工作目录不存在也能读取、翻页并获取最后提问时
   await assert.rejects(fs.stat(path.dirname(file)),{code:'ENOENT'})
 })
 
+test('旧版整块库升级后保持原数据，随机读取与还原均拒绝被移动的切片',async t=>{
+  const {root,file,db,raw}=await archived(t)
+  const {ConversationStore}=require('./conversation-store.cjs')
+  const migrated=path.join(root,'migrated.sqlite')
+  const original=new ConversationStore(migrated)
+  try {
+    original._db.exec(`ALTER TABLE parts DROP COLUMN piece; ALTER TABLE parts DROP COLUMN span; ALTER TABLE parts DROP COLUMN skip`)
+    original._db.exec(`INSERT INTO chats VALUES('c',NULL,'','','',0,3);
+      INSERT INTO files(id,chat,name,size,digest) VALUES(1,'c','old',3,'')`)
+    const sample=raw.subarray(0,3)
+    original._db.prepare('INSERT INTO blocks VALUES(?,?,?)').run(hash(sample),sample.length,zstdCompressSync(sample))
+    original._db.prepare('INSERT INTO parts VALUES(1,0,?)').run(hash(sample))
+  } finally {original.close()}
+  const store=new ConversationStore(migrated)
+  try {
+    assert.deepEqual(store._range(1,0,3),raw.subarray(0,3))
+    store._db.prepare('UPDATE parts SET skip=1,span=2,piece=?').run(hash(raw.subarray(0,2)))
+    assert.throws(()=>store._range(1,0,1),/切片校验失败/)
+  } finally {store.close()}
+  db.exec('ALTER TABLE parts ADD COLUMN skip INTEGER; ALTER TABLE parts ADD COLUMN span INTEGER; ALTER TABLE parts ADD COLUMN piece TEXT')
+  db.prepare('UPDATE parts SET skip=1,span=2,piece=? WHERE pos=0').run(hash(raw.subarray(0,2)))
+  await assert.rejects(withHistoryFile(file,null,h=>h.read(Buffer.alloc(1),0,1,0)),/切片校验失败/)
+  await assert.rejects(withHistoryFile(file,null,collect),/切片校验失败/)
+})
+
 test('primary 图片从 SQL 按名称读取并校验块和完整摘要',async t=>{
   const {db}=await archived(t)
   const image=Buffer.alloc(BLOCK+10,73), digest=hash(image)

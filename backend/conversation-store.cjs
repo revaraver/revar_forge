@@ -122,6 +122,12 @@ class ConversationStore {
           const filesSql=this._sql.get`SELECT sql FROM sqlite_master WHERE type='table' AND name='files'`?.sql||''
           if (/\bsid\s+TEXT\s+UNIQUE\b/i.test(filesSql)) needsSidMigration=true
         }
+        // Nullable columns leave existing v1 blocks intact. A slice always points
+        // directly to a physical block, never to a file or another conversation.
+        if(!this._sql.all`PRAGMA table_info(parts)`.some(c=>c.name==='skip'))db.exec(`
+          ALTER TABLE parts ADD COLUMN skip INTEGER;
+          ALTER TABLE parts ADD COLUMN span INTEGER;
+          ALTER TABLE parts ADD COLUMN piece TEXT;`)
         db.exec(contextSchema)
       })
       if (needsSidMigration) {
@@ -180,12 +186,19 @@ class ConversationStore {
     }
   }
   _range(file,start,len) {
-    const end=start+len, first=Math.floor(start/BLOCK)*BLOCK
+    const end=start+len
+    const first=this._sql.get`SELECT max(pos) pos FROM parts WHERE file=${file} AND pos<=${start}`.pos??0
     const out=Buffer.alloc(len)
     let written=0
-    for (const part of this._sql.iterate`SELECT p.pos,b.* FROM parts p JOIN blocks b ON p.hash=b.hash WHERE p.file=${file} AND p.pos>=${first} AND p.pos<${end} ORDER BY p.pos`) {
-      const raw=unpack(part.data,{maxOutputLength:BLOCK})
-      check(raw.length===part.bytes && hash(raw)===part.hash,'数据块校验失败')
+    let block,key
+    for (const part of this._sql.iterate`SELECT p.pos,p.skip,p.span,p.piece,b.* FROM parts p JOIN blocks b ON p.hash=b.hash WHERE p.file=${file} AND p.pos>=${first} AND p.pos<${end} ORDER BY p.pos`) {
+      if(key!==part.hash) {
+        block=unpack(part.data,{maxOutputLength:BLOCK})
+        check(block.length===part.bytes && hash(block)===part.hash,'数据块校验失败')
+        key=part.hash
+      }
+      const raw=part.span===null?block:block.subarray(part.skip,part.skip+part.span)
+      if(part.span!==null)check(Number.isInteger(part.skip) && part.skip>=0 && raw.length===part.span && hash(raw)===part.piece,'数据块切片校验失败')
       const a=Math.max(0,start-part.pos), b=Math.min(raw.length,end-part.pos)
       check(part.pos+a===start+written && a<b,'数据块范围错误')
       written+=raw.copy(out,written,a,b)
@@ -193,11 +206,104 @@ class ConversationStore {
     check(written===len,'数据块不完整')
     return out
   }
-  _saveFile(chat,{name,bytes,journal}) {
+  _copyFile(chat,name,prior) {
+    const sql=this._sql
+    const file=sql.run`INSERT INTO files(chat,name,size,digest,sid,parent) VALUES(${chat},${name},${prior.size},${prior.digest},${prior.sid},${prior.parent})`.lastInsertRowid
+    sql.run`INSERT INTO parts(file,pos,hash,skip,span,piece) SELECT ${file},pos,hash,skip,span,piece FROM parts WHERE file=${prior.id}`
+    if(!prior.sid)return
+    // Keep independent search rows without decoding and re-indexing the raw task log.
+    sql.run`INSERT INTO events(file,eid,parent,role,active,start,len,digest,body,timestamp)
+      SELECT ${file},eid,parent,role,active,start,len,digest,body,timestamp FROM events WHERE file=${prior.id} ORDER BY row`
+    for(const {row,body} of sql.iterate`SELECT row,body FROM events WHERE file=${file} AND body IS NOT NULL`) {
+      const text=indexText(unpack(body).toString())
+      sql.run`INSERT INTO search(rowid,text) VALUES(${row},${text})`
+    }
+    this._indexChanged=true
+  }
+  _saveParts(file,bytes,old,fork,shifts) {
+    const sql=this._sql, base=fork?.main??old
+    const parts=base?sql.all`SELECT p.pos,p.hash,p.skip,p.span,p.piece,coalesce(p.span,b.bytes) len
+      FROM parts p JOIN blocks b USING(hash) WHERE file=${base.id} ORDER BY p.pos`:[]
+    let pos=0, cleared=!old
+    function clear() {
+      if(cleared)return
+      sql.run`DELETE FROM parts WHERE file=${file} AND pos>=${pos}`
+      cleared=true
+    }
+    function literal(end) {
+      if(end<=pos)return
+      clear()
+      while(pos<end) {
+        const raw=bytes.subarray(pos,Math.min(end,pos+BLOCK)), digest=hash(raw)
+        if (!sql.get`SELECT 1 FROM blocks WHERE hash=${digest}`) sql.run`INSERT INTO blocks VALUES(${digest},${raw.length},${pack(raw)})`
+        sql.run`INSERT INTO parts(file,pos,hash) VALUES(${file},${pos},${digest})`
+        pos+=raw.length
+      }
+    }
+    if(fork) {
+      // Intersect the chosen event runs with the parent's block map. A live
+      // journal may have been rewritten or extended since its last checkpoint.
+      let i=0, tail=base?.size??0
+      if(base && fork.live) {
+        const first=sql.get`SELECT start FROM events WHERE file=${base.id} ORDER BY row LIMIT 1`
+        if(first && first.start!==fork.first) {
+          const shift=fork.first-first.start
+          for(const p of parts)p.pos+=shift
+          tail+=shift
+        }
+      }
+      for(const run of fork.spans) {
+        const end=run.from+run.length
+        while(i<parts.length && parts[i].pos+parts[i].len<=run.from)i++
+        for(let j=i;j<parts.length && parts[j].pos<end;j++) {
+          const p=parts[j]
+          if(fork.live) {
+            p.valid??=p.pos>=0 && hash(fork.live.subarray(p.pos,p.pos+p.len))===(p.piece??p.hash)
+            if(!p.valid)continue
+          }
+          const from=Math.max(p.pos,run.from), len=Math.min(end,p.pos+p.len)-from
+          literal(run.pos+from-run.from)
+          const whole=len===p.len, skip=whole?p.skip:(p.skip??0)+from-p.pos
+          const piece=whole?p.piece:hash(bytes.subarray(pos,pos+len))
+          sql.run`INSERT INTO parts(file,pos,hash,skip,span,piece) VALUES(${file},${pos},${p.hash},${skip},${whole?p.span:len},${piece})`
+          pos+=len
+        }
+        // Align complete, not-yet-archived blocks with the next source checkpoint.
+        if(end>tail) {
+          const start=tail+Math.max(0,Math.ceil((run.from-tail)/BLOCK))*BLOCK
+          if(start+BLOCK<=end) {
+            literal(run.pos+start-run.from)
+            literal(run.pos+start-run.from+Math.floor((end-start)/BLOCK)*BLOCK)
+          }
+        }
+      }
+    } else if(old) {
+      // Preserve arbitrary boundaries after checkout, including when a title
+      // slot or recovered assistant metadata shifts subsequent events.
+      // Batch frequent small appends into the private tail as before. Never
+      // replace a shared tail or a slice just to fill a block.
+      const tail=parts.at(-1)
+      if(tail && tail.span===null && tail.len<BLOCK && bytes.length>old.size && bytes.length-old.size<BLOCK &&
+         !sql.get`SELECT 1 FROM parts WHERE hash=${tail.hash} AND file<>${file} LIMIT 1`)parts.pop()
+      let shift=0, i=0
+      for(const p of parts) {
+        while(i<shifts.length && shifts[i].start<=p.pos)shift=shifts[i++].delta
+        const dest=p.pos+shift
+        if(dest<pos || dest+p.len>bytes.length || hash(bytes.subarray(dest,dest+p.len))!==(p.piece??p.hash))continue
+        if(dest!==pos)literal(dest)
+        if(dest!==p.pos)clear()
+        if(cleared)sql.run`INSERT INTO parts(file,pos,hash,skip,span,piece) VALUES(${file},${pos},${p.hash},${p.skip},${p.span},${p.piece})`
+        pos+=p.len
+      }
+      if(pos<old.size)clear()
+    }
+    literal(bytes.length)
+  }
+  _saveFile(chat,{name,bytes,journal,fork}) {
     const sql=this._sql
     const sid=journal ? uuid(journal.id) : null
     const digest=hash(bytes)
-    const old=sql.get`SELECT id,sid,digest FROM files WHERE chat=${chat} AND name=${name}`
+    const old=sql.get`SELECT id,sid,digest,size FROM files WHERE chat=${chat} AND name=${name}`
     if (old?.digest===digest) return
     if (old) check(old.sid===sid,'会话身份已变化')
     if (!old && sid) {
@@ -208,15 +314,9 @@ class ConversationStore {
     const file=old?.id ?? sql.run`INSERT INTO files(chat,name,size,digest,sid,parent) VALUES(${chat},${name},${bytes.length},${digest},${sid},${journal?.parentId??null})`.lastInsertRowid
     if (old) {
       sql.run`UPDATE files SET size=${bytes.length},digest=${digest},parent=${journal?.parentId??null} WHERE id=${file}`
-      sql.run`DELETE FROM parts WHERE file=${file} AND pos>=${bytes.length}`
     }
-    for (let pos=0;pos<bytes.length;pos+=BLOCK) {
-      const raw=bytes.subarray(pos,pos+BLOCK), digest=hash(raw)
-      if (old && sql.get`SELECT hash FROM parts WHERE file=${file} AND pos=${pos}`?.hash===digest) continue
-      if (!sql.get`SELECT 1 FROM blocks WHERE hash=${digest}`) sql.run`INSERT INTO blocks VALUES(${digest},${raw.length},${pack(raw)})`
-      sql.run`INSERT INTO parts VALUES(${file},${pos},${digest}) ON CONFLICT(file,pos) DO UPDATE SET hash=excluded.hash`
-    }
-    if (!journal) return
+    const shifts=[]
+    if (!journal) return this._saveParts(file,bytes,old,fork,shifts)
     // A valid JSONL prefix can still be a torn/truncated working copy. Preserve the
     // previous commit unless every old event is still present, in order, unchanged.
     const previous=old ? sql.all`SELECT row,eid,active,start,digest FROM events WHERE file=${file} ORDER BY row` : []
@@ -226,6 +326,8 @@ class ConversationStore {
       const fingerprint=hash(bytes.subarray(ev.offset,ev.offset+ev.length))
       const prior=previous[i]
       if (prior) {
+        const delta=ev.offset-prior.start
+        if(delta!==(shifts.at(-1)?.delta??0))shifts.push({start:prior.start,delta})
         if(prior.eid!==ev.id || prior.digest!==fingerprint) {
           const allowed=prior.eid===ev.id && ev.role==='assistant' &&
             addsAssistantMetadata(bytes.subarray(ev.offset,ev.offset+ev.length),prior.digest)
@@ -240,6 +342,7 @@ class ConversationStore {
       const n=sql.run`INSERT INTO events(file,eid,parent,role,active,start,len,digest,body,timestamp) VALUES(${file},${ev.id},${ev.parentId},${ev.role},${+ev.active},${ev.offset},${ev.length},${fingerprint},${body},${ev.timestamp??null})`.lastInsertRowid
       if (text) sql.run`INSERT INTO search(rowid,text) VALUES(${n},${text})`
     }
+    this._saveParts(file,bytes,old,fork,shifts)
   }
   _collect() { this._sql.run`DELETE FROM blocks WHERE NOT EXISTS(SELECT 1 FROM parts WHERE parts.hash=blocks.hash)` }
   page(id,{sid=id,before=Number.MAX_SAFE_INTEGER,limit=50,allBranches=false}={}) {

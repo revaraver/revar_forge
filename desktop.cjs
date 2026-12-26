@@ -511,6 +511,14 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
         buttons:['取消',label],defaultId:1,cancelId:0,noLink:true});
       return result.response===1;
     }
+    case 'optimizeConversationStorage':
+      if(!standalone)throw Error('优化对话数据库仅适用于独立版');
+      if(desktopPlan.stopping||deletion.busy)throw Error('正在关闭或删除会话，请稍后重试');
+      try{return await call(method);}
+      catch(error){
+        if(error.message==='未知操作 optimizeConversationStorage')throw Error('当前后台版本不支持优化。请等待任务结束，在设置的「运行状态」中退出空闲后台后重新打开。');
+        throw error;
+      }
     case 'storageScan':case 'storageCheck':case 'storageClean':case 'storageReveal':
       if(!storageManager)throw Error('存储管理仅适用于独立版');
       return storageManager[method](p);
@@ -545,9 +553,13 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
         clearTimeout(windowReloads.get(w));windowReloads.delete(w);
         const build=/^index-[\w-]+\.js$/.test(p.build)?p.build:'unknown';
         lifecycle('window-ready',{window:w.id,reloaded,build});
-        if(w===mainWindow&&!reloaded)require('./backend/update-install.cjs').confirmStartup(dataDir);
+        if(w===mainWindow&&!reloaded){
+          process.forgeShellReady?.();
+          require('./backend/update-install.cjs').confirmStartup(dataDir);
+        }
       }
       return {home:os.homedir(),defaultWork:standalone?loc.work:os.homedir(),privateAgent,ompPath,dataDir,standalone,version:require('./package.json').version,reloaded,canDeleteSession:true,clientUpdates:true,
+        shellFallback:standalone?process.forgeShellFallback:undefined,
         archiveSources:standalone?archiveSources():undefined};
     }
     case 'commandRegistration':

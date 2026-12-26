@@ -1098,10 +1098,16 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         const params={sid,id:next,target,title:title.trim().slice(0,120).replace(/[\uD800-\uDBFF]$/,''),file,cwd,leafId}
         const row=await require('./scopes.cjs').forkScope(dataDir,sid,next,async projectId=>{
           const undo=forkPolicy?.(cwd,sid,next)
+          let rollbackMemo
           try {
+            rollbackMemo=await require('../plugins/conversation-memo/index.cjs').forkMemo(dataDir,sid,next)
+            check()
             const args={...params,projectId}
             return storage?.primary ? await storage.createFork(args) : await require('./fork-conversation.cjs').nativeFork(sessions,args)
-          } catch(error) {undo?.();throw error}
+          } catch(error) {
+            try { await rollbackMemo?.() } finally { undo?.() }
+            throw error
+          }
         })
         broadcast({type:'scopeChanged',scope:'session',tree:true,id:next,projectId:row.projectId})
         broadcast({type:'reloadList'})

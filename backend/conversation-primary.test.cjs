@@ -63,6 +63,45 @@ test('镜像一次切换到主库，离线无原件，恢复子代理、图片�
   const file=await next.checkout(f.id);assert.match(fs.readFileSync(file,'utf8'),/再追加一次/)
   await f.close();assert(!fs.existsSync(file))
 })
+test('NTFS 大日志签出继承压缩，追加不影响原件，回收后可重新恢复', {skip:process.platform!=='win32'},async t=>{
+  const {execFileSync}=require('node:child_process')
+  const text='构建完成，结果已记录。\n'.repeat(480)
+  const noise=Buffer.alloc(4096)
+  let seed=42
+  const extra=Array.from({length:256},(_,i)=>{
+    for(let j=0;j<noise.length;j+=4)noise.writeUInt32LE(seed=(Math.imul(seed,1664525)+1013904223)>>>0,j)
+    return message('n'+i,i?'n'+(i-1):'m',text+noise.toString('base64'))
+  }).join('')
+  const f=await fixture(t,extra),{db,options}=await f.direct()
+  const probe=path.join(f.root,'probe')
+  fs.writeFileSync(probe,'')
+  try {execFileSync(path.join(process.env.SystemRoot,'System32','compact.exe'),['/C','/Q',probe],{windowsHide:true})}
+  catch{return t.skip('此卷无法启用 NTFS 压缩')}
+  const work=await primary.checkout(db,options,f.id)
+  assert.equal(hash(fs.readFileSync(work)),f.frozen)
+  assert.equal(fs.statSync(work).nlink,1)
+  const measure=`
+    Add-Type -Name Disk -Namespace Test -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, SetLastError=true)] public static extern uint GetCompressedFileSizeW(string file, System.IntPtr high);'
+    foreach ($file in @($env:PROBE,$env:WORK)) {
+      [int]([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::Compressed)
+    }
+    [Test.Disk]::GetCompressedFileSizeW($env:WORK,[IntPtr]::Zero)`
+  const [supported,compressed,bytes]=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',measure],{
+    env:{...process.env,PROBE:probe,WORK:work},windowsHide:true,encoding:'utf8'
+  }).trim().split(/\s+/).map(Number)
+  if(supported===0)return t.skip('此卷无法启用 NTFS 压缩')
+  assert(supported>0)
+  assert.equal(compressed,supported)
+  const logical=fs.statSync(work).size
+  t.diagnostic(`JSONL logical=${logical} allocated=${bytes}`)
+  assert(bytes>0&&bytes<logical)
+  const delta=message('last','n255','追加消息')
+  fs.appendFileSync(work,delta)
+  assert.equal(hash(fs.readFileSync(f.file)),f.frozen)
+  assert.deepEqual((await db.sync(options,true)).errors,[])
+  primary.retire(db,options,f.id,true)
+  assert.equal(fs.readFileSync(await primary.checkout(db,options,f.id),'utf8'),fs.readFileSync(f.file,'utf8')+delta)
+})
 test('中断遗留的更长日志可恢复，损坏工作副本不覆盖 SQL，也不清理',async t=>{
   const f=await fixture(t),s=await f.open(),work=await s.checkout(f.id)
   fs.appendFileSync(work,message('more','m','断电前保存'))
@@ -252,7 +291,7 @@ async function manySidecars(t) {
   const dest=row=>primary.location(options,work,row.name)
   function unpublished() {
     assert(!fs.existsSync(work))
-    assert.deepEqual(fs.readdirSync(path.join(options.dataDir,'runtime')).filter(n=>n.endsWith('.partial')),[])
+    assert.deepEqual(fs.readdirSync(path.join(options.dataDir,'runtime')).filter(n=>n.endsWith('.partial')||n.startsWith('checkout-')),[])
   }
   return {f,db,options,work,rows,dest,unpublished}
 }

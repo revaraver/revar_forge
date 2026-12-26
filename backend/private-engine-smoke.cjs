@@ -191,7 +191,10 @@ async function main() {
         assert.equal(sql.prepare('SELECT count(*) AS n FROM chats').get().n,1,'Unexpected extra SQL session')
         assert.equal(sql.prepare('SELECT project FROM chats WHERE id=?').get(id).project,leaf.projectId)
         const journal=sql.prepare('SELECT id,digest FROM files WHERE sid=?').get(id)
-        const raw=Buffer.concat(sql.prepare('SELECT data FROM parts JOIN blocks USING(hash) WHERE file=? ORDER BY pos').all(journal.id).map(r=>require('node:zlib').zstdDecompressSync(r.data)))
+        const raw=Buffer.concat(sql.prepare('SELECT skip,span,data FROM parts JOIN blocks USING(hash) WHERE file=? ORDER BY pos').all(journal.id).map(r=>{
+          const block=require('node:zlib').zstdDecompressSync(r.data)
+          return r.span===null?block:block.subarray(r.skip,r.skip+r.span)
+        }))
         assert.equal(require('node:crypto').createHash('sha256').update(raw).digest('hex'),journal.digest)
         const entries=raw.toString().trimEnd().split('\n').map(JSON.parse)
         assert.equal(entries.find(r=>r.type==='session')?.id,id)

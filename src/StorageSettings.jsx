@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react'
-import {ChevronDown,ChevronRight,FolderOpen,RefreshCw,ShieldCheck,Trash2} from 'lucide-react'
+import {ChevronDown,ChevronRight,Database as DatabaseIcon,FolderOpen,RefreshCw,ShieldCheck,Trash2} from 'lucide-react'
 import {confirmAction} from './confirmAction.js'
 import './storage-settings.css'
 
@@ -98,11 +98,17 @@ const Database=React.memo(function Database({db}){
   </>
 })
 
+function optimizationReport({beforeBytes,afterBytes,reclaimedBytes,repackedBlocks,sharedBytes}){
+  const change=afterBytes>beforeBytes?`增加 ${storageSize(afterBytes-beforeBytes)}`:reclaimedBytes?`释放 ${storageSize(reclaimedBytes)}`:'占用不变'
+  return `优化完成。主库和 WAL 合计 ${storageSize(beforeBytes)} → ${storageSize(afterBytes)}，${change}。重组 ${repackedBlocks.toLocaleString()} 个数据块，合并重复数据节省 ${storageSize(sharedBytes)}。`
+}
+
+const unsupportedOperation=/未知操作|上一版后台|无效的桌面操作|不支持.*(?:searchIndex|optimizeConversationStorage)|不支持的 revar_forge 操作|unknown (method|operation|action)|unsupported|no handler registered/i
 const indexPhases={idle:'未建立',running:'建立中',ready:'已就绪',partial:'部分完成',error:'建立失败',cancelled:'已取消'}
 const indexUnavailable='当前后台不支持搜索索引。请在任务空闲后，到「运行状态」选择「完整重启」。'
 function indexError(error,pretty){
   const text=pretty(error)
-  return /未知操作|上一版后台|无效的桌面操作|不支持.*searchIndex|不支持的 revar_forge 操作|unknown (method|operation|action)|unsupported|no handler registered/i.test(text)?indexUnavailable:text
+  return unsupportedOperation.test(text)?indexUnavailable:text
 }
 
 function IndexSource({item,label,pretty,refresh}){
@@ -218,6 +224,17 @@ export default function StorageSettings({StorageRow,pretty,toast,visibleSources}
     catch(e){setCheck({ok:false,issues:[message(e)]})}
     finally{wait('')}
   }
+  async function optimize(){
+    wait('optimize');report(null);setCheck(null)
+    try{
+      const result=await call('optimizeConversationStorage')
+      await scan({optimization:true,text:optimizationReport(result)})
+    }catch(e){
+      const text=pretty(e)
+      const reason=unsupportedOperation.test(text)?'当前后台不支持优化对话数据库。请等待任务和终端结束后，在「运行状态」选择「完整重启」。':text
+      await scan({optimization:true,error:true,text:`优化失败。${reason}`})
+    }
+  }
   const caches=data?.caches.filter(canClean)||[]
   const chosen=caches.filter(item=>selected.includes(item.id))
   const estimate=storageSize(total(chosen))
@@ -242,7 +259,7 @@ export default function StorageSettings({StorageRow,pretty,toast,visibleSources}
     </div>
     {busy==='scan'&&<p role="status">正在扫描数据目录和数据库…</p>}
     {error&&<p role="alert">扫描失败。{error}</p>}
-    {notice&&<p role={notice.error?'alert':'status'} className="st-result">{notice.text}</p>}
+    {notice&&!notice.optimization&&<p role={notice.error?'alert':'status'} className="st-result">{notice.text}</p>}
     {data&&<>
       {data.skipped>0&&<p role="alert">扫描跳过了 {data.skipped} 项，统计仅包含已读取的内容。</p>}
       <dl className="st-metrics st-overview">
@@ -251,6 +268,17 @@ export default function StorageSettings({StorageRow,pretty,toast,visibleSources}
         <div><dt>磁盘可用</dt><dd>{data.freeBytes==null?'—':storageSize(data.freeBytes)}</dd></div>
       </dl>
     </>}
+    <section className="st-optimize" aria-label="对话数据库">
+      <div className="st-heading"><h3>对话数据库</h3>
+        <button className="primary" disabled={!!busy} onClick={optimize}>
+          {busy==='optimize'?<RefreshCw className="spin"/>:<DatabaseIcon/>}优化对话数据库
+        </button>
+      </div>
+      <p>无损合并重复数据并回收空闲空间，保留全部对话、工具结果、备忘和文件。</p>
+      <p>请在任务空闲时操作。数据盘需额外预留数据库文件大小两倍的临时空间{data?.db&&`（约 ${storageSize(data.db.databaseBytes*2)}）`}。</p>
+      {busy==='optimize'&&<p role="status">正在优化对话数据库，请勿退出 Forge…</p>}
+      {notice?.optimization&&<p role={notice.error?'alert':'status'} className="st-result">{notice.text}</p>}
+    </section>
     <SearchIndexSettings {...{visibleSources,pretty}}/>
     {data&&<>
       <section aria-label="可清缓存">

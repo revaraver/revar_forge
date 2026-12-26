@@ -7,7 +7,7 @@ const { archiveRoot, memoBrains, readBrain, archiveItems } = require('./archive.
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
-const owned = /^memo_files\/[a-f0-9-]{36}\/[^/\\:]+$/
+const owned = /^memo_files\/[a-f0-9-]{36}\/(?!\.{1,2}$)[^/\\:\0\r\n]+$/
 const types = new Set(['note', 'todo', 'file', 'link'])
 
 function sessionKey(value) {
@@ -43,6 +43,7 @@ function snapshot(dir, { memo, revision }) {
   // Keep managed names relative on disk so a portable profile can move.
   const copies = {}
   for (const item of memo.items) {
+    if (typeof item?.path === 'string' && owned.test(item.path)) copies[item.path] = path.join(dir, item.path)
     for (const file of Array.isArray(item?.paths) ? item.paths : []) {
       if (typeof file === 'string' && owned.test(file)) copies[file] = path.join(dir, file)
     }
@@ -246,18 +247,103 @@ function listArchive(archive, sessions, add, notices) {
   }
 }
 
+// Fork, promotion and edits must see the same snapshot, including while an
+// asynchronous file copy is in flight. Release idle profiles from the queue.
+const pending = new Map()
+function serialize(root, work) {
+  const result = (pending.get(root) || Promise.resolve()).then(work)
+  function release() {
+    if (pending.get(root) === tail) pending.delete(root)
+  }
+  const tail = result.then(release, release)
+  pending.set(root, tail)
+  return result
+}
+
+function checkEntry(file, directory) {
+  const info = fs.lstatSync(file, { throwIfNoEntry: false })
+  if (!info) return false
+  if (!(directory ? info.isDirectory() : info.isFile())) throw Error('备忘录路径无效或包含链接')
+  return true
+}
+
+function hasDocument(root, dir) {
+  return checkEntry(root, true) && checkEntry(dir, true) && checkEntry(path.join(dir, 'memo.json'), false)
+}
+
+function forkMemo(dataDir, sid, next) {
+  const root = path.resolve(dataDir, 'conversation-memo')
+  return serialize(root, async () => {
+    const source = path.join(root, sessionKey(sid))
+    const target = path.join(root, sessionKey(next))
+    if (!hasDocument(root, source)) return async () => {}
+    const { memo } = load(source, sid)
+    if (memo.conversationId !== sid) throw Error('备忘录与会话不匹配')
+    memo.conversationId = next
+    const names = new Set()
+    function attachment(file) {
+      if (typeof file !== 'string') return file
+      // Only resolve absolute aliases of our own managed files. All external
+      // references and copySources are opaque metadata, even if offline.
+      const name = path.isAbsolute(file) && !/^[\\/]{2}/.test(file)
+        ? path.relative(source, file).split(path.sep).join('/') : file
+      if (!owned.test(name)) return file
+      names.add(name)
+      return name
+    }
+    for (const item of memo.items) {
+      if (typeof item?.path === 'string') item.path = attachment(item.path)
+      if (Array.isArray(item?.paths)) {
+        for (let i = 0; i < item.paths.length; i++) item.paths[i] = attachment(item.paths[i])
+      }
+    }
+    // Reserve exclusively. Never remove a pre-existing destination or publish
+    // its document before all referenced copies are ready.
+    fs.mkdirSync(target)
+    function removeEmpty(dir) {
+      try { fs.rmdirSync(dir) } catch (error) {
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error
+      }
+    }
+    function cleanup() {
+      discard(target, names, [])
+      if (names.size && checkEntry(path.join(target, 'memo_files'), true)) {
+        for (const name of names) removeEmpty(path.dirname(path.join(target, name)))
+        removeEmpty(path.join(target, 'memo_files'))
+      }
+      removeEmpty(target)
+    }
+    let revision
+    try {
+      if (names.size) checkEntry(path.join(source, 'memo_files'), true)
+      for (const name of names) {
+        const from = path.join(source, name), to = path.join(target, name)
+        if (!checkEntry(path.dirname(from), true) || !checkEntry(from, false)) throw Error(`备忘录副本缺失 · ${name}`)
+        await fs.promises.mkdir(path.dirname(to), { recursive: true })
+        // Prefer filesystem copy-on-write. A writable hard link would leak edits.
+        await fs.promises.copyFile(from, to, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL)
+      }
+      revision = commit(target, memo)
+    } catch (error) {
+      cleanup()
+      throw error
+    }
+    return () => serialize(root, () => {
+      if (!revision || !hasDocument(root, target) || load(target, next).revision !== revision) return
+      revision = null
+      fs.unlinkSync(path.join(target, 'memo.json'))
+      cleanup()
+    })
+  })
+}
+
 module.exports = function conversationMemo(ctx) {
   const { dataDir, broadcast } = ctx
-  const root = path.join(dataDir, 'conversation-memo')
+  const root = path.resolve(dataDir, 'conversation-memo')
   const archive = archiveRoot()
-  // One daemon owns the store. Serialize read/modify/write including asynchronous
-  // copies and the transition from a new window's temporary id to its OMP sid.
   const promoted = new Map()
-  let pending = Promise.resolve()
   function run(action, params) {
-    const result = pending.then(() => execute(action, params))
-    pending = result.catch(() => {})
-    return result
+    return serialize(root, () => execute(action, params))
   }
   async function execute(action, params) {
     const { id, item, itemId, revision } = params
@@ -300,14 +386,16 @@ module.exports = function conversationMemo(ctx) {
       discard(dir, created, [])
       throw error
     }
-    discard(dir, Array.isArray(old?.paths) ? old.paths : [], items)
+    discard(dir, Array.isArray(old?.paths) ? old.paths : [old?.path], items)
     broadcast?.({ type: 'memoChanged', id, sid })
     return snapshot(dir, current)
   }
   return {
-    memoList: params => pending.then(() => listMemos(ctx, root, archive, params)),
+    memoList: params => (pending.get(root) || Promise.resolve()).then(() => listMemos(ctx, root, archive, params)),
     memoRead: params => run('read', params),
     memoSave: params => run('save', params),
     memoDelete: params => run('delete', params)
   }
 }
+
+module.exports.forkMemo = forkMemo

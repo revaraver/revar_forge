@@ -673,7 +673,15 @@ function App(){
   const dockProps=session&&{session,sid:loaded?.sid||session.sid||active,readonly:session.held||session.source!=='omp',activate:loaded?.activate,archive:loaded?.archive,connected:session.source==='omp'&&!!loaded&&!loaded.offline&&!session.held&&!native[active],nativeMode:!!native[active],plugins,settings:managePlugins,renderChat,renderAgent,openAgent,childConversationId,toast,pop,
     onLocateSession:locate,memoSources,onLocateMemo}
   useEffect(()=>{if(pop&&session?.source==='agy')call('agyRead',{id:active}).then(archive=>setLoaded({archive})).catch(toast)},[active,session?.source])
-  return <><WindowBar session={session} theme={displayTheme} pop={pop} openSettings={()=>settings(true)} openCommands={()=>menu(true)} openTasks={()=>center(true)} activity={workers.filter(w=>w.busy).length}/><main className="layout">
+  return <><WindowBar session={session} theme={displayTheme} pop={pop} openSettings={()=>settings(true)} openCommands={()=>menu(true)} openTasks={()=>center(true)} activity={workers.filter(w=>w.busy).length}/>
+    {!pop&&info.shellFallback&&<aside className="shell-fallback" role="alert">
+      <div><strong>当前为兜底启动</strong>　正在使用原来的启动程序，已暂停自动切换同一版本。
+        <div>{info.shellFallback.reason}</div>
+        <div>启动日志　{info.shellFallback.log}</div>
+      </div>
+      <button onClick={()=>setInfo(old=>({...old,shellFallback:null}))}>知道了</button>
+    </aside>}
+    <main className="layout">
     {!pop&&left&&<div className="rail" style={{width}}><HistoryBar {...nav} onSearch={historySearch} onToggle={()=>showLeft(false)} onHome={()=>select({id:''})}/>
       <Sidebar {...{tree,setTree,resolveProject,readArchiveList,agySidebar,hermesSidebar,sessions,workers,native,toast,activity,sourceLabel}}
         standalone={info.standalone} catalog={projects} saved={sidebar} setLayout={setSidebar} sources={visibleSources}

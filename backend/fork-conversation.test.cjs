@@ -1,7 +1,7 @@
 'use strict'
 const test=require('node:test'),assert=require('node:assert/strict')
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
-const {randomUUID}=require('node:crypto')
+const {randomUUID,randomBytes}=require('node:crypto')
 const {DatabaseSync}=require('node:sqlite')
 const {hash,uuid}=require('./conversation-bundle.cjs')
 const {inspectJournal}=require('./conversation-journal.cjs')
@@ -161,6 +161,61 @@ test('工作副本尚未 checkpoint 时从新回复分叉，源仍被固定且�
   assert.equal(fs.readFileSync(clip,'utf8'),'分叉后更新源附件')
 })
 
+test('大日志复用跨块路径两侧及未归档增量，追加、再分叉和双向删除后可独立读取',async t=>{
+  const f=await fixture(t),s=f.storage,db=new DatabaseSync(f.dbFile)
+  const {openSqlHistoryFile}=require('./sql-history-reader.cjs')
+  const {ConversationStore}=require('./conversation-store.cjs')
+  const size=()=>db.prepare('SELECT sum(bytes) raw,sum(length(data)) packed FROM blocks').get()
+  const fork=(row,point)=>s.createFork({id:randomUUID(),sid:row.id,file:row.file,cwd:row.cwd,projectId:f.projectId,title,target:target(point)})
+  const payload=()=>randomBytes(480*1024).toString('base64')
+  try {
+    const file=await s.checkout(f.sid)
+    const large=message(f.aborted,20,'toolResult',payload(),{path:side(file,'local/clip.bin'),details:payload()})
+    const point=reply(large,22,'归档位置')
+    fs.appendFileSync(file,encode(large,reply(large,21,'被过滤的旁支'),point))
+    await s.sweepIdle()
+    assert(!fs.existsSync(file))
+    const before=size(),child=await fork(f.source,point),after=size()
+    t.diagnostic(`分支主日志 ${child.size} B，新增块原文 ${after.raw-before.raw} B，新增块压缩后 ${after.packed-before.packed} B`)
+    assert(after.raw-before.raw<2048)
+    const expected=Buffer.from(encode({...large,message:{...large.message,path:side(child.file,'local/clip.bin')}}).trimEnd())
+    const handle=await openSqlHistoryFile(child.file)
+    try {
+      const ranges=db.prepare('SELECT pos FROM parts JOIN files ON files.id=parts.file WHERE sid=? ORDER BY pos DESC').all(child.id)
+      const buffer=Buffer.alloc(79),offset=db.prepare('SELECT start FROM events e JOIN files f ON e.file=f.id WHERE f.sid=? AND eid=?').get(child.id,large.id).start
+      for(const {pos} of ranges)if(pos>=offset+17&&pos+62<=offset+expected.length) {
+        assert.equal((await handle.read(buffer,0,79,pos-17)).bytesRead,79)
+        assert.deepEqual(buffer,expected.subarray(pos-offset-17,pos-offset+62))
+      }
+      const chunks=[]
+      for await(const chunk of handle.createReadStream())chunks.push(chunk)
+      assert.deepEqual(Buffer.concat(chunks).subarray(offset,offset+expected.length),expected)
+    } finally {handle.close()}
+    const work=await s.checkout(child.id)
+    const next=user(point,23,'分叉后独有的问题'),live=message(next,24,'toolResult',payload()+payload()),end=reply(live,25,'新位置')
+    fs.appendFileSync(work,encode(next,live,end))
+    const nested=await fork(child,end),pending=size()
+    await s.sweepIdle()
+    const checked=size()
+    t.diagnostic(`未归档尾部 ${Buffer.byteLength(encode(next,live,end))} B，父会话 checkpoint 额外块 ${checked.raw-pending.raw} B`)
+    assert(checked.raw-pending.raw<256*1024)
+    await s.removeArchived(f.source)
+    await s.removeArchived(nested)
+    const keep=await fork(child,end)
+    await s.removeArchived(child)
+    const {storage}=await f.reopen()
+    const restored=await storage.checkout(keep.id)
+    assert.equal(fs.readFileSync(side(restored,'Scout.jsonl'),'utf8'),f.task)
+    assert(fs.readFileSync(restored,'utf8').endsWith(encode(next,live,end)))
+    const store=new ConversationStore(f.dbFile)
+    try {
+      assert.equal(store.verify().chats,1)
+      assert.equal(JSON.parse(store.rawEvent(keep.id,large.id)).message.path,side(keep.file,'local/clip.bin'))
+      assert.equal(store.search('子代理检查图片',{includeTasks:true}).length,1)
+    } finally {store.close()}
+  } finally {db.close()}
+})
+
 test('实时光标优先于磁盘尾行，原生分支重定位私有附件并保留外部路径',async t=>{
   const {source,storage,sid,first,sessionDir}=await fixture(t)
   const file=await storage.checkout(sid)
@@ -198,12 +253,31 @@ test('非活跃旁支、工具中间回复、中断回复、伪造原文和活�
   await assertNoOrphans(f)
 })
 
-test('分支附件入库失败回滚项目与日志，重开后只保留原会话',async t=>{
+test('通过正式分叉接口继承备忘，子分支修改不改变源备忘',async t=>{
+  const f=await fixture(t)
+  const memo=require('../plugins/conversation-memo/index.cjs')({dataDir:path.dirname(f.dbFile)})
+  const saved=await memo.memoSave({id:f.sid,item:{type:'todo',title:'核对版本'}})
+  const branch=await f.fork(target(f.selected))
+  const inherited=await memo.memoRead({id:branch.id})
+  assert.equal(inherited.memo.conversationId,branch.id)
+  assert.deepEqual(inherited.memo.items,saved.memo.items)
+  await memo.memoSave({id:branch.id,item:{id:inherited.memo.items[0].id,done:true}})
+  assert.equal((await memo.memoRead({id:f.sid})).memo.items[0].done,false)
+  assert.equal((await memo.memoRead({id:branch.id})).memo.items[0].done,true)
+})
+
+test('分支附件入库失败回滚项目、备忘与日志，重开后只保留原会话',async t=>{
   const f=await fixture(t),db=new DatabaseSync(f.dbFile)
+  const dataDir=path.dirname(f.dbFile),root=path.join(dataDir,'conversation-memo')
+  const memo=require('../plugins/conversation-memo/index.cjs')({dataDir})
+  const original=await memo.memoSave({id:f.sid,item:{content:'原始记录'}})
+  const before=fs.readdirSync(root)
   try {
     db.exec(`CREATE TRIGGER fail_attachment AFTER INSERT ON files WHEN NEW.name LIKE '%/local/clip.bin'
       BEGIN SELECT RAISE(ABORT,'分支附件写入失败'); END`)
     await assert.rejects(f.fork(target(f.selected)),/分支附件写入失败/)
+    assert.deepEqual(fs.readdirSync(root),before)
+    assert.deepEqual(await memo.memoRead({id:f.sid}),original)
     db.exec('DROP TRIGGER fail_attachment')
   } finally {db.close()}
   await assertNoOrphans(f)

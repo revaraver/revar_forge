@@ -66,6 +66,10 @@ if(standalone){
   Object.assign(methods,{searchSources:search.configure,searchIndex:search.searchIndex,archiveSearch:search.archiveSearch});
 }
 const omp=require('./omp.cjs')(ctx);
+methods.optimizeConversationStorage=()=>{
+  if(!storage)throw Error('优化对话数据库仅适用于独立版');
+  return storage.optimize(()=>shuttingDown||ctx.modes.size||omp.shutdownWorkers().some(w=>w.busy));
+};
 const services=require('./mcp-services.cjs').createManager(ctx,omp);
 Object.assign(methods,services.api);
 ctx.pluginInUse=omp.pluginInUse;

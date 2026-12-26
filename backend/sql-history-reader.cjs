@@ -25,25 +25,33 @@ function source(db,file) {
 function blockReader(db,{id,size}) {
   if (!unpack) throw Error('当前运行时不支持 zstd 解压')
   if (!Number.isSafeInteger(size) || size<0) throw Error('历史文件长度无效')
-  const lookup=db.prepare(`SELECT b.hash,b.bytes,b.data FROM parts p JOIN blocks b ON b.hash=p.hash
-    WHERE p.file=? AND p.pos=?`)
+  // A read-only snapshot may predate the first writer with slice support.
+  const slices=db.prepare('PRAGMA table_info(parts)').all().some(c=>c.name==='skip')
+  const lookup=db.prepare(`SELECT p.pos,${slices?'p.skip,p.span,p.piece,':''}b.hash,b.bytes,b.data
+    FROM parts p JOIN blocks b ON b.hash=p.hash WHERE p.file=? AND p.pos<=? ORDER BY p.pos DESC LIMIT 1`)
   let cached
   return async pos=>{
-    if (cached?.pos===pos) return cached.raw
+    if (cached && pos>=cached.pos && pos<cached.pos+cached.raw.length) return cached
     const part=lookup.get(id,pos)
-    if (!part || part.bytes!==Math.min(BLOCK,size-pos)) throw Error('历史数据块长度无效')
-    const raw=await unpack(part.data,{maxOutputLength:BLOCK})
-    if (raw.length!==part.bytes || hashing(raw)!==part.hash) throw Error('历史数据块校验失败')
-    cached={pos,raw}
-    return raw
+    if (!part || part.pos<0 || part.bytes<1 || part.bytes>BLOCK ||
+        (!slices && part.bytes!==Math.min(BLOCK,size-part.pos))) throw Error('历史数据块长度无效')
+    const block=await unpack(part.data,{maxOutputLength:BLOCK})
+    if (block.length!==part.bytes || hashing(block)!==part.hash) throw Error('历史数据块校验失败')
+    const raw=part.span==null?block:block.subarray(part.skip,part.skip+part.span)
+    if (part.span!=null && (!Number.isInteger(part.skip) || part.skip<0 || raw.length!==part.span || hashing(raw)!==part.piece)) throw Error('历史数据块切片校验失败')
+    if (part.pos+raw.length<=pos || part.pos+raw.length>size) throw Error('历史数据块范围无效')
+    cached={pos:part.pos,raw}
+    return cached
   }
 }
 async function* chunks({size,digest},block) {
   const hash=createHash('sha256')
-  for (let pos=0;pos<size;pos+=BLOCK) {
-    const raw=await block(pos)
-    hash.update(raw)
-    yield raw
+  for (let pos=0;pos<size;) {
+    const part=await block(pos)
+    if (part.pos!==pos) throw Error('历史数据块范围无效')
+    hash.update(part.raw)
+    pos+=part.raw.length
+    yield part.raw
   }
   if (hash.digest('hex')!==digest) throw Error('历史文件校验失败')
 }
@@ -92,8 +100,7 @@ async function openSqlHistoryFile(file) {
         if (!db) throw Error('历史文件已关闭')
         let bytesRead=0
         while (bytesRead<length && position<size) {
-          const start=position-position%BLOCK
-          const raw=await block(start)
+          const {pos:start,raw}=await block(position)
           const count=Math.min(length-bytesRead,raw.length-(position-start))
           raw.copy(buffer,offset+bytesRead,position-start,position-start+count)
           bytesRead+=count

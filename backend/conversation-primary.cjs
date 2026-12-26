@@ -125,6 +125,28 @@ async function restoreFile(db,row,fd) {
   if(digest.digest('hex')!==row.digest)throw Error('恢复文件校验失败')
   await fd.sync()
 }
+// SQL ranges have no source file to reflink. On NTFS, enable compression on
+// one empty staging directory before any writer opens a file. Publishing the
+// temporary inode preserves compression without touching existing files.
+async function stagingDir(runtime,main,files) {
+  checkedRoot(runtime)
+  if(process.platform!=='win32'||!process.env.SystemRoot)return runtime
+  // Avoid process startup for less than one NTFS compression unit of data.
+  let size=main.size
+  for(const row of files) {
+    if(size>=65536)break
+    size+=row.size
+  }
+  if(size<65536)return runtime
+  const dir=fs.mkdtempSync(path.join(runtime,'checkout-'))
+  const compact=path.join(process.env.SystemRoot,'System32','compact.exe')
+  // No recursion, wildcards or shell. Unsupported volumes and disabled
+  // compression still use the same exclusive writes and verification.
+  await new Promise(resolve=>{
+    require('node:child_process').execFile(compact,['/C','/Q','.'],{cwd:dir,windowsHide:true,timeout:5000},()=>resolve())
+  })
+  return dir
+}
 // Publish the main journal last. A retry may reuse already verified sidecars
 // after a crash, but never replaces an uncommitted working file.
 async function checkout(db,options,id,syncError) {
@@ -143,6 +165,8 @@ async function checkout(db,options,id,syncError) {
   const files=db._sql.all`SELECT * FROM files WHERE chat=${id} ORDER BY (sid IS ${id}),id`
   const main=files.pop()
   if(main?.sid!==id || location(options,file,main.name)!==file)throw Error('缺少主日志')
+  const runtime=path.join(options.dataDir,'runtime')
+  const staging=await stagingDir(runtime,main,files)
   async function restore(row,write) {
     const dest=location(options,file,row.name)
     if(dest===file && row!==main)throw Error('附属文件不能覆盖主日志')
@@ -151,7 +175,7 @@ async function checkout(db,options,id,syncError) {
       return
     }
     if(!Number.isSafeInteger(row.size)||row.size<0)throw Error('恢复文件大小无效')
-    const temp=path.join(options.dataDir,'runtime',randomUUID()+'.partial')
+    const temp=path.join(staging,randomUUID()+'.partial')
     if(write && row.size<=chunk) {
       const bytes=db._range(row.id,0,row.size)
       return write({temp,dest,bytes,digest:row.digest})
@@ -184,10 +208,21 @@ async function checkout(db,options,id,syncError) {
     // Every dispatched job has acknowledged cleanup or failed before shutdown.
     if(worker)await worker.terminate()
   }
-  await Promise.all(Array.from({length:Math.min(8,files.length)},restoreSidecars))
-  if(failure)throw failure
-  await restore(main)
-  return file
+  try {
+    if(staging!==runtime)checkedRoot(staging)
+    await Promise.all(Array.from({length:Math.min(8,files.length)},restoreSidecars))
+    if(failure)throw failure
+    await restore(main)
+    return file
+  } finally {
+    // A failed writer or unexpected file must survive. Never recursively
+    // remove staging or mask the original verification/publication error.
+    if(staging!==runtime) {
+      try {fs.rmdirSync(staging)} catch(error) {
+        if(error.code!=='ENOTEMPTY'&&error.code!=='ENOENT')throw error
+      }
+    }
+  }
 }
 // Run only after the owning process exited and a final checkpoint succeeded.
 // Never sweep an entire directory: unexpected files and unknown blobs survive.
