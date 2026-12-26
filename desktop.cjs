@@ -572,6 +572,9 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
         shellFallback:standalone?process.forgeShellFallback:undefined,
         archiveSources:standalone?archiveSources():undefined};
     }
+    case 'magpieSetup':
+      if(!standalone)throw Error('请在独立版的设置中配置 Magpie');
+      return require('./backend/magpie-setup.cjs')({root:__dirname,storage:loc.storage,home:os.homedir(),action:p.action});
     case 'commandRegistration':
       if(!standalone)throw Error('仅独立版支持命令行注册');
       return require('./backend/command-registration.cjs')({root:__dirname,dataDir,action:p.action});

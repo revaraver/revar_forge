@@ -67,7 +67,11 @@ Hermes 压缩后的连续历史段会合并为一个对话。并行分支、找�
 
 ## 可选接入 Magpie
 
-先在本机 Magpie 配好自己的模型服务并启动网关。在 `revar_forge.exe` 所在目录打开 PowerShell，运行以下命令生成指向本机配置目录的适配器。
+在「设置 → Magpie」查看本机 Magpie、插件版本和目标目录。首次启动 Magpie 后，点击「接入 Forge Agent」，已有旧版时选择迁移。Forge 会备份插件登记，保留其他插件和原来的模型选择。更新 Forge 后可在同一页更新插件。重载 Magpie 插件，启动网关，在 Agents 中选择 `revar_forge` 的模型，再回 Forge 刷新模型列表。
+
+`magpie-model-compat` 可选，装在向上游转发请求的 Magpie 网关。朋友直接连接你的网关时无需重复安装。换过安装目录可在「设置 → 常规」强制重新注册 `rf`、`fomp`，将旧的 Forge 命令切换到当前版本。
+
+如需手动生成单文件适配器，可在 `revar_forge.exe` 所在目录打开 PowerShell 执行以下命令。已在设置中接入的用户无需再次登记。
 
 ```powershell
 .\runtime\node\node.exe .\magpie-adapter.cjs
@@ -121,7 +125,7 @@ Windows 上若有 `D:\git`，项目中心位于 `D:\git\Revar-Projects`，否则
 - 日常改动从 [`nightly`](https://github.com/revaraver/revar_forge/tree/nightly) 分支开始，PR 的目标也选 `nightly`。每次推送或合并后，[Actions](https://github.com/revaraver/revar_forge/actions/workflows/nightly.yml) 在 GitHub 上测试、构建、重建校验，再发布到 [Nightly 预发行页](https://github.com/revaraver/revar_forge/releases/tag/nightly)。一次推送包含多个提交时构建分支末尾的版本。仅在本地提交不会触发构建。PR 只运行只读检查。
 - 提交标题和合并标题用 `类型(范围): 用户能感知的变化`，例如 `fix(chat): 对齐不同回复的时间`。类型用 `feat`、`fix`、`perf`、`refactor`、`test`、`docs` 或 `ci`。一项独立改动一次提交。正文交代兼容性、数据影响和验证方法。建议 Squash 合并，标题会显示在预发行说明中。
 - `main` 保存稳定代码。只有发布正式版才修改 `package.json`、锁文件中的版本和 `src/release-notes.txt`。以 `0.4.0` 为例，Actions 自动生成 `0.4.1-nightly.N`，N 为工作流运行编号，允许跳号。每个补丁独立基于 `0.4.0`，`0.4.1` 正式版优先级更高。运行环境和锁定依赖发生变化时，先由维护者发布新的正式基线。
-- 发布正式版时，把已验收改动合入 `main`，用本机正式密钥签名并发布正式资产，附上 `nightly-base.json` 和 `nightly-base.delta`，再把 `main` 合入 `nightly`。Nightly 使用 GitHub 环境 `nightly` 中的独立 `NIGHTLY_SIGNING_KEY`。签名任务只运行 `main` 上的发布脚本。正式私钥保留在维护者本机。
+- 发布正式版时，把已验收改动合入 `main`，用本机正式密钥签名并发布正式资产，随 `update.json` 上传带签名说明的 `update-v2.json`、`nightly-base.json` 和 `nightly-base.delta`，再把 `main` 合入 `nightly`。Nightly 使用 GitHub 环境 `nightly` 中的独立 `NIGHTLY_SIGNING_KEY`，把提交标题和正文写入 `nightly-v2.json`。签名任务只运行 `main` 上的发布脚本。正式私钥保留在维护者本机。
 
 ## 开发导航
 

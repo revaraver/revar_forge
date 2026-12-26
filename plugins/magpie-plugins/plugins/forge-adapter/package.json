@@ -1,0 +1,11 @@
+{
+  "name": "forge-adapter",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "revar_forge · 自动定位独立 FOMP，可在插件目录手动选择安装位置",
+  "main": "./initialize.mjs",
+  "magpie": {
+    "agent": "./forge.agent.mjs",
+    "options": { "forgeRoot": "" }
+  }
+}

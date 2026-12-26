@@ -7,8 +7,9 @@ import ScopeSettings from './ScopeSettings.jsx'
 import RecoveryOptions from './RecoveryOptions.jsx'
 import ClientUpdate from './ClientUpdate.jsx'
 import CommandRegistration from './CommandRegistration.jsx'
+import MagpieSettings from './MagpieSettings.jsx'
 import McpServices from './McpServices.jsx'
-import {Network,HardDrive} from 'lucide-react'
+import {Network,HardDrive,Plug} from 'lucide-react'
 import StorageSettings,{storageSize} from './StorageSettings.jsx'
 import NotificationSounds from './NotificationSounds.jsx'
 import {runWorkerAction,DesktopControls} from './ProcessControls.jsx'
@@ -290,7 +291,7 @@ function Health({session,info,toast}){
     <p>完整重启和全部退出会保留草稿和已保存的历史。选择等待空闲后，可在这里取消等待或重新选择操作。</p>
     <DesktopControls data={data} toast={toast}/></>
 }
-const sections=[['general','常规',Settings2],['title','对话命名',MessageSquareText],['input','交互与快捷键',MousePointer2],['recovery','断流恢复',RefreshCw],['omp','OMP',SquareTerminal],['scopes','配置与插件',SlidersHorizontal],['services','MCP 与服务',Network],['directories','插件目录',FolderOpen],['web','网页面板',Blocks],['health','运行状态',Activity],['storage','存储管理',HardDrive]]
+const sections=[['general','常规',Settings2],['title','对话命名',MessageSquareText],['input','交互与快捷键',MousePointer2],['recovery','断流恢复',RefreshCw],['omp','OMP',SquareTerminal],['scopes','配置与插件',SlidersHorizontal],['services','MCP 与服务',Network],['magpie','Magpie',Plug],['directories','插件目录',FolderOpen],['web','网页面板',Blocks],['health','运行状态',Activity],['storage','存储管理',HardDrive]]
 import {Shortcuts,LocalOptions} from './DesktopControls.jsx'
 export default function Preferences({tree,sources,visibleSources,setSourcePrefs,theme,setTheme,plugins,close,toast,info,session,initialSection,initialScope,initialPage,initialSearch,openTab}){
   const [page,choose]=useState(initialPage||'general'),[options,set]=useState(null),[list,edit]=useState(plugins),[gestures,mouse]=useState(null)
@@ -310,7 +311,7 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
   const toggle=(name,key,desc)=><Row name={name} desc={desc}><Toggle label={name} value={options[key]} change={v=>change(key,v)}/></Row>
   const website=(i,k,v)=>edit(list.map((item,j)=>i===j?{...item,[k]:v}:item))
   return <div className="pf-shade" onMouseDown={e=>e.target===e.currentTarget&&close()}><section className="pf" role="dialog" aria-label="工作台设置" aria-modal="true" onKeyDown={e=>{if(e.key!=='Escape')e.stopPropagation()}}>
-    <aside><h2>设置</h2>{sections.map(([key,name,I])=>(key!=='storage'||info.standalone)&&<button aria-current={page===key} key={key} onClick={()=>choose(key)}><I/>{name}{key==='omp'&&<ChevronRight/>}</button>)}</aside>
+    <aside><h2>设置</h2>{sections.map(([key,name,I])=>(info.standalone||key!=='storage'&&key!=='magpie')&&<button aria-current={page===key} key={key} onClick={()=>choose(key)}><I/>{name}{key==='omp'&&<ChevronRight/>}</button>)}</aside>
     <main><header><h2>{page==='plugins'?'配置与插件':sections.find(([id])=>id===page)?.[1]}</h2><button className="icon" title="关闭设置" onClick={close}><X/></button></header>
       {page==='omp'?<OmpPreferences initialSearch={initialSearch}/>:<div className="pf-scroll" key={page}>
       {page==='general'&&options&&<><h3>外观</h3><Row name="默认主题" desc="项目和会话可以单独指定主题。"><div className="pf-choices">{[['system',Monitor,'跟随系统'],['light',Sun,'浅色'],['dark',Moon,'深色']].map(([key,I,t])=><button aria-pressed={defaultTheme===key} key={key} onClick={()=>applyTheme(key)}><I/>{t}</button>)}</div></Row>
@@ -345,6 +346,7 @@ export default function Preferences({tree,sources,visibleSources,setSourcePrefs,
         <LocalOptions Row={Row}/><Shortcuts Row={Row} toast={toast}/></>}
       {page==='title'&&<TitleSettings {...{session,info}}/>}
       {page==='services'&&<McpServices key={session?.id} {...{session,openTab,toast,choose}}/>}
+      {page==='magpie'&&info.standalone&&<MagpieSettings pretty={pretty}/>}
       {(page==='plugins'||page==='scopes')&&<ScopeSettings defaultWork={info.defaultWork || info.home} projects={tree?.nodes} {...{session,toast,openTab,Toggle}}
         initialScope={page==='plugins'?(session?.source==='omp'?'session':'global'):initialScope} initialSection={page==='plugins'?'plugins':initialSection}
         titleSettings={<TitleSettings {...{session,info}} openSettings={()=>choose('title')}/>}/>}

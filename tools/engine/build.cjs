@@ -45,6 +45,7 @@ function assemble(stage) {
   const pkg=pack.application(root,stage,copy,release)
   if(sync && args.includes('--test-ui'))fs.cpSync(path.join(stage,'dist-v2'),path.join(root,'dist-v2'),{recursive:true})
   pack.plugins(root,copy,release)
+  require('./magpie-plugins.cjs').stage(stage)
   // Profile sharing reads YAML in the desktop process, also on existing local installs.
   const yaml='node_modules/yaml'
   copy(yaml,yaml,file=>{
