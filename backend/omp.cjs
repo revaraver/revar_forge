@@ -9,6 +9,7 @@ const CompactQueue = require('./compact-queue.cjs')
 const {gatewayModels,gatewayDepths,managedDepths,withDepths} = require('./effort.mjs')
 const {titleInput,titleUserText}=require('./forge-title.ts')
 const {paths,engineEnv} = require('./engine.cjs')
+const {agentDirectories} = require('./agent-environment.cjs')
 const { locateRewind, journalMessages } = require('./history-pages.cjs')
 const { promisify, stripVTControlCharacters } = require('node:util')
 
@@ -886,13 +887,14 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     if(restoreModel)args.push('--model',`${restoreModel.provider}/${restoreModel.id}`)
     // --thinking outranks even a manual choice saved on the active branch.
     // SQLite also opens brand-new, header-only conversations with --resume.
-    const env={...engineEnv(),...plugin.env,FORGE_CHANGE_WORKER:id,FORGE_APPROVAL_MODE:config.approvalMode||'yolo',COMFY_SESSION_ID:sid,COMFY_WORKSPACE:config.pluginDirs?.work||cwd}
+    const env={...engineEnv(),...agentDirectories(agent,dataDir),...plugin.env,
+      FORGE_CHANGE_WORKER:id,FORGE_APPROVAL_MODE:config.approvalMode||'yolo',
+      COMFY_SESSION_ID:sid,COMFY_WORKSPACE:plugin.env.FORGE_PLUGIN_WORK_DIR||cwd}
     delete env.FORGE_DEFAULT_EFFORT
     if(!captain && start && config.thinkingLevel && (!start.resume || scopes.isEmptyJournal(start.journal,sid))) {
       if (!managedDepths.includes(config.thinkingLevel)) args.push('--thinking',config.thinkingLevel)
       env.FORGE_DEFAULT_EFFORT=config.thinkingLevel
     }
-    env.FORGE_DATA=dataDir
     env.FORGE_COMPACTION_MODEL=config.compactionModel || 'parent'
     env.FORGE_COMPACTION_EFFORT=config.compactionThinkingLevel || ''
     if(captain)env.FORGE_FUSE_CAPTAIN='1'

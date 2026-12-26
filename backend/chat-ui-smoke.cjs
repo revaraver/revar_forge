@@ -19,6 +19,7 @@ function seedArchive(root,sid,messages) {
 
 async function test() {
   const original = process.cwd(), base = fs.mkdtempSync(path.join(os.tmpdir(),'forge-contact-'))
+  const screenshot = process.env.FORGE_CHAT_SCREENSHOT && path.resolve(process.env.FORGE_CHAT_SCREENSHOT)
   const dataDir = path.join(base,'data'), cwd = path.join(base,'project'), id = randomUUID()
   const archiveId = randomUUID(), archivePrompt = `请查询 ${archiveId} 的历史`
   const archived = [{role:'user',text:'归档中的问题'},{role:'assistant',text:`归档答复 ${randomUUID()}`}]
@@ -97,6 +98,7 @@ async function test() {
       TEMP:base,TMP:base,XDG_CONFIG_HOME:base,XDG_CACHE_HOME:base})
     server.listen(0,'127.0.0.1');await once(server,'listening')
     privateProfile(base,cwd,dataDir,server.address().port)
+    if (process.argv.includes('--installed')) fs.writeFileSync(path.join(dataDir,'scopes.json'),JSON.stringify({global:{approvalMode:'yolo'},projects:{},sessions:{},templates:[]}))
     // privateProfile clears inherited archive settings. Both children must see the fixture.
     process.env.FORGE_AGY_ARCHIVE = path.join(base,'archive')
     seedArchive(process.env.FORGE_AGY_ARCHIVE,archiveId,archived)
@@ -143,23 +145,35 @@ async function test() {
     const prompt='SOURCE_CREATE 新开对话并联系它'
     await input.fill(prompt);await input.press('Enter')
     await chat.getByText('SOURCE_DONE',{exact:true}).first().waitFor({timeout:30000})
-    async function checkCount(role,content){
+    async function checkFooter(role,content){
       const row=chat.locator('.oc-message.oc-'+role).filter({hasText:content}).first()
       const fork=row.locator('button[title="从此处创建分支"]')
       const expected=content.replace(/\s/g,'').length
       const count=row.locator('.oc-message-actions').getByText(new RegExp(`^${expected}\\s*字$`))
       await count.waitFor();await fork.waitFor()
-      const [a,b]=await Promise.all([fork.boundingBox(),count.boundingBox()])
-      assert(b.x>=a.x+a.width-1 && Math.abs(a.y+a.height/2-b.y-b.height/2)<3,`${role} count must follow Fork on the same line`)
+      await row.locator(role==='user'?'.ot-undo':'.ot-undo-answer').waitFor()
+      const visible=await row.evaluate(el=>{
+        if(el.closest('.ot-unit').matches(':hover,:focus-within')) throw Error('检查消息操作时鼠标和焦点应在消息外')
+        return [...el.querySelectorAll('.oc-message-actions button')]
+          .filter(button=>button.querySelector('svg')?.checkVisibility({opacityProperty:true,visibilityProperty:true}))
+          .map(button=>({title:button.title, ...button.getBoundingClientRect().toJSON()}))
+      })
+      assert.deepEqual(visible.map(button=>button.title),['复制','从此处创建分支','收藏消息',role==='user'?'回到这条消息之前':'回到这条回复之后'],content)
+      for(let i=1;i<visible.length;i++){
+        const gap=visible[i].left-visible[i-1].right
+        assert(gap>=0 && gap<=4 && visible[i].top===visible[0].top,`${role} actions separated by ${gap}px`)
+      }
+      const a=visible.at(-1),b=await count.boundingBox()
+      assert(Math.abs(a.y+a.height/2-b.y-b.height/2)<3,`${role} count must follow actions on the same line`)
       assert(await count.evaluate(el=>el.checkVisibility({opacityProperty:true,visibilityProperty:true})))
       const time=row.locator('.oc-message-actions time')
       assert(await time.evaluate(el=>el.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
         el.innerText.endsWith(' · '+new Date(el.dateTime).toTimeString().slice(0,8))))
       const clock=await time.boundingBox()
-      assert(clock.x>=a.x+a.width-1 && clock.x+clock.width<=b.x+1 && Math.abs(clock.y-b.y)<3,`${role} relative and exact time before count`)
+      assert(clock.x>=a.right+6 && clock.x+clock.width<=b.x && Math.abs(clock.y-b.y)<3,`${role} relative and exact time before count`)
     }
-    await checkCount('user',prompt)
-    await checkCount('assistant','SOURCE_DONE')
+    await checkFooter('user',prompt)
+    await checkFooter('assistant','SOURCE_DONE')
     await input.fill('未发送的草稿')
     const link = chat.locator('.oc-tool-line').getByRole('link',{name:'查看对话'}).first()
     for (let i=0;i<3 && !await link.count();i++) await chat.locator('.ot-process[aria-expanded="false"]').first().click()
@@ -174,13 +188,22 @@ async function test() {
     await input.fill('SOURCE_REOPEN 先读历史再继续联系刚才的对话');await input.press('Enter')
     await chat.getByText('REOPENED_DONE',{exact:true}).first().waitFor({timeout:25000})
     assert.deepEqual(order,['MESSAGE','STEER','QUEUE','REOPEN']);assert.deepEqual(errors,[])
-    await checkCount('assistant','SOURCE_DONE')
-    await checkCount('user',prompt)
+    await page.mouse.move(0,0)
+    await checkFooter('assistant','SOURCE_DONE')
+    await checkFooter('user',prompt)
+    await checkFooter('assistant','REOPENED_DONE')
+    const previous=chat.locator('.oc-assistant').filter({hasText:'SOURCE_DONE'}).first().locator('.oc-message-actions')
+    const before=await previous.boundingBox()
+    await previous.hover()
+    assert(await previous.locator('button').evaluateAll(buttons=>buttons.every(button=>button.checkVisibility({opacityProperty:true,visibilityProperty:true}))))
+    assert.deepEqual(await previous.boundingBox(),before)
+    await page.mouse.move(0,0)
+    if (screenshot) await chat.locator('.ot-scroll').screenshot({path:screenshot,animations:'disabled'})
 
     await page.evaluate(target=>window.forge.call('release',{id:target}),target)
     await checkArchive()
     assert.deepEqual(order,['MESSAGE','STEER','QUEUE','REOPEN'])
-    console.log('User and assistant character counts visible beside Fork, including previous turns')
+    console.log('Message actions, times and counts visible without hover, including previous turns')
     console.log('Chat UI OK: create, busy steer + queue, wait, links, draft, read history with no target worker, offline resume by ID')
   } catch(e) {throw error || (errors.length ? Error(errors[0]) : e)}
   finally {
@@ -193,5 +216,5 @@ async function test() {
     }
   }
 }
-if (process.versions.electron) require('./smoke-host.cjs').start({standalone:true})
+if (process.versions.electron) require('./smoke-host.cjs').start(process.env.FORGE_UPDATE_SMOKE_ROOT?{release:true,releaseRoot:process.env.FORGE_UPDATE_SMOKE_ROOT}:{standalone:true})
 else test().catch(e=>{console.error(e.stack.slice(0,1100));process.exitCode=1})

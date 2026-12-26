@@ -224,6 +224,7 @@ function StartupPermissions({administrator,change,toast}){
   const status=useProcessPermissions()
   const [pending,wait]=useState(false)
   const mismatch=[status?.desktop,status?.broker].some(p=>typeof p?.elevated==='boolean'&&p.elevated!==administrator)
+  const uacDisabled=status?.desktop?.uacDisabled
   async function save(value){
     wait(true)
     try{await change('administrator',value==='administrator')}finally{wait(false)}
@@ -233,15 +234,15 @@ function StartupPermissions({administrator,change,toast}){
     try{await call('requestDesktopAction',{action:'restartAll'})}catch(e){toast(e)}finally{wait(false)}
   }
   return <><h3>运行权限</h3>
-    <Row name="启动权限" desc="默认使用普通权限，兼容更多输入法。选择管理员权限后，Windows 可能会请求授权。新启动的后台继承桌面端权限，命令和终端继承后台权限。">
-      <select aria-label="启动权限" disabled={pending} value={administrator?'administrator':'ordinary'} onChange={e=>save(e.target.value)}>
-        <option value="ordinary">普通权限（默认）</option><option value="administrator">管理员权限</option>
+    <Row name="启动权限" desc={uacDisabled?'Windows 用户账户控制（UAC）已关闭。Forge 沿用系统授予的权限，重新开启 UAC 后恢复原启动偏好。':'默认使用普通权限，兼容更多输入法。选择管理员权限后，Windows 可能会请求授权。新启动的后台继承桌面端权限，命令和终端继承后台权限。'}>
+      <select aria-label="启动权限" disabled={!status||pending||uacDisabled} value={uacDisabled?'system':administrator?'administrator':'ordinary'} onChange={e=>save(e.target.value)}>
+        {uacDisabled?<option value="system">跟随系统</option>:<><option value="ordinary">普通权限（默认）</option><option value="administrator">管理员权限</option></>}
       </select>
     </Row>
     <ProcessPermissions status={status}/>
-    <Row name={mismatch?'当前权限与启动设置不同':'应用启动设置'} desc={<>更改不会中断任务，完整重启后生效。有任务时可选择等待空闲。{!administrator&&'在 Windows 中手动选择「以管理员身份运行」会覆盖普通权限。若每次都提权，请检查快捷方式和兼容性设置。'}</>}>
+    {status&&!uacDisabled&&<Row name={mismatch?'当前权限与启动设置不同':'应用启动设置'} desc={<>更改不会中断任务，完整重启后生效。有任务时可选择等待空闲。{!administrator&&'在 Windows 中手动选择「以管理员身份运行」会覆盖普通权限。若每次都提权，请检查快捷方式和兼容性设置。'}</>}>
       <button className="minor" disabled={pending} onClick={restart}><RefreshCw/>完整重启</button>
-    </Row>
+    </Row>}
   </>
 }
 function Health({session,info,toast}){

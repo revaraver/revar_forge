@@ -17,6 +17,19 @@ function run(script,env=process.env){
   if(result.status!==0)throw Error(result.stderr.trim()||'Windows 权限请求失败')
   return result.stdout.trim()
 }
+// Only an explicit EnableLUA=0 disables switching. Suppressed consent prompts
+// (ConsentPromptBehaviorAdmin=0) still leave split tokens available.
+let disabled
+function uacDisabled(){
+  if(process.platform!=='win32'||!path.isAbsolute(process.env.SystemRoot||''))return false
+  if(disabled===undefined){
+    const key=String.raw`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
+    const {status,stdout}=spawnSync(path.join(process.env.SystemRoot,'System32','reg.exe'),['query',key,'/v','EnableLUA','/reg:64'],
+      {windowsHide:true,encoding:'utf8',timeout:2000})
+    disabled=status===0&&/^\s*EnableLUA\s+REG_DWORD\s+0x0+\s*$/im.test(stdout)
+  }
+  return disabled
+}
 let administrator
 function isAdministrator(){
   if(process.platform!=='win32')return false
@@ -45,13 +58,14 @@ function requestAdministrator(exe,storage){
 $child.Id`,{...process.env,FORGE_LAUNCH_EXE:exe,FORGE_LAUNCH_ARG:argument('administrator',storage)})
   if(!/^[1-9]\d*$/.test(pid))throw Error('未能确认管理员进程已启动')
 }
-function redirectStartup(runtime,request,{proc=process,check=isAdministrator,elevate=requestAdministrator}={}){
+function redirectStartup(runtime,request,{proc=process,check=isAdministrator,elevate=requestAdministrator,disabled=uacDisabled}={}){
   // The updater authenticates the exact PID it launched and owns its token.
   if(proc.platform!=='win32'||proc.env.FORGE_UPDATE_TOKEN)return false
   if(!request&&!wantsAdministrator(runtime.dataDir))return false
+  if(disabled())return false
   try{
     if(request==='normal'){
-      if(check())throw Error('当前仍为管理员权限，请检查 Windows 兼容性设置。')
+      if(check())throw Error('Windows 启动的新进程仍为管理员权限。请检查用户账户控制（UAC）和程序兼容性设置。')
       return false
     }
     if(check())return false
@@ -65,6 +79,13 @@ function redirectStartup(runtime,request,{proc=process,check=isAdministrator,ele
     proc.forgeShellFallback={permission:true,reason,log}
     return false
   }
+}
+
+function shouldRelaunchNormal(administrator,disabled=uacDisabled,check=isAdministrator){
+  return !administrator&&!disabled()&&check()
+}
+function temporaryElevation(disabled=uacDisabled,check=isAdministrator){
+  return process.platform==='win32'&&!disabled()&&!check()
 }
 
 // Use the interactive desktop's Explorer COM object. ShellExecute on a new
@@ -121,4 +142,4 @@ async function relaunchNormal(){
     child.once('close',()=>clearTimeout(timer))
   })
 }
-module.exports={isAdministrator,wantsAdministrator,argument,consumeRequest,redirectStartup,relaunchNormal,explorer}
+module.exports={isAdministrator,uacDisabled,wantsAdministrator,argument,consumeRequest,redirectStartup,shouldRelaunchNormal,temporaryElevation,relaunchNormal,explorer}

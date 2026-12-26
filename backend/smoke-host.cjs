@@ -42,7 +42,7 @@ const silentWindow=new Proxy(BrowserWindow,{
     return win
   }
 })
-function start({standalone=false,release=false}={}){
+function start({standalone=false,release=false,releaseRoot=path.resolve(__dirname,'../.forge-runtime-release/revar_forge')}={}){
   const fail=()=>{
     console.error('Hidden Electron fixture attempted to show or focus a native window')
     app.exit(1)
@@ -54,7 +54,7 @@ function start({standalone=false,release=false}={}){
   // Scope the substitute to the desktop entry. Playwright still uses the native
   // BrowserWindow class to enumerate windows and attach to the real webContents.
   const filename=standalone?require.resolve('../.forge-runtime-standalone/desktop.cjs')
-    :release?require.resolve('../.forge-runtime-release/revar_forge/desktop.cjs'):require.resolve('../desktop.cjs')
+    :release?require.resolve(path.join(releaseRoot,'desktop.cjs')):require.resolve('../desktop.cjs')
   if(standalone||release){
     if(process.env.FORGE_PRIVATE_ROOT!==HOME)throw Error('独立版测试目录不匹配')
     // Older fixtures inherit the user's environment. Never open their Hermes database.

@@ -107,7 +107,7 @@ async function worker(cwd, {platform='win32', startupExit}={}) {
       spawn(){queueMicrotask(()=>startupExit ? child.emit('close',startupExit) : frame({type:'ready'}));return child}
     },
     './scopes.cjs':{resolve:()=>({}),args:()=>[]},
-    './plugins.cjs':{workerOptions:()=>({})},
+    './plugins.cjs':{workerOptions:()=>({args:[],env:{}})},
     './job-bridge.cjs':()=>({close(){}})
   })({broadcast(event){if(event.type==='worker' && event.closed)closed=event},dataDir:cwd,modes:new Map(),isShuttingDown:()=>stopping})
   const connect=()=>api.connect({id,sid,cwd})

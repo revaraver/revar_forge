@@ -138,20 +138,17 @@
 .oc-job-notice svg { width: 15px; height: 15px; }
 .oc-job-notice[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
 .oc-job-notice + .oc-plain { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
-.oc-message-actions { --action-size: 26px; --action-gap: 2px; display: flex; align-items: center; flex-wrap: wrap; gap: var(--action-gap); color: var(--muted); margin: 4px -4px 0; }
-.oc-user .oc-message-actions { justify-content: flex-end; margin-top: 2px; min-height: 22px; }
-.oc-user .oc-message-actions button.icon { width: 22px; height: 22px; }
-.oc-message-meta { display: inline-flex; align-items: center; flex-wrap: wrap; }
+.oc-message-actions { --action-size: 26px; --action-gap: 2px; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); margin-top: 4px; max-width: 100%; }
+.oc-user .oc-message-actions { --action-size: 22px; justify-content: flex-end; margin-top: 2px; }
+.oc-message-buttons { display: inline-flex; flex: none; gap: var(--action-gap); }
+.oc-message-buttons:empty { display: none; }
+.oc-message-actions button.icon { width: var(--action-size); height: var(--action-size); }
+.oc-assistant .oc-message-buttons { min-width: calc(4 * var(--action-size) + 3 * var(--action-gap)); }
+.oc-message-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
 .oc-user .oc-message-meta { justify-content: flex-end; }
-.oc-message-actions time, .oc-reply-progress, .oc-message-count { font-size: calc(var(--ui-size) - 2px); padding: 0 5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.oc-message-actions time, .oc-reply-progress, .oc-message-count { font-size: calc(var(--ui-size) - 2px); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .oc-message-count { user-select: none; }
 .oc-message-meta time + .oc-message-count::before { content: '·'; margin-right: 8px; }
-.oc-message:not(.oc-assistant:last-of-type):not(:hover):not(:focus-within) .oc-message-actions { --oc-action-opacity: 0; }
-.oc-user:not(:hover):not(:focus-within) .oc-message-actions { --oc-action-opacity: 0; }
-.oc-message .oc-message-actions button { opacity: var(--oc-action-opacity, 1); transition: opacity .15s, background-color .13s, color .13s; }
-.oc-message .oc-message-actions button:disabled { opacity: var(--oc-action-opacity, .48); }
-.oc-message-actions button.icon { width: var(--action-size); height: var(--action-size); }
-.oc-assistant .oc-message-actions > button.icon:only-of-type:has(+ .oc-message-meta) { margin-inline-end: calc(var(--action-size) + var(--action-gap)); }
 .oc-image { padding: 0; max-width: 100%; margin-top: 6px; cursor: zoom-in; overflow: hidden; }
 .oc-image img { display: block; max-width: 100%; max-height: 165px; }
 .oc-image-lightbox { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 32px; background: color-mix(in srgb, #000 78%, transparent); cursor: zoom-out; }

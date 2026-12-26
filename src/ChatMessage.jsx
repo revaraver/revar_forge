@@ -550,13 +550,14 @@ function UserBubbleBody({ children, text }) {
   </div>
 }
 
-export const ChatMessage = memo(function ChatMessage({ message: m, streaming, animate, liveReply, inlineProgress, footerSlot, resultMap, active, openTab, selectedDiffKey, onOpenDiffReview, onFork, onInherit, readonly, disabled, revealMatch, process, onExpand }) {
+export const ChatMessage = memo(function ChatMessage({ message: m, streaming, animate, liveReply, inlineProgress, footerSlot, actions, duration, resultMap, active, openTab, selectedDiffKey, onOpenDiffReview, onFork, onInherit, readonly, disabled, revealMatch, process, onExpand }) {
   const [showNotice, setShowNotice] = useState(false)
   const user = m.role === 'user' && m.attribution !== 'agent'
   const body = useMemo(() => user || m.role === 'assistant' ? prepareText(m,user) : null, [m,user])
-  if (m.role === 'toolResult') return <ToolCard result={m} openTab={openTab} selectedDiffKey={selectedDiffKey} onOpenDiffReview={onOpenDiffReview} reveal={revealMatch === 0} process={process} onExpand={onExpand}/>
+  const compactActions = () => actions && <div className="oc-message-actions">{actions}{duration}</div>
+  if (m.role === 'toolResult') return <><ToolCard result={m} openTab={openTab} selectedDiffKey={selectedDiffKey} onOpenDiffReview={onOpenDiffReview} reveal={revealMatch === 0} process={process} onExpand={onExpand}/>{compactActions()}</>
   const mentions = mentionFiles(m)
-  if (Array.isArray(mentions)) return <div className="oc-mention-files">{mentions.filter(f => typeof f?.path === 'string').map((file, index) => {
+  if (Array.isArray(mentions)) return <><div className="oc-mention-files">{mentions.filter(f => typeof f?.path === 'string').map((file, index) => {
     const image = file.video?.preview || file.image
     const kind = file.video ? (image?.data ? '视频预览' : '视频') : file.audio ? '音频' : file.image ? '图片' : '文件'
     const meta = file.video?.metadata || file.video || file.audio
@@ -568,7 +569,7 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
       {file.skippedReason && <span className="oc-error">{file.skippedReason === 'tooLarge' ? '文件过大，OMP 已跳过' : 'OMP 未能读取此附件'} {file.content?.slice(0, 160)}</span>}
       {typeof image?.data === 'string' && <Image block={image} path={file.path}/>}
     </div>
-  })}</div>
+  })}</div>{compactActions()}</>
   const text = messageText(m)
   const content = body?.content ?? blocks(m)
   const stamp = m.timestamp ? new Date(m.timestamp) : null
@@ -614,15 +615,19 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
     </div>}
     {user ? <UserBubbleBody text={text}>{innerBody}</UserBubbleBody> : <div className="oc-body">{innerBody}</div>}
     {footerSlot}
-    {hasText && (!notice || noticeOpen) && <div className="oc-message-actions">
-      {text && <CopyButton text={text}/>}
-      {!readonly && onFork && <button className="icon" title="从此处创建分支" disabled={disabled} onClick={() => onFork(m)}><GitFork/></button>}
-      {readonly && onInherit && text && <button className="icon" title="从此消息继续" onClick={() => onInherit(text)}><CornerUpRight/></button>}
+    {hasText && (!notice || noticeOpen) ? <div className="oc-message-actions">
+      <span className="oc-message-buttons">
+        {text && <CopyButton text={text}/>}
+        {!readonly && onFork && <button className="icon" title="从此处创建分支" disabled={disabled} onClick={() => onFork(m)}><GitFork/></button>}
+        {readonly && onInherit && text && <button className="icon" title="从此消息继续" onClick={() => onInherit(text)}><CornerUpRight/></button>}
+        {actions}
+      </span>
       {liveReply && inlineProgress && <span className="oc-reply-progress ot-shimmer" role="status">{streaming ? '正在回复' : '正在处理'}</span>}
       <span className="oc-message-meta">
         {title && <RelativeTime stamp={stamp} title={title}/>}
         {body?.count != null && <span className="oc-message-count" title="统计正文中的非空白字符，含标点。不计思考、工具和附件内容。">{body.count} 字</span>}
+        {duration}
       </span>
-    </div>}
+    </div> : compactActions()}
   </article>
 })

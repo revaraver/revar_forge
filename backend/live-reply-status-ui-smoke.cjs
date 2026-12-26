@@ -43,6 +43,9 @@ async function replay(app,page,worker){
   await stop.waitFor()
   const user=await stamp(question)
   assert.equal(user[1],'刚刚')
+  const undo=question.locator('.ot-undo')
+  assert(await undo.evaluate(button=>button.disabled && Number(getComputedStyle(button).opacity)<1 &&
+    button.checkVisibility({opacityProperty:true,visibilityProperty:true})),'忙时回退应常显、置灰且不可用')
   async function checkTimes(){
     assert.deepEqual(await stamp(history),previous,'previous answer time changed')
     assert.deepEqual(await stamp(question),user,'current question time changed')
@@ -86,10 +89,12 @@ async function replay(app,page,worker){
   assert.equal(await chat.locator('.oc-status,.ot-shimmer').count(),0,'status remained after settlement')
   assert(await assistant(final).getByTitle('从此处创建分支').isEnabled())
   const footer=label=>assistant(label).locator('.oc-message-actions')
-  assert.equal(await footer(first).locator('button').count(),1)
+  assert.deepEqual(await footer(first).locator('button').evaluateAll(buttons=>buttons.map(button=>button.title)),['复制','收藏消息'])
   const timeLeft=label=>footer(label).locator('time').evaluate(el=>el.getBoundingClientRect().left)
-  assert.equal(await timeLeft(first),await timeLeft(final),'只有复制按钮时，时间应与可创建分支的答复对齐')
+  assert.equal(await timeLeft(first),await timeLeft(final),'中间回复与可创建分支的答复时间应对齐')
   await emit({...worker,type:'worker',busy:false})
+  await question.locator('.ot-undo:enabled').waitFor()
+  assert(await undo.evaluate(button=>getComputedStyle(button).opacity==='1'),'空闲后回退应恢复正常亮度')
   await rpc({type:'agent_start'})
   await message({role:'user',attribution:'user',content:'再看一次'})
   await message(answer('等待最后一项任务'))
@@ -149,5 +154,5 @@ async function test(){
     }
   }
 }
-if(process.versions.electron)require('./smoke-host.cjs').start({standalone:true})
+if(process.versions.electron)require('./smoke-host.cjs').start(process.env.FORGE_UPDATE_SMOKE_ROOT?{release:true,releaseRoot:process.env.FORGE_UPDATE_SMOKE_ROOT}:{standalone:true})
 else test().catch(error=>{console.error(error.stack);process.exitCode=1})

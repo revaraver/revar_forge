@@ -8,20 +8,8 @@
 .ot-unit[data-located]:has([data-outline-hit]) { background: none; }
 .ot-unit[data-located] [data-outline-hit] { box-shadow: -2px 0 0 var(--accent); padding-left: 8px; background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 4px; }
 .ot-question:not(:first-child) { margin-top: 16px; }
-.ot-unit:not(:last-child) .oc-assistant:not(:hover):not(:focus-within) .oc-message-actions { --oc-action-opacity: 0; }
-.ot-actions { display: flex; align-items: center; position: absolute; right: 0; bottom: 2px; color: var(--muted); gap: 2px; }
-.ot-actions.ot-user-actions { bottom: 1px; }
-.ot-question .oc-message-actions { margin-right: 48px; }
-.ot-user-actions button.icon { width: 22px; height: 22px; }
-.ot-actions button.icon { width: 25px; height: 26px; }
-.ot-actions svg, .ot-directory svg { width: 15px; height: 15px; }
-.ot-actions button:not([aria-pressed=true]) { opacity: 0; transition: opacity .15s; }
-.ot-unit:is(:hover,:focus-within) .ot-actions button { opacity: 1; }
-.ot-actions .ot-bookmark[aria-pressed=true], .ot-navigation button[aria-pressed=true] { color: var(--accent); }
-.ot-content:has(.oc-message-actions) .oc-assistant .oc-message-actions { padding-right: 54px; }
-.ot-content:has(> .ot-actions .ot-time) .oc-assistant .oc-message-actions { padding-right: 146px; }
-.ot-content:not(:has(.oc-message-actions)) > .ot-actions { top: 1px; bottom: auto; }
-.ot-content:not(:has(.oc-message-actions)):has(.ot-actions) { padding-right: 26px; }
+.ot-directory svg { width: 15px; height: 15px; }
+.oc-message-actions .ot-bookmark[aria-pressed=true], .ot-navigation button[aria-pressed=true] { color: var(--accent); }
 .ot-process, .ot-time, .ot-process .oc-error, .ot-pending { display: inline-flex; align-items: center; gap: 4px; }
 .ot-process .ot-time { font-size: inherit; }
 .ot-time { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -241,18 +229,9 @@
 ::highlight(forge-current) { background: #ffc233; color: #241600; }
 .ot-excerpt { margin: 5px 0 12px; border-left: 2px solid var(--accent); padding: 6px 10px; background: var(--side); color: var(--muted); font: 12px/1.6 var(--oc-mono); white-space: pre-wrap; }
 .ot-excerpt mark { background: #ffc233; color: #241600; border-radius: 2px; }
-@container conversation (max-width: 500px) {
-  .ot-content:has(> .ot-actions .ot-time) .oc-assistant .oc-message-actions { padding-right: 0; }
-  .ot-content:has(.oc-message-actions) > .ot-actions:has(.ot-time) { position: static; justify-content: flex-end; }
-}
-@container conversation (max-width: 200px) {
-  .ot-question .oc-user .oc-message-actions { margin-right: 0; }
-  .ot-question .ot-content > .ot-user-actions { position: static; justify-content: flex-end; }
-}
 @container conversation (width < 430px) {
   .ot-navigation { padding-inline: 6px; }
   .ot-child { margin-left: 4px; padding-left: 8px; }
-  .ot-actions .ot-time { max-width: 80px; white-space: normal; line-height: 1.2; }
   .ot-process { gap: 5px; }
   .ot-tabs { gap: 1px; }
   .ot-tabs button { padding-inline: 4px; }

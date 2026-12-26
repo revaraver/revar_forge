@@ -420,7 +420,7 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       {timeline.goToReply && <button className="oc-reply-start" title="回到最新回复开头" aria-label="回到最新回复开头" disabled={timeline.seekingReply} onClick={timeline.goToReply}>
         {timeline.seekingReply ? <LoaderCircle className="oc-spin"/> : <ArrowUp/>}
       </button>}
-      {above && !empty && <button className="oc-jump" title="回到底部" onClick={jump}><ArrowDown/></button>}
+      {above && !empty && <button className="oc-jump" title="回到底部" onClick={timeline.nested.jumpToBottom}><ArrowDown/></button>}
       {empty && <div className="oc-welcome"><h1>新会话</h1><a href="#" data-forge-ref={cwd} title={cwd}><FolderOpen/>{cwd}</a></div>}
       {pending && <ChatDialog key={pending.id} request={pending} count={offline ? startupDialogs.length : store.pending.length} respond={respond} toast={toast}/>}
       {!readonly && store.failed && <div className="oc-notice" role="alert">OMP 会话连接已断开，未重发消息。<button className="minor" onClick={()=>window.forge.emit({type:'reload',id})}>重新连接</button></div>}

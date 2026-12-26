@@ -14,6 +14,9 @@ contextBridge.executeInMainWorld({func:()=>{
     localStorage.setItem('cm_selected_session_'+conversationId,query.get('selectedSession')||conversationId);
   }
 }});
+ipcRenderer.on('forge-theme',(_,theme)=>{
+  if(theme==='dark'||theme==='light'||theme==='system')document.documentElement.dataset.forgeTheme=theme;
+});
 // The visible Forge title can be a local rename, newer than the saved journal.
 ipcRenderer.on('forge-monitor-title',(_,title)=>{
   if(new URLSearchParams(location.search).has('monitor')&&typeof title==='string'){

@@ -7,7 +7,8 @@ const vm=require('node:vm')
 const {spawnSync}=require('node:child_process')
 const {createHash}=require('node:crypto')
 const {swap,pending}=require('./sync-shell.cjs')
-const {argument,redirectStartup,consumeRequest}=require('../../backend/launch-permission.cjs')
+const {argument,redirectStartup,consumeRequest,shouldRelaunchNormal,temporaryElevation}=require('../../backend/launch-permission.cjs')
+const enabled=()=>false
 
 function fixture(t){
   const dataDir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'forge permissions '))
@@ -18,10 +19,45 @@ function fixture(t){
   return {runtime,proc,save}
 }
 
+test('仅系统明确关闭 UAC 才跳过切换，静默提权、查询失败和未知值保留原流程',()=>{
+  const load=vm.compileFunction(fs.readFileSync(require.resolve('../../backend/launch-permission.cjs'),'utf8'),['require','process','module'])
+  for(const [status,stdout,off] of [[0,'  EnableLUA    REG_DWORD    0x0\r\n',true],[0,'EnableLUA REG_DWORD 0x1',false],
+    [0,'ConsentPromptBehaviorAdmin REG_DWORD 0x0',false],[1,'EnableLUA REG_DWORD 0x0',false],[0,'',false],[0,'EnableLUA REG_DWORD 0x01',false]]){
+    const mod={}
+    load(name=>name==='node:child_process'?{spawnSync:()=>({status,stdout})}:require(name),{platform:'win32',env:{SystemRoot:path.resolve('Windows')}},mod)
+    assert.equal(mod.exports.uacDisabled(),off,stdout)
+    assert.equal(mod.exports.shouldRelaunchNormal(false,undefined,()=>true),!off)
+    assert.equal(mod.exports.temporaryElevation(undefined,()=>false),!off)
+  }
+})
+
+test('UAC 关闭时普通、管理员及旧进程重启请求均沿用现有权限，不触发兜底或修改偏好',t=>{
+  const {runtime,proc,save}=fixture(t)
+  const disabled=()=>true,unexpected=()=>assert.fail('不应发起权限检查或切换')
+  for(const admin of [false,true]){
+    save(admin)
+    for(const request of [undefined,'normal','administrator']){
+      assert.equal(redirectStartup(runtime,request,{proc,disabled,check:unexpected,elevate:unexpected}),false)
+      assert.equal(proc.forgeShellFallback,undefined)
+    }
+    assert.equal(shouldRelaunchNormal(admin,disabled,unexpected),false)
+    assert.equal(temporaryElevation(disabled,unexpected),false)
+    assert.deepEqual(fs.readdirSync(runtime.dataDir),['desktop-options.json'])
+    assert.equal(JSON.parse(fs.readFileSync(path.join(runtime.dataDir,'desktop-options.json'))).administrator,admin)
+  }
+})
+
+test('UAC 开启时只为需要降权的完整重启交给资源管理器',()=>{
+  assert.equal(shouldRelaunchNormal(true,enabled,()=>true),false)
+  assert.equal(shouldRelaunchNormal(false,enabled,()=>true),true)
+  assert.equal(shouldRelaunchNormal(false,enabled,()=>false),false)
+  assert.equal(temporaryElevation(enabled,()=>true),false)
+})
+
 test('仅显式开启且当前没有管理员权限时转交，右键管理员和更新进程保留原 PID',t=>{
   const {runtime,proc,save}=fixture(t)
   const calls=[]
-  const launch=(admin=false)=>redirectStartup(runtime,undefined,{proc,check:()=>{calls.push('check');return admin},elevate:(...args)=>calls.push(args)})
+  const launch=(admin=false)=>redirectStartup(runtime,undefined,{proc,disabled:enabled,check:()=>{calls.push('check');return admin},elevate:(...args)=>calls.push(args)})
   for(const value of [undefined,null,'true',false,1]){
     save(value)
     assert.equal(launch(),false)
@@ -54,7 +90,7 @@ test('拒绝授权或交接权限不符时只尝试一次，保留桌面和诊�
   save(true)
   let attempts=0
   const elevate=()=>{attempts++;throw Error('已取消')}
-  assert.equal(redirectStartup(runtime,undefined,{proc,check:()=>false,elevate}),false)
+  assert.equal(redirectStartup(runtime,undefined,{proc,disabled:enabled,check:()=>false,elevate}),false)
   assert.match(proc.forgeShellFallback.reason,/已取消/)
   for(const level of ['administrator','normal']){
     delete proc.forgeShellFallback
@@ -62,7 +98,7 @@ test('拒绝授权或交接权限不符时只尝试一次，保留桌面和诊�
     const request=consumeRequest(proc)
     assert.equal(proc.env.FORGE_PRIVATE_ROOT,runtime.storage)
     assert.deepEqual(proc.argv,[proc.execPath,'--other'])
-    assert.equal(redirectStartup(runtime,request,{proc,check:()=>level==='normal',elevate}),false)
+    assert.equal(redirectStartup(runtime,request,{proc,disabled:enabled,check:()=>level==='normal',elevate}),false)
     assert.equal(proc.forgeShellFallback.permission,true)
     assert.equal(fs.readFileSync(proc.forgeShellFallback.log,'utf8'),proc.forgeShellFallback.reason)
   }

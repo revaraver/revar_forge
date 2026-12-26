@@ -64,6 +64,19 @@ test('正式版仅交接已下载的快照，退出时保留给助手，数据�
   await assert.rejects(up.apply(),/没有可安装/)
 })
 
+test('下载期间同步了本机改动，安装就绪时提示覆盖风险',async t=>{
+  const {options}=fixture(t)
+  const up=createUpdate({...options,unpack:args=>{
+    markLocal(options)
+    return options.unpack(args)
+  }})
+  t.after(()=>up.close())
+  assert.equal((await up.run('check')).localBuild,false)
+  const ready=await up.run('download')
+  assert.equal(ready.stage,'ready')
+  assert.equal(ready.localBuild,true)
+})
+
 test('交接失败仍可撤销，撤销仅移除当次下载目录',async t=>{
   const f=fixture(t),up=createUpdate({...f.options,install:async()=>{throw Error('locked')}})
   await up.run('check');await up.run('download')
@@ -81,6 +94,31 @@ test('禁止并行检查，取消检查后不残留可安装状态',async t=>{
   await up.run('cancel')
   assert.equal((await checking).message,'已取消')
   await assert.rejects(up.run('download'),/请先检查/)
+})
+
+test('直接下载完整包仍按版本目录显示累计改动，重复打开复用，切换通道清除',async t=>{
+  const version='0.5.3', current='0.5.1'
+  const {options,privateKey,download,file}=fixture(t,true,{current,version})
+  const {historyName,historyBytes}=require('./update-history.cjs')
+  const signed=(m,bytes)=>({...m,signature:crypto.sign(null,bytes(m),privateKey).toString('base64')})
+  const full=signed({version,file,size:20,sha256:'a'.repeat(64),notes:'修复搜索'},signedBytes)
+  const entries=[{version,body:full.notes},{version:'0.5.2',body:'改进窗口布局'},{version:current,body:'已安装'}]
+  const history=signed({version,sha256:full.sha256,entries},historyBytes)
+  let reads=0
+  const up=createUpdate({...options,list:async()=>entries.map(({version})=>({version,full:true,deltas:[]})),
+    fetch:async url=>{
+      if(url===download+'/update-v2.json')return Response.json(full)
+      if(url===download+'/'+historyName(version)){reads++;return Response.json(history)}
+      return options.fetch(url)
+    }})
+  t.after(()=>up.close())
+  assert.deepEqual((await up.run('check')).route,[version])
+  assert.equal(reads,0)
+  const notes=await Promise.all([up.run('notes'),up.run('notes')])
+  for(const n of notes)assert.deepEqual(n.entries,entries.slice(0,2))
+  assert.equal(reads,1)
+  await up.run('channel','nightly')
+  assert.equal(await up.run('notes'),null)
 })
 
 function markLocal({root}){
@@ -185,13 +223,16 @@ test('正式基线只需最新 Nightly 与首次基线缓存，滚动标签说�
 
 test('本机改过的 Stable 不重装同版，转入同基线 Nightly 不额外还原',async t=>{
   const {up,options,requests}=nightlyFixture(t)
+  assert.equal((await up.run('status')).localBuild,false)
   markLocal(options)
+  assert.equal((await up.run('status')).localBuild,true)
   assert.equal((await up.run('check')).stage,'current')
   await up.run('versions')
   assert.match((await up.run('select',from)).message,/重新选择/)
   await up.run('channel','nightly')
   requests.length=0
   const offer=await up.run('check')
+  assert.equal(offer.localBuild,true)
   assert.deepEqual(offer.route,[version])
   assert.deepEqual(requests,[index])
 })
@@ -275,6 +316,7 @@ for(const local of [false,true])test(`${local?'本机改过的 Stable':'Nightly'
     assert.deepEqual((await up.run('check')).route,[from])
     markLocal(options)
     const fallback=await up.run('download')
+    assert.equal(fallback.localBuild,true)
     assert.equal(requests.at(-1),baseURL)
     assert.equal(fallback.baseFull,true)
     assert.match(fallback.message,/可改用完整包/)

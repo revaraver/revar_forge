@@ -364,7 +364,7 @@ function AgentTimeline({ session, agentId, store, version, live, openTab, onLoca
       {live && !timeline.model.thinkingLive && <div className="oc-status" role="status"><LoaderCircle className="oc-spin"/>子代理正在运行</div>}
     </Timeline>
     <div className="oc-footer">
-      {timeline.above && <button className="oc-jump" title="回到底部" onClick={timeline.jump}><ArrowDown/></button>}
+      {timeline.above && <button className="oc-jump" title="回到底部" onClick={timeline.nested.jumpToBottom}><ArrowDown/></button>}
       {children}
     </div>
   </div>

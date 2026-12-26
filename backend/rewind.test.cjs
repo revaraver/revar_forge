@@ -59,7 +59,7 @@ async function fixture(t) {
       spawn(){queueMicrotask(()=>frame({type:'ready',supportedProtocolVersions:[2]}));return child}
     },
     './scopes.cjs':{resolve:()=>({}),args:()=>[]},
-    './plugins.cjs':{workerOptions:()=>({})},
+    './plugins.cjs':{workerOptions:()=>({args:[],env:{}})},
     './job-bridge.cjs':()=>({close(){}})
   }
   const filename = require.resolve('./omp.cjs'), instance = new Module(filename,module)

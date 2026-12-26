@@ -20,6 +20,51 @@ export { locateMessage } from './TimelineNavigation.jsx'
 
 const noSubscription = () => () => {}
 const complete = () => 'complete'
+
+// Only the last open process panel and the trailing reply belong to this jump.
+const nestedScrollers = '.ot-tray, .oc-thinking > div, .oc-tool-detail pre, .oc-agent-prompt, .oc-tool-links[data-agents], .oc-job-notice + .oc-plain, .oc-code pre'
+function useNestedTail(view, trayKey, replyKey) {
+  const [above, setAbove] = useState(false)
+  const pending = useRef(false)
+  const boxes = useRef([])
+  const { list, start, end, jump } = view
+  useLayoutEffect(() => {
+    const roots = [trayKey, replyKey].filter(Boolean).map(key =>
+      list.current.querySelector(`:scope > [data-unit="${CSS.escape(key)}"]`)).filter(Boolean)
+    const sync = () => setAbove(boxes.current.some(el => el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop > 2))
+    const resize = new ResizeObserver(sync)
+    const collect = () => {
+      resize.disconnect()
+      boxes.current = roots.flatMap(root => [...root.querySelectorAll(nestedScrollers)])
+      for (const box of boxes.current) resize.observe(box)
+      sync()
+    }
+    const changes = new MutationObserver(collect)
+    for (const root of roots) {
+      root.addEventListener('scroll', sync, true)
+      changes.observe(root, { childList: true, subtree: true })
+    }
+    collect()
+    return () => {
+      changes.disconnect()
+      resize.disconnect()
+      for (const root of roots) root.removeEventListener('scroll', sync, true)
+    }
+  }, [list, start, end, trayKey, replyKey])
+  // The outer jump may first need to mount the last virtual page.
+  useLayoutEffect(() => {
+    if (!pending.current) return
+    pending.current = false
+    for (const el of boxes.current) el.scrollTop = el.scrollHeight
+    setAbove(false)
+  })
+  const jumpToBottom = useCallback(() => {
+    pending.current = true
+    jump()
+    setAbove(false)
+  }, [jump])
+  return { above: view.above || above, jumpToBottom, pending, trayKey }
+}
 export function useTimeline(props) {
   const { session, sid, store, compactions, readonly, moving, refreshing, toast } = props
   useStepExpiry(store)
@@ -126,7 +171,7 @@ export function useTimeline(props) {
   }, [search.openHit])
   const navigation = useNavigation({ ...props, model, show, close, openSearchHit })
   const key = target?.search ? search.hit?.key : target?.key
-  const { items, expanded, trays, memberParent, turnSummaryAnchor } = useMemo(() => {
+  const { items, expanded, trays, memberParent, turnSummaryAnchor, trayKey } = useMemo(() => {
     const expanded = new Set()
     const trays = new Map()
     const memberParent = new Map()
@@ -206,7 +251,9 @@ export function useTimeline(props) {
       while (slot < items.length && items[slot].index < gap.from) slot++
       items.splice(slot++,0,{key:`gap:${gap.to}`,index:gap.from,gap})
     }
-    return { items, expanded, trays, memberParent, turnSummaryAnchor }
+    const lastUser = model.users.at(-1)?.index ?? -1
+    const trayKey = items.findLast(row => row.total && row.index > lastUser && expanded.has(row.key))?.key
+    return { items, expanded, trays, memberParent, turnSummaryAnchor, trayKey }
   }, [model, overrides, fold, key, store.messages, hoveredTrays, reading])
   const windowTarget = useMemo(() => {
     if (!target || seeking) return null
@@ -214,6 +261,7 @@ export function useTimeline(props) {
     return parentKey ? { ...target, key: parentKey, memberKey: target.key } : target
   }, [target, seeking, memberParent])
   const view = useTimelineWindow(sid, items, windowTarget, setTarget, history, rememberReading)
+  const nested = useNestedTail(view, trayKey, tail?.timing ? tail.key : null)
   const pin = (group, open) => setOverrides(old => {
     const next = new Map(old)
     next.set(group.key, { open, until: group.members?.at(-1)?.key })
@@ -279,7 +327,7 @@ export function useTimeline(props) {
     return () => { window.removeEventListener('keydown', shortcut); window.removeEventListener('forge:rewind', request) }
   }, [rewind, view.scroll, search.input, session.id, refreshing])
   return { ...props, ...view, items, model, liveReply, navigation, show, mode, setMode, search, close, disabled, forkDisabled, selected, setSelected, selectedDiffKey, openDiffReview, setTrayHovered, keyDown, toggle, pin, expanded, trays, turnSummaryAnchor, target,
-    overrides, fold, holdRow, reading, goToReply: reply && goToReply, seekingReply: !!seeking }
+    overrides, fold, holdRow, reading, nested, above: nested.above, goToReply: reply && goToReply, seekingReply: !!seeking }
 }
 
 function TurnTime({ turn, compact = false }) {
@@ -297,11 +345,11 @@ function TurnTime({ turn, compact = false }) {
 
 // Follow new steps inside the tray without pushing a still-readable summary
 // above the top fade. A user scroll or an explicit search retains priority.
-function followTray(node, pinned, programmed) {
+function followTray(node, pinned, programmed, skippedReading) {
   if (!pinned.current || !node.clientHeight) return
   let top = node.scrollHeight - node.clientHeight
   const reading = node.querySelector('[data-reading] .oc-thinking > div')
-  if (reading) {
+  if (reading && reading !== skippedReading.current) {
     const inset = Math.ceil(node.clientHeight * 0.1)
     const start = reading.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop
     top = Math.min(top, Math.max(0, start - inset))
@@ -314,6 +362,7 @@ function ProcessTray({ row, members, timeline, summary }) {
   const ref = useRef(null)
   const pinned = useRef(true)
   const programmed = useRef(null)
+  const skippedReading = useRef(null)
   const [fade, setFade] = useState({ top: false, bottom: false })
   const [shown, setShown] = useState(false)
   const targetKey = timeline.target?.search ? timeline.search.hit?.key : timeline.target?.key
@@ -328,6 +377,11 @@ function ProcessTray({ row, members, timeline, summary }) {
     return () => cancelAnimationFrame(id)
   }, [])
   useLayoutEffect(() => {
+    if (!timeline.nested.pending.current || timeline.nested.trayKey !== row.key) return
+    pinned.current = true
+    skippedReading.current = ref.current.querySelector('[data-reading] .oc-thinking > div')
+  })
+  useLayoutEffect(() => {
     const node = ref.current
     if (!node) return
     if (targetKey) {
@@ -338,14 +392,14 @@ function ProcessTray({ row, members, timeline, summary }) {
         return
       }
     }
-    if (row.live || node.querySelector('[data-reading]')) followTray(node, pinned, programmed)
+    if (row.live || node.querySelector('[data-reading]')) followTray(node, pinned, programmed, skippedReading)
     syncFade(node)
   }, [row.live, members, timeline.version, targetKey])
   useLayoutEffect(() => {
     const node = ref.current
     if (!node || !row.live || targetKey) return
     const observer = new ResizeObserver(() => {
-      followTray(node, pinned, programmed)
+      followTray(node, pinned, programmed, skippedReading)
       syncFade(node)
     })
     observer.observe(node)
@@ -463,8 +517,14 @@ function Message({ timeline, row, hit, inTray = false, activeInTray = false, foo
   // calls on this particular visible row to propagate live stream changes.
   const active = row.calls ? new Map(row.calls.map(id => [id, store.tools.get(id)])) : null
   const stages = !inTray && row.group && stageTimes(row.split?.block === 0 ? original : message, row.calls, store, model.results)
+  const actions = !inTray && <>
+    <button className="icon ot-bookmark" title={marked ? '取消收藏' : '收藏消息'} aria-pressed={marked} onClick={() => navigation.toggle(row)}><Bookmark fill={marked ? 'currentColor' : 'none'}/></button>
+    {user && !readonly && <button className="icon ot-undo" title="回到这条消息之前" disabled={disabled} onClick={() => setSelected(row.index)}><Undo2/></button>}
+    {eligible && !streaming && original.role === 'assistant' && <button className="icon ot-undo-answer" title="回到这条回复之后" disabled={disabled} onClick={() => setSelected(row.index)}><Undo2/></button>}
+  </>
+  const duration = !inTray && row.timing && !row.timing.hasWork && !row.timing.live && <TurnTime turn={row.timing}/>
   return <>
-    <ChatMessage message={message} streaming={streaming} animate={animate} footerSlot={footerSlot} active={active} resultMap={row.calls ? model.results : null} openTab={open} selectedDiffKey={timeline.selectedDiffKey} onOpenDiffReview={timeline.openDiffReview} readonly={readonly}
+    <ChatMessage message={message} streaming={streaming} animate={animate} footerSlot={footerSlot} actions={actions} duration={duration} active={active} resultMap={row.calls ? model.results : null} openTab={open} selectedDiffKey={timeline.selectedDiffKey} onOpenDiffReview={timeline.openDiffReview} readonly={readonly}
       disabled={timeline.forkDisabled || (fork && !eligible)} onFork={fork && message !== original ? () => fork(original) : fork} onInherit={inherit} revealMatch={hit?.field.block}
       liveReply={row === timeline.liveReply} inlineProgress={row === timeline.liveReply && timeline.inlineProgress}
       process={row.step!=null || row.progress || inTray ? {live:row.live, active: inTray ? activeInTray : (row.active || timeline.session.config?.autoFold===false), manual:timeline.overrides.get(row.key)?.open, inTray} : undefined}
@@ -475,12 +535,6 @@ function Message({ timeline, row, hit, inTray = false, activeInTray = false, foo
       }}/>
     {message.stopReason === 'error' && !message.errorMessage && <div className="oc-error">本次请求出错</div>}
     {stages && row.active && <small className="ot-stages">{stages}</small>}
-    {!inTray && <div className={'ot-actions' + (user ? ' ot-user-actions' : '')}>
-      {row.timing && !row.timing.hasWork && !row.timing.live && <TurnTime turn={row.timing}/>}
-      <button className="icon ot-bookmark" title={marked ? '取消收藏' : '收藏消息'} aria-pressed={marked} onClick={() => navigation.toggle(row)}><Bookmark fill={marked ? 'currentColor' : 'none'}/></button>
-      {user && !readonly && <button className="icon ot-undo" title="回到这条消息之前" disabled={disabled} onClick={() => setSelected(row.index)}><Undo2/></button>}
-      {eligible && !streaming && original.role === 'assistant' && <button className="icon ot-undo-answer" title="回到这条回复之后" disabled={disabled} onClick={() => setSelected(row.index)}><Undo2/></button>}
-    </div>}
   </>
 }
 

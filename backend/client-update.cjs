@@ -5,6 +5,7 @@ const {randomUUID}=require('node:crypto')
 const {checkRelease,checkDelta,fetchRelease,fetchNightly,fetchNightlyBase,nightlyBase,BASE_FILE,compareVersions}=require('./update-fetch.cjs')
 const {planRoute}=require('./update-routes.cjs')
 const {listReleases}=require('./update-catalog.cjs')
+const {updateNotes}=require('./update-history.cjs')
 const {downloadSteps,rebuild,cachedBase}=require('./update-stage.cjs')
 const {unpackRelease}=require('./update-unpack.cjs')
 const {digestTree,handoff}=require('./update-install.cjs')
@@ -32,12 +33,11 @@ const installedRoots=async root=>(await installedLock(root))?.managedRoots
 module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,reveal,
   publicKey=require('./update-key.cjs'),nightlyKey,unpack=unpackRelease,digest=digestTree,install=handoff,
   list=listReleases}){
-  const {version:current,forgeChannel,forgeBase,forgeNotes}=require(path.join(root,'package.json'))
+  const {version:current,forgeChannel,forgeBase,forgeNotes,forgePreviousNotes=[]}=require(path.join(root,'package.json'))
   const release=forgeChannel==='release'&&fs.existsSync(path.join(root,'.forge-standalone'))&&
     !fs.existsSync(path.join(root,'.git'))&&path.basename(root)!=='.forge-runtime-standalone'
   const currentBase=nightlyBase(current)
   const stableCurrent=currentBase?'0.0.0':current,installedStable=release&&!currentBase
-  const localBuild=async()=>installedStable&&(await installedLock(root))?.localBuild===true
   const canRestore=version=>release&&currentBase===version&&forgeBase===version
   const info={current,release,root,currentBase,currentNotes:forgeNotes}
   const settings=path.join(dataDir,'client-update-channel.json')
@@ -47,6 +47,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   }catch(error){if(error.code!=='ENOENT')console.warn('无法读取更新通道，已使用 Stable')}
   let manifest,full,transfer,staged,saved,handedOff=false
   let displayed,steps,hasFull,partial,baseCached,closed=false
+  let noteRequest,noteResult,noteCatalog,nightlyStable
   let state={...info,channel,stage:'idle'}
   function changeChannel(next){
     if(next===channel)return
@@ -67,6 +68,8 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     partial=null
   }
   function clearSelection(){
+    noteRequest?.abort()
+    noteRequest=noteResult=noteCatalog=nightlyStable=null
     clearPartial()
     if(staged)fs.rmSync(staged.work,{recursive:true,force:true})
     staged=full=manifest=saved=steps=null
@@ -78,14 +81,20 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     return {rows:entries,message}
   }
   const result=path.join(dataDir,'client-update-result.json')
-  function status(){
+  async function refreshLocalBuild(){
+    info.localBuild=installedStable&&(await installedLock(root))?.localBuild===true
+  }
+  async function status(){
+    await refreshLocalBuild()
+    const snapshot={...state,localBuild:info.localBuild}
     if(release&&state.stage==='idle'&&!state.message&&fs.existsSync(result)){
       try{
         const {version,ok,message}=JSON.parse(fs.readFileSync(result,'utf8'))
-        if(typeof message==='string'&&(!ok||version===current))return {...state,message}
-      }catch{return {...state,message:'无法读取上次更新结果，请核对当前版本。'}}
+        if(typeof message==='string'&&(!ok||version===current))return {...snapshot,message}
+      }catch{return {...snapshot,message:'无法读取上次更新结果，请核对当前版本。'}}
     }
-    return {...state,diskVersion:diskVersion()}
+    snapshot.diskVersion=diskVersion()
+    return snapshot
   }
   function set(stage,extra){
     const restore=manifest?.file===BASE_FILE
@@ -101,7 +110,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   async function routeTo(target,signal,catalog){
     const options={catalog,target,knownFull:full,publicKey,fetch,signal}
     // Both Nightly and locally edited Stable need a clean signed tree before a Stable delta.
-    const modified=await localBuild()
+    const modified=info.localBuild
     const restore=modified?current:canRestore(currentBase)?currentBase:null
     const normal=()=>planRoute({...options,current:stableCurrent,allowBase:installedStable&&!modified})
     if(!restore||compareVersions(target,restore)<=0||!catalog.some(row=>row.deltas.includes(restore)))return normal()
@@ -145,7 +154,10 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     const local=installedStable&&current===nightly.from||canRestore(nightly.from)
     if(!local){
       const {rows}=await versions(signal,nightly.from)
-      steps=(await routeTo(nightly.from,signal,rows)).steps
+      const route=await routeTo(nightly.from,signal,rows)
+      steps=route.steps
+      nightlyStable=route.full
+      noteCatalog=rows
     }else steps=[]
     baseCached=await cachedBase(dataDir,nightly)
     signal.throwIfAborted()
@@ -157,9 +169,14 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     if(action==='status')return status()
     if(action==='notes'){
       if(!manifest)return null
-      const {version}=manifest
-      const body=manifest.notes??(full?.version===version?full.notes:undefined)
-      return {version,body,signed:!!body}
+      if(noteResult)return noteResult
+      noteRequest=new AbortController()
+      const stable=manifest.commit?nightlyStable:full
+      const installed=currentBase&&forgeNotes?[{version:current,body:forgeNotes},...forgePreviousNotes]:[]
+      noteResult=updateNotes({current,installed,target:manifest.commit?manifest:full??manifest,
+        stable,catalog:noteCatalog,fetch,publicKey,nightlyKey,
+        signal:AbortSignal.any([noteRequest.signal,AbortSignal.timeout(8000)])})
+      return noteResult
     }
     if(action==='cancel'&&transfer&&['checking','downloading','unpacking'].includes(state.stage)){
       transfer.abort()
@@ -200,6 +217,8 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
       if(checking){
         clearSelection()
         set('checking')
+        await refreshLocalBuild()
+        signal.throwIfAborted()
         let catalog=displayed
         if(action==='check'){
           if(channel==='nightly')return await checkNightly(signal)
@@ -212,11 +231,12 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
             // A direct patch is independently bound to this signed release.
             const direct=installedStable&&await checkDelta({current,full,publicKey,fetch,signal})
             if(!direct)throw error
-            steps=await localBuild()?[await fetchNightlyBase({version:current,fetch,signal,publicKey}),direct]:[direct]
+            steps=info.localBuild?[await fetchNightlyBase({version:current,fetch,signal,publicKey}),direct]:[direct]
             manifest=direct;hasFull=false
             return set('available')
           }
         }
+        noteCatalog=catalog
         const target=catalog?.find(row=>row.version===version)
         if(!target||target.disabledReason||version===current)throw Error(target?.disabledReason||'请重新选择可用版本')
         if(action==='select')changeChannel('stable')
@@ -230,7 +250,8 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
         return set('available',route.warning?{message:`增量检查失败，${route.warning}。可下载已验证清单中的完整包。`}:undefined)
       }
       // A running desktop can receive a local sync after offering a direct patch.
-      if(steps[0].from===current&&!steps[0].commit&&await localBuild()){
+      await refreshLocalBuild()
+      if(steps[0].from===current&&!steps[0].commit&&info.localBuild){
         steps.unshift(await fetchNightlyBase({version:current,fetch,signal,publicKey}))
       }
       set('downloading',{received:0})
@@ -251,6 +272,8 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
         saved=path.join(work,'revar_forge','revar_forge.exe')
         return set('saved',{message:`已另存独立版到 ${saved}。启动后使用独立数据目录。`})
       }
+      if(!info.localBuild)await refreshLocalBuild()
+      signal.throwIfAborted()
       staged={work,digest:digestValue,steps,downgrade:state.downgrade}
       return set('ready')
     }catch(error){
@@ -292,6 +315,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   }
   function close(){
     closed=true
+    noteRequest?.abort()
     transfer?.abort()
     clearPartial()
     if(!handedOff&&staged)fs.rmSync(staged.work,{recursive:true,force:true})

@@ -250,7 +250,7 @@ async function prepareDesktopExit(queues){
 const clientUpdate=require('./backend/client-update.cjs')({
   root:__dirname,dataDir,downloads:()=>app.getPath('downloads'),
   install:plan=>require('./backend/update-install.cjs').handoff({...plan,
-    temporaryElevation:process.platform==='win32'&&!require('./backend/launch-permission.cjs').isAdministrator()}),
+    temporaryElevation:require('./backend/launch-permission.cjs').temporaryElevation()}),
   fetch:require('./backend/update-fetch.cjs').desktopFetch.bind(null,require('electron').net),
   reveal:file=>shell.showItemInFolder(file),notify:state=>send({type:'clientUpdate',state})
 });
@@ -312,8 +312,8 @@ async function desktopAction(action,planned=false){
     lifecycle('desktop-action',{action});
     if(action==='restart'||action==='restartAll'){
       try{
-        if(standalone&&process.platform==='win32'&&action==='restartAll'&&!options.administrator&&
-           require('./backend/launch-permission.cjs').isAdministrator()){
+        if(standalone&&process.platform==='win32'&&action==='restartAll'&&
+           require('./backend/launch-permission.cjs').shouldRelaunchNormal(options.administrator)){
           await require('./backend/launch-permission.cjs').relaunchNormal();
         }else if(standalone)app.relaunch({args:process.argv.slice(1)});
         else app.relaunch();
@@ -558,7 +558,7 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
           if(error.message!=='未知操作 brokerPermissions')console.warn('后台权限查询失败',error.message);
           return null;
         })]);
-      return {desktop,broker};
+      return {desktop:{...desktop,uacDisabled:require('./backend/launch-permission.cjs').uacDisabled()},broker};
     }
     case 'info':{
       const reloaded=!!p.mounted&&windowReloads.has(w);

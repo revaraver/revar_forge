@@ -3,6 +3,10 @@
 .pf-update-notes summary:hover,.pf-update-notes[open] summary{color:var(--text)}
 .pf-update-notes>div{margin-top:7px;padding:10px 12px;max-height:min(32vh,260px);overflow:auto;white-space:pre-wrap;user-select:text;line-height:1.65;border:1px solid var(--line);border-radius:8px;background:var(--side)}
 .pf-update-notes small{color:var(--muted)}
+.pf-update-notes>small{display:block;margin-top:7px;font-size:inherit}
+.pf-update-notes details+details{margin-top:9px;padding-top:9px;border-top:1px solid var(--line)}
+.pf-update-notes details summary{font-weight:550;font-variant-numeric:tabular-nums;user-select:none}
+.pf-update-notes details>div{margin-top:4px}
 .pf-update-notes+.pf-row{border-top:1px solid var(--line)}
 .pf-update-info,.pf-versions{margin-bottom:12px;font-size:var(--compact-size);color:var(--muted);overflow-wrap:anywhere}
 .pf-update-info code{display:block;user-select:text}

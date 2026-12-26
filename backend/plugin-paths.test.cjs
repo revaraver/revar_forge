@@ -148,6 +148,17 @@ test('reload without cwd requires the live session to belong to the requested pr
   assert.deepEqual(released, ['worker'])
 })
 
+test('scripts inherit effective directories without enabling a plugin or creating its output folders', t => {
+  const { launch, paths } = fixture(t)
+  const { env } = launch()
+  const read = overrides => JSON.parse(execFileSync(process.execPath, ['-p',
+    `JSON.stringify([process.env.FORGE_PLUGIN_WORK_DIR,process.env.FORGE_IMAGE_DIR,process.env.FORGE_VIDEO_DIR,process.env.FORGE_AUDIO_DIR])`],
+    { env:{ FORGE_AUDIO_DIR:'old', ...overrides }, encoding:'utf8', windowsHide:true }))
+  assert.deepEqual(read(env), [paths.work, paths.image, paths.video, paths.audio])
+  assert.deepEqual(read(launch({config:{pluginDirs:{work:paths.work}}}).env), [paths.work, null, null, null])
+  for (const dir of Object.values(paths)) assert.equal(fs.existsSync(dir), false)
+})
+
 test('stdio runs relative scripts in the selected work directory and preserves explicit cwd, HTTP and secret references', t => {
   const { cwd, forge, paths, parent, set, launch } = fixture(t)
   const dir = plugin(join(forge, 'local-comfyui-agent'))
@@ -180,7 +191,8 @@ test('stdio runs relative scripts in the selected work directory and preserves e
   assert.equal(remote.env, undefined)
   assert.equal(remote.cwd, undefined)
   assert.doesNotMatch(JSON.stringify([all, result]), /sensitive-value/)
-  assert.equal(result.env.FORGE_PLUGIN_WORK_DIR, undefined)
+  assert.equal(result.env.FORGE_PLUGIN_WORK_DIR, paths.work)
+  assert.equal(result.env.FORGE_AUDIO_DIR, paths.audio)
   const fallback = servers(launch({ config: { plugins: { 'local-comfyui-agent': { path: dir, ai: true } } } })).comfy
   assert.equal(fallback.cwd, dir)
   assert.equal(fallback.env.COMFY_WORKSPACE, cwd)

@@ -8,18 +8,29 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const {fileURLToPath} = require('node:url')
 const {version} = require('../package.json')
 const {nightlyBase} = require('./update-fetch.cjs')
+const {historyName,historyBytes} = require('./update-history.cjs')
 const author = 'https://github.com/revaraver', project = `${author}/revar_forge`
 const releases = `${project}/releases`
 const latest = `${releases}/latest/download/update.json`
 const increment = value=>value.replace(/\d+$/,patch=>String(Number(patch)+1))
-const nextVersion = increment(version), patchVersion = increment(nextVersion)
+const nextVersion = increment(version), patchVersion = increment(nextVersion), partialVersion = increment(patchVersion)
 const nightlyCommit = 'd'.repeat(40)
-const nextNightly = current=>`${nextVersion}-nightly.${nightlyBase(current)?Number(current.split('-nightly.')[1])+1:42}`
+function nightlyEntries(current) {
+  const first = nightlyBase(current)?Number(current.split('-nightly.')[1])+1:5
+  const entries = [
+    {version:`${nextVersion}-nightly.${first+1}`,body:'Nightly 更新说明正文'},
+    {version:`${nextVersion}-nightly.${first}`,body:'改进 Nightly 下载进度显示'}
+  ]
+  if(nightlyBase(current)) entries.push({version:current,body:'已安装的 Nightly 说明'})
+  return entries
+}
+const historyURL = target=>`${releases}/download/${nightlyBase(target)?'nightly':`v${target}`}/${historyName(target)}`
 const baseURL = `${releases}/download/v${version}/nightly-base.json`
 const nightlyURL = `${releases}/download/nightly/nightly-v2.json`
 const catalogURL = target=>`${releases}/download/v${target}/versions.json`
 const builtIn = require('./update-catalog.cjs').bundled[0].version
 const notesBody = '修复下载问题\n<img src=x onerror=alert(1)> [链接](https://example.com)'
+const patchBody = '改进版本管理\n支持多步增量更新'
 const prefix = 'forge-client-update-ui-'
 const customRoot = process.env.FORGE_UPDATE_SMOKE_ROOT && path.resolve(process.env.FORGE_UPDATE_SMOKE_ROOT)
 const builds = {
@@ -60,9 +71,16 @@ function signedManifests(root) {
   const responses = new Map()
   const nightlyKey = generateKeyPairSync('ed25519')
   require.cache[require.resolve(path.join(root,'backend/nightly-key.cjs'))] = {loaded:true,exports:nightlyKey.publicKey}
-  const nightlyVersion = nextNightly(require(path.join(root,'package.json')).version)
+  function history({version,sha256},entries,key) {
+    const fields = {version,sha256,entries}
+    const signature = sign(null,historyBytes(fields),key).toString('base64')
+    responses.set(historyURL(version),Buffer.from(JSON.stringify({...fields,signature})))
+  }
+  const entries = nightlyEntries(require(path.join(root,'package.json')).version)
+  const nightlyVersion = entries[0].version
   const nightly = {version:nightlyVersion,from:version,file:`revar_forge-v${nightlyVersion}-windows-x64.delta`,
-    size:256*1024,sha256:'e'.repeat(64),commit:nightlyCommit,baseSha256:'f'.repeat(64),baseSize:512*1024,notes:'Nightly 更新说明正文'}
+    size:256*1024,sha256:'e'.repeat(64),commit:nightlyCommit,baseSha256:'f'.repeat(64),baseSize:512*1024,notes:entries[0].body}
+  history(nightly,entries,nightlyKey.privateKey)
   responses.set(nightlyURL,Buffer.from(JSON.stringify({...nightly,
     signature:sign(null,nightlyBytes(nightly),nightlyKey.privateKey).toString('base64')})))
   const base = {version,file:BASE_FILE,sha256:nightly.baseSha256,size:nightly.baseSize}
@@ -71,7 +89,14 @@ function signedManifests(root) {
     const url = `${releases}/download/v${target}`
     const full = {version:target,file:packageName(target),size:128.5*1024**2,sha256:'a'.repeat(64)}
     responses.set(`${url}/update.json`,signed(full))
-    responses.set(`${url}/update-v2.json`,signed({...full,notes:notesBody}))
+    const notes = target===patchVersion?patchBody:target===nextVersion?notesBody:`v${target} 发布说明`
+    responses.set(`${url}/update-v2.json`,signed({...full,notes}))
+    if(target===patchVersion){
+      const stable = [{version:target,body:notes},{version:nextVersion,body:notesBody}]
+      if(version!==builtIn) stable.push({version,body:`v${version} 发布说明`})
+      history(full,stable,privateKey)
+    }
+    if(target===partialVersion) responses.set(historyURL(target),null)
     if(from){
       const delta = {version:target,from,file:deltaName(target,from),
         size:384*1024,sha256:'b'.repeat(64),fullSha256:full.sha256,tree:'c'.repeat(64)}
@@ -87,7 +112,9 @@ function signedManifests(root) {
     responses.set(catalogURL(data.version),Buffer.from(JSON.stringify({...data,signature})))
   }
   catalog(rows)
-  catalog([release(patchVersion,nextVersion,false),...rows])
+  const patchRows = [release(patchVersion,nextVersion,false),...rows]
+  catalog(patchRows)
+  catalog([release(partialVersion),...patchRows])
   if(version!==builtIn) catalog(rows.slice(1))
   return responses
 }
@@ -138,7 +165,7 @@ function hiddenHost() {
         else request.emit('redirect',302,'GET',`${releases}/download/v${net.request.latest}/update.json`)
         request.emit('close')
       }else{
-        const statusCode = url===latest?403:200
+        const statusCode = url===latest?403:manifests.get(url)===null?404:200
         const body = manifests.get(url)??Buffer.alloc(0)
         const response = Readable.from([body])
         response.once('end',()=>request.emit('close'))
@@ -147,19 +174,16 @@ function hiddenHost() {
     })
     return request
   },{requests,latest:version})
-  // Redirect only the hidden host's desktop entry. Keep its offscreen windows and dialog guards.
-  const hook = customRoot && require('node:module').registerHooks({resolve(request,context,next){
-    return next(request==='../.forge-runtime-release/revar_forge/desktop.cjs'?path.join(root,'desktop.cjs'):request,context)
-  }})
-  try { host.start({[FORGE_UPDATE_SMOKE]:true}) } finally { hook?.deregister() }
+  host.start({[FORGE_UPDATE_SMOKE]:true,releaseRoot:root})
 }
 
 async function check(channel) {
   const {root} = builds[channel]
   const {version:installed,forgeBase,forgeNotes} = require(path.join(root,'package.json'))
   const nightly = nightlyBase(installed)
+  const viaBase = channel==='release' && (nightly || require(path.join(root,'runtime/lock.json')).localBuild)
   const label = nightly?'Nightly 实验版':builds[channel].label
-  const nightlyVersion = nextNightly(installed)
+  const nightlies = nightlyEntries(installed), nightlyVersion = nightlies[0].version
   const {until} = require('./empty-chat-smoke.cjs')
   const launchDesktop = require('./smoke-launch.cjs')
   const backend = path.join(root,'backend')
@@ -229,6 +253,9 @@ async function check(channel) {
     const title = row.locator('strong')
     await title.waitFor()
     assert.equal(await title.innerText(),`revar_forge v${installed} · ${label}`)
+    const warning = panel.getByText('安装线上版本会覆盖这些改动',{exact:false})
+    const modified = !!viaBase && !nightly
+    assert.equal(await warning.isVisible(),modified)
     if(channel==='release' && process.env.FORGE_UPDATE_SCREENSHOT){
       await panel.screenshot({path:process.env.FORGE_UPDATE_SCREENSHOT,animations:'disabled'})
     }
@@ -244,6 +271,24 @@ async function check(channel) {
     const notes = nightly?forgeNotes:fs.readFileSync(path.join(__dirname,'../src/release-notes.txt'),'utf8')
     assert.equal(await localNotes.locator('div').innerText(),notes.trim().replace(/\r\n/g,'\n'))
     await localNotes.locator('summary').click()
+    const signedNotes = target=>panel.locator('.pf-update-notes').filter({has:page.getByText(`${target} 更新说明 · 签名已验证`,{exact:true})})
+    async function checkHistory(target,expected) {
+      const history = signedNotes(`v${installed} → v${target}`)
+      await history.waitFor()
+      const groups = history.locator('details')
+      assert.deepEqual(await groups.locator('summary').allInnerTexts(),expected.map(entry=>`v${entry.version}`))
+      assert.deepEqual(await groups.locator('div').allInnerTexts(),expected.map(entry=>entry.body))
+      assert.equal(await history.locator('a,img,[role=status]').count(),0)
+      if (target===nightlyVersion && process.env.FORGE_UPDATE_SCREENSHOT) {
+        await history.screenshot({path:process.env.FORGE_UPDATE_SCREENSHOT.replace(/\.png$/,'-history.png'),animations:'disabled'})
+      }
+      const first = groups.first()
+      await first.locator('summary').click()
+      assert.equal(await first.locator('div').isVisible(),false)
+      assert(await groups.last().locator('div').isVisible())
+      await first.locator('summary').click()
+      assert(await first.locator('div').isVisible())
+    }
     const requests = ()=>app.evaluate(({net})=>net.request.requests)
     assert.equal(await selector.inputValue(),'stable')
     assert.equal(await current.isVisible(),false)
@@ -252,6 +297,9 @@ async function check(channel) {
     const firstCheck = [latest]
     if(nightly){
       await button(row,'准备还原正式版').waitFor()
+      await panel.getByText('降级不会回退数据',{exact:false}).waitFor()
+      await signedNotes(`v${version}`).waitFor()
+      assert.equal(await signedNotes(`v${version}`).locator('details').count(),0)
       firstCheck.push(`${releases}/download/v${version}/update-v2.json`,baseURL)
     }else await current.waitFor()
     assert.deepEqual(await requests(),firstCheck)
@@ -280,19 +328,22 @@ async function check(channel) {
     if(channel==='release'){
       const checked = (await requests()).length
       await button(row,'检查更新').click()
-      const delta = nightly?'基线还原及增量 896 KiB':'增量 384 KiB'
+      const delta = viaBase?'基线还原及增量 896 KiB':'增量 384 KiB'
       await row.getByRole('status').filter({hasText:`发现 v${nextVersion}，${delta}，完整包 128.5 MiB。`}).waitFor()
       for(const name of ['下载增量更新','改用完整包']){
         const action = button(row,name)
         await action.waitFor()
         assert(await action.isEnabled(),`${name}按钮应可用`)
       }
-      const onlineNotes = panel.locator('details').filter({hasText:`v${nextVersion} 更新说明 · 签名已验证`})
+      const onlineNotes = signedNotes(`v${nextVersion}`)
       await onlineNotes.getByText('修复下载问题',{exact:false}).waitFor()
       assert.equal(await onlineNotes.locator('div').innerText(),notesBody)
-      assert.equal(await onlineNotes.locator('a,img').count(),0)
-      assert.deepEqual((await requests()).slice(checked),[latest,`${releases}/download/v${nextVersion}/update-v2.json`,
-        catalogURL(nextVersion),`${releases}/download/v${nextVersion}/delta-v${version}.json`,...nightly?[baseURL]:[]])
+      assert.equal(await onlineNotes.locator('a,img,details,[role=status]').count(),0)
+      // With a modified install the planner also prices a route starting at a clean ZIP.
+      const deltaURL = `${releases}/download/v${nextVersion}/delta-v${version}.json`
+      const expected = [latest,`${releases}/download/v${nextVersion}/update-v2.json`,catalogURL(nextVersion),deltaURL]
+      if(viaBase) expected.push(baseURL,deltaURL,`${releases}/download/v${version}/update-v2.json`)
+      assert.deepEqual((await requests()).slice(checked),expected)
     }else{
       await panel.getByText(root,{exact:true}).waitFor()
     }
@@ -314,9 +365,10 @@ async function check(channel) {
     assert.deepEqual((await requests()).slice(opened+2),[latest,latest,catalogURL(patchVersion)])
     assert.equal(await select(version).isDisabled(),!nightly)
     await select(patchVersion).click()
-    const route = channel!=='release'?'重建路径：':nightly?`先还原正式基线，再增量更新：v${version} → `:`更新路径：v${version} → `
+    const route = channel!=='release'?'重建路径：':viaBase?`先还原正式基线，再增量更新：v${version} → `:`更新路径：v${version} → `
     await panel.getByText(`${route}v${nextVersion} → v${patchVersion}`,{exact:true}).waitFor()
-    await panel.locator('details').filter({hasText:`v${patchVersion} 更新说明 · 签名已验证`}).getByText('修复下载问题',{exact:false}).waitFor()
+    await checkHistory(patchVersion,[{version:patchVersion,body:patchBody},{version:nextVersion,body:notesBody}])
+    assert.equal((await requests()).filter(url=>url===historyURL(patchVersion)).length,1)
     assert(await select(patchVersion).isDisabled())
     assert.equal(await row.getByRole('button',{name:/完整包/}).count(),0)
     assert(await button(row,channel==='release'?'下载增量更新':'另存独立版').isEnabled())
@@ -334,17 +386,26 @@ async function check(channel) {
     await panel.getByText(`Nightly v${nightlyVersion} · 正式基线 v${version}`,{exact:true}).waitFor()
     await panel.getByText(`提交 ${nightlyCommit}`,{exact:true}).waitFor()
     await panel.getByText('首次下载需缓存正式基线 512 KiB',{exact:false}).waitFor()
-    await panel.getByText('Nightly 更新说明正文',{exact:true}).waitFor()
+    await checkHistory(nightlyVersion,nightlies.slice(0,2))
+    assert.equal(await warning.isVisible(),modified)
     assert(await button(row,channel==='release'?'下载 Nightly':'另存独立版').isEnabled())
     assert.equal(await row.getByRole('button',{name:/完整包|安装|重启/}).count(),0)
     const baseRequests = version===builtIn ? [] : [catalogURL(version)]
     baseRequests.push(`${releases}/download/v${version}/update-v2.json`)
-    assert.deepEqual((await requests()).slice(before.length),channel==='release'?[nightlyURL]:[nightlyURL,...baseRequests])
+    assert.deepEqual((await requests()).slice(before.length),[nightlyURL,...channel==='release'?[]:baseRequests,historyURL(nightlyVersion)])
     await select(nextVersion).click()
-    await panel.locator('details').filter({hasText:`v${nextVersion} 更新说明 · 签名已验证`}).getByText('修复下载问题',{exact:false}).waitFor()
+    await signedNotes(`v${nextVersion}`).getByText('修复下载问题',{exact:false}).waitFor()
     assert.equal(await selector.inputValue(),'stable')
     assert.equal(await panel.getByText('Nightly 更新说明正文',{exact:true}).count(),0)
-    assert.equal(await panel.locator('.pf-nightly-warning').count(),0)
+    assert.equal(await panel.getByText('Nightly 是实验版',{exact:false}).count(),0)
+    assert.equal(await warning.isVisible(),modified)
+    await serveLatest(partialVersion)
+    await button(row,'检查更新').click()
+    const partial = signedNotes(`v${partialVersion}`)
+    await partial.getByRole('status').filter({hasText:'仅获取到部分更新说明'}).waitFor()
+    assert.equal(await partial.locator('div').innerText(),`v${partialVersion} 发布说明`)
+    assert.equal(await partial.locator('details').count(),0)
+    assert((await requests()).includes(historyURL(partialVersion)))
     assert.deepEqual((await requests()).filter(url=>url.includes('api.github.com')),[])
     assert.deepEqual(await page.evaluate(()=>window.forge.call('workers')),[])
     assert.deepEqual(errors,[])

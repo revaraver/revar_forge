@@ -37,6 +37,37 @@ function fixture(t, fuseParent) {
   return { api, ref, emit, request, dataDir }
 }
 
+test('安装目录允许修改和恢复插件，后台数据及指向它的链接仍受保护', async t => {
+  const { api, ref, request, dataDir } = fixture(t)
+  const plugin = path.join(dataDir, 'plugins', 'demo')
+  const file = path.join(plugin, 'sidecars', 'monitor', 'index.html')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, 'before')
+  const start = { phase: 'before', key: 'panel', tool: 'edit', args: { input: `@@:open ${file}\n@@:find\nbefore\n@@:rep\nafter` } }
+  assert.deepEqual(await request(start), {})
+  fs.writeFileSync(file, 'after')
+  await request({ phase: 'after', key: start.key })
+  const [row] = api.changes(ref).rows
+  const selection = { ...ref, files: [{ id: row.id }] }
+  await api.restoreChanges({ ...selection, token: api.previewChanges(selection).token })
+  assert.equal(fs.readFileSync(file, 'utf8'), 'before')
+  const write = file => request({ phase: 'before', key: 'config', tool: 'write', args: { path: file } })
+  for (const name of ['plugins', 'plugins-old/x', 'scopes.json', 'broker.json', 'plugin-data/demo/x', 'plugin-runtime/demo/x']) {
+    assert.match((await write(path.join(dataDir, name))).error, /后台数据/)
+  }
+  fs.symlinkSync(dataDir, path.join(plugin, 'linked'), 'junction')
+  assert.match((await write(path.join(plugin, 'linked', 'scopes.json'))).error, /链接/)
+  const config = path.join(plugin, 'mcp.json')
+  assert.deepEqual(await write(config), {})
+  const value = api.changes(ref).conversation
+  api.saveChangeScope({ ...ref, scope: 'session', value: { ...value, protected: [plugin] } })
+  assert.match((await request({ phase: 'recheck', key: 'config' })).error, /受保护/)
+  api.saveChangeScope({ ...ref, scope: 'session', value: { ...value, allowed: [ref.cwd] } })
+  assert.match((await write(config)).error, /允许修改/)
+  api.saveChangeScope({ ...ref, scope: 'session', value: { ...value, readOnly: true } })
+  assert.match((await write(config)).error, /只读/)
+})
+
 test('独立分支保留只读与路径保护，失败回滚不影响源设置', t=>{
   const {api,ref}=fixture(t)
   const policy=api.saveChangeScope({...ref,scope:'session',value:{readOnly:true,protected:[ref.cwd],allowed:[]}})

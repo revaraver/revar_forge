@@ -5,7 +5,7 @@ const path = require('node:path')
 const { execFile, execFileSync } = require('node:child_process')
 const { promisify } = require('node:util')
 const { catalog, discover, pluginScope, digest, kinds, read } = require('./plugin-catalog.cjs')
-const { pluginEnv, setServerDirectory } = require('./plugin-paths.cjs')
+const { variables, pluginEnv, setServerDirectory } = require('./plugin-paths.cjs')
 
 const { inspectSource, installCopy } = require('./plugin-install.cjs')
 const execute = promisify(execFile)
@@ -98,6 +98,9 @@ function workerOptions(options) {
   const scoped = pluginScope(options)
   const { cwd, config, paths } = scoped
   const args = [], env = {}
+  // Skills and shell scripts also run with no MCP enabled. Undefined entries
+  // clear inherited settings at spawn without creating output directories.
+  for (const [key, variable] of Object.entries(variables)) env[variable] = paths[key]
   if (!kinds.some(k => Object.keys(config[k] || {}).length) && !Object.values(config.plugins || {}).some(p => typeof p?.ai === 'boolean')) return { args, env }
   const needsLists = ['rules', 'agents', 'skills'].some(k => Object.keys(config[k] || {}).length)
   let defaults = {}

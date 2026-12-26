@@ -7,7 +7,7 @@ const {once} = require('node:events')
 const {randomUUID} = require('node:crypto')
 const {setTimeout:delay} = require('node:timers/promises')
 
-const pkg = path.resolve(__dirname,'../.forge-runtime-standalone')
+const pkg = path.resolve(process.env.FORGE_UPDATE_SMOKE_ROOT || path.join(__dirname,'../revar_forge'))
 const question = '能提取视频的文字稿吗，看看有没有 skill'
 const skillName = 'demo-transcriber'
 const description = ['Transcribe local audio and video files.', 'Extract speech as a timestamped transcript.']
@@ -25,6 +25,9 @@ function profile(base,port) {
   const {model} = require('./summary-wire-smoke.cjs')
   const runtime = require(path.join(pkg,'backend/engine.cjs')).activate()
   const {agent,work} = runtime
+  const dirs = {work:path.join(base,'工作区'), image:path.join(base,'images'), video:path.join(base,'video'), audio:path.join(base,'audio')}
+  fs.writeFileSync(path.join(runtime.dataDir,'scopes.json'),JSON.stringify({global:{pluginDirs:dirs},projects:{},sessions:{},templates:[]}))
+  process.env.FORGE_PRIVATE_TEST_VALUE = 'PRIVATE_TEST_VALUE_7819'
   process.chdir(work)
   const ref = `demo-local/${model}`
   fs.writeFileSync(path.join(agent,'config.yml'),JSON.stringify({setupVersion:3,startup:{setupWizard:false},
@@ -42,7 +45,7 @@ function profile(base,port) {
   skill(skillName,description)
   skill('hidden-asr',['Hidden speech fixture.'],'hide: true\n')
   skill('disabled-asr',['Disabled speech fixture.'])
-  return runtime
+  return {...runtime,dirs}
 }
 
 async function continuation(id,cwd) {
@@ -55,13 +58,22 @@ async function continuation(id,cwd) {
   await createForgeConversation(entries)
 }
 
-function check(body,resume) {
+function check(body,resume,{agent,dataDir,dirs}) {
   assert.equal(body.stream,true)
   const input = JSON.stringify(body.input)
   assert(input.includes(question),'missing Chinese question')
   for(const marker of [history,tail]) assert.equal(input.includes(marker),resume,marker)
   const {instructions} = body
   assert.equal(typeof instructions,'string')
+  const blocks = [...instructions.matchAll(/<forge-environment>([\s\S]*?)<\/forge-environment>/g)]
+  assert.equal(blocks.length,1,'Forge environment block count')
+  const {version,forgeBase} = require(path.join(pkg,'package.json'))
+  const context = blocks[0][1]
+  assert(context.includes(`revar_forge v${version} (${forgeBase?'Nightly':'release'})`))
+  for (const value of [pkg,dataDir,path.join(dataDir,'plugins'),path.join(agent,'skills'),path.join(agent,'resources'),...Object.values(dirs)]) {
+    assert(context.includes(value),`missing ${value} from ${context}`)
+  }
+  assert(!instructions.includes('PRIVATE_TEST_VALUE_7819'))
   const lists = [...instructions.matchAll(/<skills>([\s\S]*?)<\/skills>/g)]
   assert.equal(lists.length,1,'native skills block count')
   assert.equal(lists[0][1].trim().replace(/\s+/g,' '),`- ${skillName}: ${description.join(' ')}`)
@@ -99,7 +111,8 @@ async function test() {
   try {
     server.listen(0,'127.0.0.1')
     await once(server,'listening')
-    const {ompPath,dataDir,work:cwd} = profile(base,server.address().port)
+    const runtime = profile(base,server.address().port)
+    const {ompPath,dataDir,work:cwd} = runtime
     const {model} = require('./summary-wire-smoke.cjs')
     bridge = require(path.join(pkg,'backend/omp.cjs'))({broadcast,ompPath,dataDir,modes:new Map()})
     for(const resume of [true,false]) {
@@ -117,7 +130,7 @@ async function test() {
       assert.equal(reply?.stopReason,'stop',reply?.errorMessage || 'missing assistant reply')
       await bridge.release({id})
       assert.equal(requests.length,1)
-      check(requests.pop(),resume)
+      check(requests.pop(),resume,runtime)
     }
     console.log('Skills Responses OK (agy --resume, fresh)')
   } finally {

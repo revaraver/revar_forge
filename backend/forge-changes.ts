@@ -1,11 +1,12 @@
 import net from 'node:net'
 import { createHash } from 'node:crypto'
 import { registerSkillChecks, skillRuntimeGuide, skillStatus } from './skill-inventory.cjs'
+import { environmentGuide } from './agent-environment.cjs'
 
 // This factory also runs in nested OMP agents. The daemon owns all policy and
 // snapshot state, including the mapping from a child to its current parent.
 export default function (pi) {
-  const guide = skillRuntimeGuide()
+  const guide = [skillRuntimeGuide(), environmentGuide(process.env)].filter(Boolean).join('\n')
   const hasGuide = blocks => (Array.isArray(blocks) ? blocks : [blocks]).some(text => text?.includes(guide))
   pi.on('before_agent_start', ({systemPrompt}) => {
     if (!hasGuide(systemPrompt)) return { systemPrompt:[...[systemPrompt].flat(),guide] }

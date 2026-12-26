@@ -6,7 +6,8 @@ const http = require('node:http'), {once} = require('node:events')
 const {randomUUID} = require('node:crypto'), {setTimeout:delay} = require('node:timers/promises')
 const {profile,respond,text,tools,call:toolCall} = require('./fuse-smoke.cjs')
 
-const pkg = path.resolve(__dirname,'../.forge-runtime-standalone')
+const installed = process.argv.includes('--installed')
+const pkg = path.resolve(__dirname,installed?'../revar_forge':'../.forge-runtime-standalone')
 const backend = path.join(pkg,'backend')
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 
@@ -24,6 +25,7 @@ function privateProfile(base,cwd,dataDir,port) {
   for (const key of Object.keys(process.env)) if (/^(FORGE_|ORBIT_|PI_|OMP_)/i.test(key)) delete process.env[key]
   Object.assign(process.env,{FORGE_PRIVATE_ROOT:base,TEMP:base,TMP:base,
     HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1',NO_PROXY:'127.0.0.1,localhost'})
+  if (installed) process.env.FORGE_UPDATE_SMOKE_ROOT = pkg
   const runtime = require(path.join(backend,'locations.cjs'))
   assert.equal(runtime.standalone,true)
   assert.equal(runtime.primary,true)

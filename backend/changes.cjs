@@ -8,6 +8,7 @@ const { pathToFileURL } = require('node:url')
 const { restoreToken, keyOf, local, inside, real, targets, snapshot, reverse, compare, viewDiff, install, limit } = require('./change-files.cjs')
 const { candidates, parameters, metadata, preview } = require('./change-artifacts.cjs')
 const changeStore = require('./change-store.cjs')
+const { pluginRoots } = require('./plugin-catalog.cjs')
 const writing = tool => ['write', 'edit', 'apply_patch', 'fuse_deliver'].includes(tool)
 const reading = tool => ['read', 'grep', 'glob', 'find', 'web_search', 'ask', 'wait', 'todo', 'task', 'search', 'fetch', 'forge_workspace', 'fuse_dispatch', 'fuse_control', 'fuse_workers', 'fuse_cancel_worker'].includes(tool)
 const timestampMs = t => Number(t) || Date.parse(t) || Date.now()
@@ -44,6 +45,7 @@ function normalizeScope(cwd, scope, project) {
 
 module.exports = function changes({ dataDir, broadcast, call, fuseParent }) {
   const store = changeStore(dataDir)
+  const { installed } = pluginRoots(dataDir)
   const workers = new Map(), parents = new Map(), pending = new Map(), channels = new Set()
   let memory = 0, closed = false, bridgeError
   function notify(state) { broadcast({ type: 'changes', id: state.id, sid: state.sid, project: state.project }) }
@@ -70,8 +72,9 @@ module.exports = function changes({ dataDir, broadcast, call, fuseParent }) {
     }
     if (restricted && parsed.unknown) throw Error('编辑目标无法完整解析，已阻止写入')
     for (const file of parsed.paths) {
-      if (inside(file, dataDir)) throw Error('禁止编辑 revar_forge 后台数据文件')
-      if (!restricted && tool !== '恢复') continue
+      if (inside(file, dataDir)) {
+        if (!inside(file, installed) || !path.relative(installed, file)) throw Error('禁止编辑 revar_forge 后台数据文件')
+      } else if (!restricted && tool !== '恢复') continue
       real(file)
       for (const scope of scopes) {
         if (scope.protected.some(root => inside(file, root))) throw Error(`文件受保护：${file}`)

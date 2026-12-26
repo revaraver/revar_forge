@@ -94,4 +94,4 @@ function setServerDirectory(server, root, work) {
   server.cwd = work
 }
 
-module.exports = { pluginPaths, pluginEnv, setServerDirectory, localConfig, localPath }
+module.exports = { variables, pluginPaths, pluginEnv, setServerDirectory, localConfig, localPath }

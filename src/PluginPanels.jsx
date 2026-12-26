@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from 'react'
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ChevronDown,ChevronRight,ExternalLink,Network,Puzzle,RefreshCw,Settings2} from 'lucide-react'
 import './plugin-panels.css'
 
@@ -98,6 +98,20 @@ export function Sidecar({session,sid,tab,visible}){
     })
     return ()=>{alive=false;off();if(handle)stop()}
   },[id,cwd,sid,pluginId,sidecarId,page,linkedSession,sourcePath,attempt])
+  useLayoutEffect(()=>{
+    const wc=view.current,root=document.documentElement
+    if(!wc)return
+    function syncTheme(){
+      if(wc.isConnected)wc.send('forge-theme',root.dataset.theme||'system').catch(e=>{if(wc.isConnected)console.warn('面板主题同步失败',e)})
+    }
+    const observer=new MutationObserver(syncTheme)
+    function ready(){
+      observer.observe(root,{attributeFilter:['data-theme']})
+      syncTheme()
+    }
+    wc.addEventListener('dom-ready',ready)
+    return ()=>{observer.disconnect();wc.removeEventListener('dom-ready',ready)}
+  },[host,error])
   useEffect(()=>{
     const wc=view.current
     if(!wc||!host)return

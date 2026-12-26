@@ -4,7 +4,7 @@ import currentNotes from './release-notes.txt?raw'
 import './client-update.css'
 const {call,on}=window.forge
 
-function UpdateNotes({version}){
+function UpdateNotes({current,version,downgrade}){
   const [notes,setNotes]=useState()
   useEffect(()=>{
     let active=true
@@ -13,9 +13,17 @@ function UpdateNotes({version}){
     },()=>{if(active)setNotes(null)})
     return ()=>{active=false}
   },[version])
+  const entries=downgrade?undefined:notes?.entries
+  const grouped=entries?.length>1||(entries?.length===1&&entries[0].version!==version)
+  const body=entries?entries[0]?.body??'本次说明中的改动已包含在当前版本中。':notes?.body
+  const fallback=notes===undefined?'正在读取更新说明…':'此版本没有附带说明，请重新检查更新或查看 GitHub 发布页。'
   return <details className="pf-update-notes" open>
-    <summary>v{version} 更新说明{notes?.body&&(notes.signed?' · 签名已验证':' · 历史摘要')}</summary>
-    <div>{notes?.body??(notes===undefined?'正在读取更新说明…':'此版本没有附带说明，请重新检查更新或查看 GitHub 发布页。')}</div>
+    <summary>{grouped&&`v${current} → `}v{version} 更新说明{notes?.signed?' · 签名已验证':notes?.body&&' · 历史摘要'}</summary>
+    {notes?.incomplete&&<small role="status">仅获取到部分更新说明。</small>}
+    <div>{grouped?entries.map(entry=><details key={entry.version} open>
+      <summary>v{entry.version}</summary>
+      <div>{entry.body}</div>
+    </details>):body??fallback}</div>
   </details>
 }
 
@@ -88,6 +96,7 @@ export default function ClientUpdate({Row,toast}){
     </select>
   </Row>
   {nightly&&<div className="pf-update-info pf-nightly-warning">Nightly 是实验版，可能出现崩溃或数据不兼容。请先备份重要会话和设置。可通过版本管理切回 Stable。</div>}
+  {state.localBuild&&<div className="pf-update-info pf-nightly-warning">当前安装目录包含本地开发改动。安装线上版本会覆盖这些改动，检查和下载不会覆盖。</div>}
   <Row name={`revar_forge v${current} · ${!release?'开发版':currentBase?'Nightly 实验版':'正式版'}`} desc={<span role="status">{hint}</span>}>
     <div className="pf-process-actions">
       {installing?plan.stage==='waiting'&&<button className="minor" onClick={()=>call('cancelDesktopPlan').catch(toast)}>取消等待</button>:
@@ -121,7 +130,7 @@ export default function ClientUpdate({Row,toast}){
   </div>}
   {open&&<VersionList catalog={catalog} current={current} version={version} nightly={nightly} locked={loading||busy||installing||stage==='ready'}
     refresh={refresh} select={version=>run('select',{version})}/>}
-  {version&&<UpdateNotes key={version} version={version}/>}
+  {version&&<UpdateNotes key={version} current={current} version={version} downgrade={downgrade}/>}
   <details className="pf-update-notes">
     <summary>本版更新说明 · v{current}</summary>
     <div>{state.currentNotes||currentNotes.trim()}</div>

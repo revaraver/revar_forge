@@ -95,7 +95,7 @@ function pending(hash,script,resume,permission){
   const node=path.join(root,'runtime/node/node.exe')
   const powershell=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
   const env={...process.env,FORGE_SHELL_PID:String(process.pid),FORGE_SHELL_DIR:root,FORGE_SHELL_HASH:hash,FORGE_SHELL_PS:powershell,FORGE_SHELL_SCRIPT:script}
-  env.FORGE_SHELL_ADMIN=permission.wantsAdministrator(path.join(storage,'data'))?'1':'0'
+  env.FORGE_SHELL_ADMIN=permission.uacDisabled()||permission.wantsAdministrator(path.join(storage,'data'))?'1':'0'
   env.FORGE_SHELL_ARG=permission.argument('normal',storage)
   for(const key of Object.keys(env))if(/^(?:NODE_OPTIONS|NODE_PATH|NODE_CHANNEL_FD|ELECTRON_RUN_AS_NODE)$/i.test(key))delete env[key]
   function runner(){

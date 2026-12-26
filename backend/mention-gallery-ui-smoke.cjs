@@ -1,5 +1,5 @@
 'use strict'
-// node backend/mention-gallery-ui-smoke.cjs — hidden standalone desktop, private SQLite history, no prompts.
+// node backend/mention-gallery-ui-smoke.cjs [--installed] — hidden desktop, private SQLite history, no prompts.
 const assert = require('node:assert/strict')
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
 const { randomUUID } = require('node:crypto')
@@ -140,16 +140,53 @@ async function checkGallery(page, { manual, prompt, paths, scrollPrompt, scrollP
   await checkPreview(steerImage, steerPath, pictures[0].size)
 }
 
+async function checkFooters(page, fixture, screenshot) {
+  const users = page.locator('.primary-view .oc-user')
+  const mixed = users.filter({ hasText: fixture.prompt }), image = users.last()
+  await page.waitForSelector('html[data-theme="dark"]')
+  const bookmark = image.locator('.ot-bookmark')
+  await bookmark.click()
+  await image.getByTitle('取消收藏').click()
+  await image.getByTitle('收藏消息').waitFor()
+  await page.mouse.move(0, 0)
+  for (const narrow of [false, true]) {
+    if (narrow) await page.setViewportSize({ width: 350, height: 1200 })
+    for (const [row, text] of [[mixed, fixture.prompt], [image, '']]) {
+      await row.scrollIntoViewIfNeeded()
+      const { width, buttons, clock, count, right } = await row.evaluate(el => {
+        const rect = node => node.getBoundingClientRect().toJSON()
+        const buttons = [...el.querySelectorAll('.oc-message-actions button')]
+          .filter(node => node.checkVisibility({opacityProperty:true, visibilityProperty:true}))
+          .map(node => ({ title: node.title, ...rect(node) }))
+        return { ...rect(el), buttons, clock: rect(el.querySelector('time')), count: rect(el.querySelector('.oc-message-count')) }
+      })
+      assert.equal(await row.locator('.oc-message-count').innerText(), `${text.length} 字`)
+      assert.deepEqual(buttons.map(b => b.title), [...(text ? ['复制'] : []), '从此处创建分支', '收藏消息', '回到这条消息之前'])
+      for (const [i, b] of buttons.entries()) {
+        assert.equal(b.top, buttons[0].top)
+        if (i) assert(b.left >= buttons[i-1].right && b.left - buttons[i-1].right <= 4)
+      }
+      assert(Math.abs(count.right - right) < 1 && clock.right <= count.left && buttons[0].left >= right - width - 1)
+      if (narrow && text) assert(clock.top >= buttons[0].bottom, `Expected wrapping at width ${width}`)
+      if (clock.top < buttons[0].bottom) assert(clock.left - buttons.at(-1).right >= 6)
+      if (!narrow) assert(Math.abs(clock.top + clock.height/2 - buttons[0].top - buttons[0].height/2) < 2)
+    }
+    if (screenshot) await page.locator('.primary-view .ot-scroll').screenshot({ path: `${screenshot}-${narrow ? 'narrow' : 'wide'}.png`, animations: 'disabled' })
+  }
+}
+
 async function test() {
   const { privateProfile, openDaemon } = require('./empty-chat-smoke.cjs')
   const launch = require('./smoke-launch.cjs')
   const original = process.cwd(), base = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-mention-gallery-'))
+  const screenshot = process.env.FORGE_GALLERY_SCREENSHOT && path.resolve(process.env.FORGE_GALLERY_SCREENSHOT)
   const cwd = path.join(base, 'project'), dataDir = path.join(base, 'data')
   let app, daemon
   try {
     Object.assign(process.env, { HOME: base, USERPROFILE: base, APPDATA: base, LOCALAPPDATA: base })
     privateProfile(base, cwd, dataDir, 1)
     const fixture = history(base, cwd)
+    fs.writeFileSync(path.join(dataDir, 'scopes.json'), JSON.stringify({ global: { theme: 'dark' }, projects: {}, sessions: {}, templates: [] }))
     fs.writeFileSync(path.join(dataDir, 'desktop-options.json'), JSON.stringify({ acceleration: false, tray: false, bell: 'off' }))
     daemon = await openDaemon(dataDir, () => {})
     app = await launch({ entry: __filename })
@@ -159,6 +196,7 @@ async function test() {
     await page.evaluate(id => localStorage.setItem('forge.last', JSON.stringify(id)), fixture.id)
     await page.reload()
     await checkGallery(page, fixture)
+    await checkFooters(page, fixture, screenshot)
     assert.deepEqual(await daemon.call('workers'), [])
     console.log('Offline image mentions kept matched paths in tooltips, opened previews without a blank steering bubble and scrolled through six images in one row.')
   } finally {
@@ -171,5 +209,5 @@ async function test() {
   }
 }
 
-if (process.versions.electron) require('./smoke-host.cjs').start({ standalone: true })
+if (process.versions.electron) require('./smoke-host.cjs').start(process.env.FORGE_UPDATE_SMOKE_ROOT ? {release:true, releaseRoot:process.env.FORGE_UPDATE_SMOKE_ROOT} : {standalone:true})
 else test().catch(error => { console.error(error.stack); process.exitCode = 1 })
