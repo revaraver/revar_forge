@@ -22,12 +22,20 @@ function setup(base,cwd,dataDir,port) {
   config.update = {auto:false}
   config.marketplace = {autoUpdate:'off'}
   config.task.agentModelOverrides = {task:'@default',scout:'demo-local/demo-root'}
+  config.task.enableEffort = true
+  config.defaultThinkingLevel = 'medium'
   fs.writeFileSync(file,JSON.stringify(config))
 
   // Keep both parent choices distinct from @default and the explicit worker.
   const catalog = path.join(agent,'models.yml'), models = JSON.parse(fs.readFileSync(catalog,'utf8'))
   const list = models.providers[provider].models
   list.push({...list[0],id:'demo-second',name:'demo-second'})
+  models.providers[provider].compat = {thinkingFormat:'openai',supportsReasoningEffort:true}
+  for(const model of list) {
+    if(!['demo-second','demo-worker'].includes(model.id)) continue
+    model.reasoning = true
+    model.thinking = {mode:'effort',efforts:model.id==='demo-worker'?['low','high']:['low','medium','high']}
+  }
   fs.writeFileSync(catalog,JSON.stringify(models))
 }
 
@@ -43,18 +51,23 @@ async function run() {
     const users = JSON.stringify(body.messages.filter(m=>m.role==='user').map(m=>m.content))
     const names = new Set(body.tools.map(t=>t.function?.name))
     if(users.includes(round.prompt) && names.has('task')) {
-      assert(!names.has('fuse_dispatch'),`${label}: expected an ordinary session`)
+      assert(!names.has('fuse_dispatch'),`${label}: unexpected captain dispatch tool`)
+      assert.equal(names.has('fuse_control'),label==='Fuse',`${label}: wrong Fuse mode`)
       assert.equal(body.model,parent,`${label}: parent request`)
+      assert.equal(body.reasoning_effort,round.parentLevel,`${label}: parent effort`)
       if(++seen.parent > 1) {
-        if(label==='Removed' && JSON.stringify(body.messages).includes('demo-local/removed-model 不可用'))seen.rejection=true
+        if(round.rejection && JSON.stringify(body.messages).includes(round.rejection))seen.rejection=true
         return text('Parent complete')
       }
+      round.atDispatch?.()
       return tools(call(`call_${label}`,'task',{context:'Offline test. No file changes.',tasks}))
     }
+    assert(!round.rejection,`${label}: rejected child reached the provider`)
     const matches = tasks.filter(item=>users.includes(item.task))
     assert.equal(matches.length,1,`${label}: cannot identify child request`)
     const {agent} = matches[0]
     assert.equal(body.model,child,`${label}: ${agent} request`)
+    assert.equal(body.reasoning_effort,round.level==='off'?'none':round.level,`${label}: ${agent} effort`)
     seen[agent]++
     if(agent==='scout') {
       assert(names.has('read') && !names.has('edit'),`${label}: expected read-only scout`)
@@ -96,42 +109,56 @@ async function run() {
         if(failure) throw failure
       }
     }
-    async function probe(label,parent,child=parent) {
+    let parent = 'demo-captain', parentLevel
+    const update = patch=>scopes.scopeUpdate({scope:'session',id,cwd,patch})
+    async function probe(label,{child=parent,level=parentLevel,effort,rejection,atDispatch}={}) {
       const prompt = `PARENT_${label}`, seen = {parent:0,task:0,scout:0}
-      const tasks = ['task','scout'].map(agent=>({agent,name:`Probe${label}${agent}`,
+      const tasks = (rejection?['task']:['task','scout']).map(agent=>({agent,name:`Probe${label}${agent}`,effort,
         task:`CHILD_${label}_${agent}`,solutionSpace:'Answer only.'}))
-      round = {label,parent,child,prompt,tasks,seen,requests:0}
+      round = {label,parent,parentLevel,child,level,prompt,tasks,seen,requests:0,rejection,atDispatch}
       const deadline = Date.now()+20000
       await rpc('prompt',{message:prompt},deadline)
       for(;;) {
         const state = await rpc('get_state',{},deadline)
         assert.equal(state.model.provider,provider)
         assert.equal(state.model.id,parent,`${label}: main model changed`)
-        if(seen.parent>=2 && seen.task && seen.scout && state.isSettled && !state.hasPendingAsyncWork) break
+        const delivered = rejection?seen.rejection:seen.task && seen.scout
+        if(seen.parent>=2 && delivered && state.isSettled && !state.hasPendingAsyncWork) break
         if(Date.now()>deadline) throw Error(`${label}: timeout ${JSON.stringify(seen)}`)
         await delay(50)
       }
     }
-    await rpc('set_model',{provider,modelId:'demo-captain'})
-    await probe('Initial','demo-captain')
-    await rpc('set_model',{provider,modelId:'demo-second'})
-    await probe('Follow','demo-second')
-    scopes.scopeUpdate({scope:'session',id,cwd,patch:{subagentModel:'demo-local/demo-worker'}})
-    await probe('Custom','demo-second','demo-worker')
-    scopes.scopeUpdate({scope:'session',id,cwd,patch:{subagentModel:'parent'}})
-    await probe('Reset','demo-second')
-    scopes.scopeUpdate({scope:'session',id,cwd,patch:{subagentModel:'demo-local/removed-model'}})
-    round = {label:'Removed',parent:'demo-second',prompt:'PARENT_Removed',requests:0,seen:{parent:0},
-      tasks:[{agent:'task',name:'RemovedModel',task:'CHILD_Removed',solutionSpace:'Answer only.'}]}
-    await rpc('prompt',{message:round.prompt})
-    const deadline=Date.now()+15000
-    // The initial task result is just a launch receipt. Check the failure actually delivered to the parent.
-    while(!round.seen.rejection || !(await rpc('get_state',{},deadline)).isSettled){
-      if(failure)throw failure
-      if(Date.now()>deadline)throw Error('Missing unavailable-model response')
-      await delay(50)
-    }
-    console.log('Native task and scout HTTP models OK: inherit, switch, custom, parent, unavailable')
+    await rpc('set_model',{provider,modelId:parent})
+    await probe('Initial')
+    parent = 'demo-second'
+    parentLevel = 'medium'
+    await rpc('set_model',{provider,modelId:parent})
+    await rpc('set_thinking_level',{level:parentLevel})
+    await probe('Follow')
+    update({subagentModel:'demo-local/demo-worker'})
+    await probe('Custom',{child:'demo-worker',effort:'hi',level:'high'})
+    // Change only the level after the parent request, before task dispatch.
+    await probe('Override',{child:'demo-worker',effort:'hi',level:'low',
+      atDispatch:()=>update({subagentThinkingLevel:'low'})})
+    update({subagentThinkingLevel:'high'})
+    await probe('Explicit',{child:'demo-worker',level:'high'})
+    update({subagentThinkingLevel:'off'})
+    await probe('Disabled',{child:'demo-worker',level:'off',effort:'hi'})
+    update({subagentModel:'parent'})
+    parentLevel = 'low'
+    await rpc('set_thinking_level',{level:parentLevel})
+    await probe('Reset',{effort:'hi'})
+    update({subagentModel:'demo-local/demo-worker',subagentThinkingLevel:'medium'})
+    await probe('Unsupported',{rejection:'demo-local/demo-worker 不支持思考强度 medium'})
+    update({subagentModel:'demo-local/removed-model',subagentThinkingLevel:null})
+    await probe('Removed',{rejection:'demo-local/removed-model 不可用'})
+    update({subagentModel:'demo-local/demo-worker',subagentThinkingLevel:'low'})
+    const scope = {scope:'session',id,sid:id,cwd}
+    const {config} = await bridge.fuseSettings(scope)
+    await bridge.fuseSettings({...scope,save:{...config,enabled:true,strategy:'direct',
+      worker:{model:{provider,id:'demo-second'},level:'high'}}})
+    await probe('Fuse',{child:'demo-second',level:'high'})
+    console.log('Native task and scout HTTP models and efforts OK: inherit, switch, custom, live override, off, reset, unsupported, unavailable, Fuse')
   } finally {
     try {
       for(const w of bridge?.shutdownWorkers() || []) await bridge.release({id:w.id,expected:w,interrupt:true})

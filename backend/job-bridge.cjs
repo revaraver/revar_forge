@@ -163,6 +163,9 @@ module.exports = async function(worker, broadcast, recordContext) {
     inject(text) { return request('inject', text); },
     mcpSnapshot() { return request('mcpSnapshot'); },
     prepareCompact() { return request('prepareCompact'); },
+    clearCompactPreparation() {
+      if (connection?.writable) connection.write(JSON.stringify({type:'prepareCompact', id:'clear', sid:worker.sid}) + '\n');
+    },
     compactLeaf() { return request('compactLeaf'); },
     compactionExcerpt(entryId) { return request('compactionExcerpt',entryId); },
     stopCompaction(id) { return request('stopCompaction',id); },

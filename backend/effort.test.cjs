@@ -1,6 +1,6 @@
 'use strict'
 const test=require('node:test'), assert=require('node:assert/strict')
-const {applyEffort,checkLevel,withDepths}=require('./effort.mjs')
+const {applyEffort,applyAuxiliaryEffort,checkLevel,withDepths}=require('./effort.mjs')
 const model={provider:'magpie',id:'group/astra',api:'openai-responses',reasoning:true,thinking:{efforts:['high','max']}}
 
 test('网关档位依赖请求协议，未公布的档位不可选',()=>{
@@ -27,4 +27,28 @@ test('无控制项时原样发送持续档，禁止原生重试覆盖或删除�
   const other={input:[],reasoning:{effort:'low'}}
   applyEffort(other,{...model,provider:'other'},'ultra')
   assert.equal(other.reasoning.effort,'low')
+})
+
+test('独立摘要与命名请求保留明确关闭和网关附加档，不允许降档重试',()=>{
+  const native={...model,provider:'other'}
+  const off=applyAuxiliaryEffort({reasoning:{effort:'low',summary:'auto'}},native,'off')
+  assert.deepEqual(JSON.parse(JSON.stringify(off)),{reasoning:{effort:'none',summary:'auto'}})
+  assert.throws(()=>{off.reasoning.effort='low'},/阻止自动/)
+  assert.throws(()=>checkLevel({...native,thinking:{requiresEffort:true}},'off'),/不支持关闭/)
+  assert.equal(applyAuxiliaryEffort({},model,'persistent').reasoning.effort,'persistent')
+  assert.deepEqual(applyAuxiliaryEffort({},native,'auto'),{})
+})
+
+test('聊天补全独立请求保留原生关闭格式，拒绝被改写的档位及模板副本',()=>{
+  const chat={...model,provider:'other',api:'openai-completions'}
+  const body={reasoning_effort:'high',chat_template_kwargs:{reasoning_effort:'high'}}
+  applyAuxiliaryEffort(body,chat,'high')
+  assert.throws(()=>{delete body.chat_template_kwargs.reasoning_effort},TypeError)
+  assert.throws(()=>applyAuxiliaryEffort({reasoning_effort:'low'},chat,'high'),/已阻止/)
+  assert.deepEqual(applyAuxiliaryEffort({thinking:{type:'disabled'}},chat,'off'),{thinking:{type:'disabled'}})
+  assert.equal(applyAuxiliaryEffort({reasoning_effort:'low'},chat,'off').reasoning_effort,'none')
+  assert.deepEqual(applyAuxiliaryEffort({thinking:{type:'enabled'},reasoning_effort:'high'},chat,'off'),{thinking:{type:'disabled'}})
+  assert.deepEqual(applyAuxiliaryEffort({chat_template_kwargs:{enable_thinking:true,reasoning_effort:'high',other:true}},chat,'off'),
+    {chat_template_kwargs:{enable_thinking:false,other:true}})
+  assert.equal(applyAuxiliaryEffort({},{...chat,provider:'magpie'},'high').reasoning_effort,'high')
 })

@@ -93,6 +93,9 @@ setting('forge', 'instructions', 'instructions', v => typeof v === 'string' && v
 setting('forge', 'compaction', 'originalTurns', bool, '压缩保留原文')
 setting('forge', 'compaction', 'compactionModel', model, '压缩模型')
 setting('forge', 'task', 'subagentModel', model, '普通子代理模型')
+const thinkingLevel = oneOf(...require('./effort.mjs').selectors)
+setting('forge', 'compaction', 'compactionThinkingLevel', thinkingLevel, '压缩思考强度')
+setting('forge', 'task', 'subagentThinkingLevel', thinkingLevel, '普通子代理思考强度')
 for (const [source, group, schema] of [
   ['forge', 'compaction', compaction], ['forge', 'task', task],
   ['fomp', 'compression', nativeCompaction], ['fomp', 'compaction', nativeCompaction], ['fomp', 'task', nativeTask],

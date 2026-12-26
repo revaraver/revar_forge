@@ -8,6 +8,7 @@ export const labels = {
   thinkingLevel: '默认思考强度', instructions: '附加指令', agentName: '规则匹配身份', tools: '工具列表',
   approvalMode: '工具审批', subagentModel: '普通子代理模型', task: '子代理', maxConcurrency: '最大并发数', maxRecursionDepth: '最大层级',
   compactionModel: '压缩模型', compaction: '上下文压缩', enabled: '自动压缩', midTurnEnabled: '轮内检查', idleEnabled: '空闲压缩',
+  subagentThinkingLevel: '普通子代理思考强度', compactionThinkingLevel: '压缩思考强度',
   originalTurns: '压缩后注入用户原话',
   thresholdPercent: '触发百分比', thresholdTokens: '触发 Token 数', keepRecentTokens: '保留最近 Token 数',
   pluginDirs: '插件目录', work: '工作目录', image: '图片', video: '视频', audio: '音频',
@@ -34,7 +35,9 @@ export function display(path, value) {
   if (value === true || value === false) return value ? '开启' : '关闭'
   if (value === -1) return '由 OMP 决定'
   if (path[0] === 'model') return `${value.provider}/${value.id}`
-  if (path[0] === 'thinkingLevel') return Object.hasOwn(choices.thinkingLevel, value) ? `${choices.thinkingLevel[value]} · ${value}` : String(value)
+  if (['thinkingLevel', 'subagentThinkingLevel', 'compactionThinkingLevel'].includes(path[0])) {
+    return Object.hasOwn(choices.thinkingLevel, value) ? `${choices.thinkingLevel[value]} · ${value}` : String(value)
+  }
   return choices[path[0]]?.[value] ?? String(value)
 }
 

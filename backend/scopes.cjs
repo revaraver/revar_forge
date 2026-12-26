@@ -25,13 +25,14 @@ const font = value => string(200)(value) && value.trim() && !/[\n\r;{}]/.test(va
 const folder = value => string(32767)(value) && (path.isAbsolute(value) || path.win32.isAbsolute(value))
 const flags = { '*': bool }
 const modelRoute = value => value === 'parent' || (typeof value === 'string' && /^[^@/\s\x00-\x1f][^/\s\x00-\x1f]{0,511}\/[^\s\x00-\x1f]{1,512}$/u.test(value))
+const thinkingLevel = oneOf(...require('./effort.mjs').selectors)
 const schema = {
   theme: oneOf('system', 'light', 'dark'), layout: oneOf('default', 'code', 'media', 'focus'),
   fontFamily: font, monoFont: font, fontSize: range(10, 32), zoom: range(75, 150),
   lineHeight: value => Number.isFinite(value) && value >= 1.2 && value <= 2.4, autoFold: bool,
   model: { provider: identifier, id: identifier },
   subagentModel: modelRoute, compactionModel: modelRoute,
-  thinkingLevel: oneOf(...require('./effort.mjs').selectors),
+  thinkingLevel, subagentThinkingLevel: thinkingLevel, compactionThinkingLevel: thinkingLevel,
   agentName: value => identifier(value) && /^[\p{L}\p{N}_.-]+$/u.test(value), instructions: string(12000),
   tools: value => string(1024)(value) && (!value || /^[\w.-]+(?:,[\w.-]+)*$/.test(value)),
   approvalMode: oneOf('always-ask', 'always-ask-cached', 'write', 'yolo'),
@@ -417,6 +418,9 @@ module.exports.forkScope = async (dataDir,source,id,publish) => {
 module.exports.resolve = ({ dataDir, ...target }) => {
   const { global, config } = layers(read(dataDir), target)
   config.originalTurns = global.originalTurns === true
+  // A parent route inherits its live effort, even if an ancestor pinned a level.
+  if (!config.subagentModel || config.subagentModel === 'parent') delete config.subagentThinkingLevel
+  if (!config.compactionModel || config.compactionModel === 'parent') delete config.compactionThinkingLevel
   return config
 }
 module.exports.projectChain = (dataDir, target) => {

@@ -127,6 +127,15 @@ async function test() {
     const defaultButton = scopes.locator('.os-model button[aria-label="选择默认模型"]')
     const intensity = scopes.getByLabel('默认思考强度')
     const effortButton = chat.locator('button.oc-effort[title="推理强度"]')
+    const auxiliary = name => scopes.getByLabel(name+'思考强度',{exact:true})
+    const summaryLevel = auxiliary('压缩'), childLevel = auxiliary('普通子代理'), titleLevel = auxiliary('命名')
+    const namingLevel = settings.locator('.pf-title').getByLabel('命名思考强度',{exact:true})
+    async function saveLevel(select,level,readBack) {
+      await select.selectOption(level,{timeout:6000})
+      await until('stored '+level,async()=>await readBack()===(level || undefined) && await select.inputValue()===level,5000)
+    }
+    const savedTitleLevel = async()=> (await call('titleSettings')).thinkingLevel
+    const savedLevel = (key,scope='global')=>async()=> (await call('scopeGet',{projectId,cwd}))[scope][key]
     async function checkLevels(levels) {
       await until('available thinking levels',async()=>{
         const values = await intensity.locator('option').evaluateAll(rows=>rows.map(row=>row.value))
@@ -166,15 +175,17 @@ async function test() {
       }
       const buttons = await scopes.getByRole('button',{name:/^选择.*模型$/}).evaluateAll(rows=>rows.map((button,i)=>{
         const {left,top,bottom,width,height} = button.getBoundingClientRect()
-        const adjacent = !i || rows[i-1].closest('.os-field').nextElementSibling===button.closest('.os-field')
-        return {label:button.getAttribute('aria-label'),left,top,bottom,width,height,adjacent}
+        const field = button.closest('.os-field')
+        const adjacent = !i || rows[i-1].closest('.os-field').nextElementSibling===field
+        const row = field.getBoundingClientRect()
+        return {label:button.getAttribute('aria-label'),left,top,bottom,width,height,adjacent,rowTop:row.top,rowBottom:row.bottom}
       }))
       assert.deepEqual(buttons.map(b=>b.label),expected)
       for (const [i,b] of buttons.entries()) {
         assert(b.width>0 && b.height>0 && b.adjacent,JSON.stringify(b))
         if (!i) continue
-        const prev = buttons[i-1], gap = b.top-prev.bottom
-        assert(Math.abs(b.left-prev.left)<2 && gap>=0 && gap<=b.height,JSON.stringify({prev,b}))
+        const prev = buttons[i-1]
+        assert(Math.abs(b.left-prev.left)<2 && b.top>=prev.bottom && Math.abs(b.rowTop-prev.rowBottom)<2,JSON.stringify({prev,b}))
       }
     }
     async function verifySaveAndClose(projectModel) {
@@ -303,6 +314,7 @@ async function test() {
     await titleButton.click()
     await page.locator('button[aria-label="跟随当前对话模型"]').click()
     await page.locator('.model-picker').waitFor({state:'hidden'})
+    assert.equal(await namingLevel.count(),0)
     await checkNamingAndClose(following)
     await openNaming()
     assert.deepEqual(await call('titleSettings'),following)
@@ -335,7 +347,7 @@ async function test() {
     await checkOriginals(undefined)
     await noChat()
     console.log('Global original-turn setting: off by default, saved, reopened, global only, disabled and reset without a chat')
-    await scopes.getByText('该模型没有可调的思考档位。').waitFor({timeout:6000})
+    await scopes.getByText('该模型没有可调的思考档位。').first().waitFor({timeout:6000})
     const subagentButton=scopes.getByRole('button',{name:'选择普通子代理模型',exact:true})
     assert.match(await subagentButton.innerText(),/沿用父模型/)
     await subagentButton.click()
@@ -354,7 +366,7 @@ async function test() {
     assert.match(await intensity.locator('option:checked:disabled').innerText(),/中.*medium.*不可用/)
     await scopes.getByRole('alert').filter({hasText:'不支持已选的「中 · medium」'}).waitFor()
     assert.match(await intensity.locator('option').first().innerText(),/默认.*自动/)
-    const row = await scopes.locator('.os-model-row').evaluate(el=>{
+    const row = await scopes.locator('.os-model-row:has([aria-label="默认思考强度"])').evaluate(el=>{
       const model=el.querySelector('button').getBoundingClientRect(), effort=el.querySelector('select').getBoundingClientRect()
       return {width:el.clientWidth,overflow:el.scrollWidth>el.clientWidth,beside:model.right<effort.left && Math.abs(model.top-effort.top)<4}
     })
@@ -436,8 +448,8 @@ async function test() {
     await checkDefaults()
 
     // Reopen the entire settings dialog so picker state cannot mask a failed save.
-    const parentOption = popup.getByTitle(`${provider}/${workerModel}`,{exact:true})
-    const childOption = popup.getByTitle(`${provider}/${captainModel}`,{exact:true})
+    const parentOption = popup.locator(`button[title="${provider}/${workerModel}"]`)
+    const childOption = popup.locator(`button[title="${provider}/${captainModel}"]`)
     async function checkPicker(trigger,follow,following) {
       await trigger.click()
       assert.equal(await follow.getAttribute('aria-pressed'),String(following))
@@ -472,14 +484,71 @@ async function test() {
     await checkPicker(compactionButton,followCurrent,true)
     await selectCaptain()
     await checkCompaction(fixedCompaction)
+    assert.equal(await childLevel.count(),0)
+    await saveLevel(summaryLevel,'medium',savedLevel('compactionThinkingLevel'))
+    await compactionButton.click()
+    await saveLevel(popup.getByLabel('压缩思考强度',{exact:true}),'low',savedLevel('compactionThinkingLevel'))
+    await popup.getByTitle('关闭模型选择').click()
+    await saveLevel(summaryLevel,'medium',savedLevel('compactionThinkingLevel'))
+    await choose(subagentButton,workerModel)
+    await saveLevel(childLevel,'high',savedLevel('subagentThinkingLevel'))
+    assert.deepEqual(await childLevel.locator('option').evaluateAll(rows=>rows.map(row=>row.value)),['','auto','off','low','high'])
+    const titlePicker = scopes.getByRole('button',{name:'选择命名模型',exact:true})
+    await choose(titlePicker,captainModel)
+    await saveLevel(titleLevel,'low',savedTitleLevel)
+    assert.equal(await intensity.inputValue(),'')
+    const layout=await scopes.locator('.os-models').evaluate(el=>Array.from(el.querySelectorAll('select[aria-label$="思考强度"]'),s=>{
+      const rect=s.getBoundingClientRect(), parent=el.getBoundingClientRect()
+      return rect.width>100 && rect.right<=parent.right && rect.left>=parent.left
+    }))
+    assert.deepEqual(layout,[true,true,true,true])
+    const compactLayout=await scopes.evaluate(el=>{
+      const previous=el.style.width
+      try {
+        el.style.width='385px'
+        return [...el.querySelectorAll('.os-model-row')].every(row=>{
+          const button=row.querySelector('button').getBoundingClientRect(), select=row.querySelector('select').getBoundingClientRect()
+          return row.scrollWidth<=row.clientWidth && button.bottom<=select.top && select.width>115
+        })
+      } finally { el.style.width=previous }
+    })
+    assert(compactLayout,'窄窗口模型或档位溢出')
+    if (screenshot) await scopes.locator('.os-models').screenshot({path:screenshot+'.levels.png'})
+    await verifySaveAndClose()
+    await openNaming()
+    assert.equal(await namingLevel.inputValue(),'low')
+    await saveLevel(namingLevel,'off',savedTitleLevel)
+    await checkNamingAndClose({...fixed,model:fixedCompaction,thinkingLevel:'off'})
+    await openSettings('全局')
+    assert.equal(await titleLevel.inputValue(),'off')
+    assert.equal(await childLevel.inputValue(),'high')
+    assert.equal(await summaryLevel.inputValue(),'medium')
+    await saveLevel(titleLevel,'',savedTitleLevel)
+    await choose(titlePicker,defaultModel)
+    await subagentButton.click()
+    await followParent.click()
+    await popup.waitFor({state:'hidden'})
+    assert.equal(await childLevel.count(),0)
+    assert.equal(await savedLevel('subagentThinkingLevel')(),undefined)
+    await scopes.getByRole('button',{name:'普通子代理模型 · 恢复默认',exact:true}).click()
+    await until('reset child route',async()=>!await savedLevel('subagentModel')(),5000)
     await verifySaveAndClose()
     await openSettings('项目')
     await checkModelButtons('项目')
+    assert.match(await summaryLevel.locator('option:checked').innerText(),/继承.*中/)
+    await saveLevel(summaryLevel,'high',savedLevel('compactionThinkingLevel','project'))
+    await saveLevel(summaryLevel,'',savedLevel('compactionThinkingLevel','project'))
+    await verifySaveAndClose()
+    await openSettings('全局')
+    await saveLevel(summaryLevel,'',savedLevel('compactionThinkingLevel'))
+    await verifySaveAndClose()
+    await openSettings('项目')
     await checkCompaction(fixedCompaction)
     await checkPicker(compactionButton,followCurrent,false)
     await followCurrent.click()
     await popup.waitFor({state:'hidden'})
     await checkCompaction(fixedCompaction,'parent')
+    assert.equal(await summaryLevel.count(),0)
     await verifySaveAndClose()
     await openSettings('项目')
     await checkPicker(compactionButton,followCurrent,true)

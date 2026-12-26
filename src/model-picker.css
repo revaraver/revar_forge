@@ -31,7 +31,9 @@
 .model-picker footer { border-top:1px solid var(--line); justify-content:space-between; padding:11px 18px; }
 .model-picker footer span { min-width:0; overflow-wrap:anywhere; max-height:76px; overflow:auto; }
 .model-picker footer small { flex:none; font-size:var(--small-size); }
-.model-picker footer:has(select) span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.model-picker footer:has(select) span[role=status] { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.model-picker footer select[aria-invalid=true] { color:var(--bad); }
+@media(max-width:600px){ .model-picker footer:has(select) { flex-direction:column; align-items:stretch; } .model-picker footer label { flex-wrap:wrap; } .model-picker footer select { flex:1; max-width:100%; } }
 .model-picker footer label { flex:none; max-width:100%; white-space:nowrap; padding:0; border:none; height:auto; background:none; }
 .model-picker footer select { min-width:0; text-overflow:ellipsis; padding:6px; color:var(--text); background:var(--side); border:1px solid var(--line); border-radius:6px; font:inherit; }
 .model-picker [role=alert] { color:var(--bad); }

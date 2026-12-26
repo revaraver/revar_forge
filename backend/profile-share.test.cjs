@@ -51,7 +51,8 @@ test('逐项分享个人文本、扩展目录、技能脚本和安全偏好，�
     put(agent, 'extensions/' + file, '不分享')
   }
   put(dataDir, 'scopes.json', store({ instructions: '全局指令', originalTurns: true, model: { provider: '不分享' },
-    task: { maxRecursionDepth: 0 }, subagentModel: 'parent', compactionModel: 'vendor/group/model', compaction: { enabled: false },
+    task: { maxRecursionDepth: 0 }, subagentModel: 'vendor/child', compactionModel: 'vendor/group/model', compaction: { enabled: false },
+    subagentThinkingLevel: 'high', compactionThinkingLevel: 'off',
     approvalMode: 'yolo', pluginDirs: { work: 'Z:/不分享' } }))
   put(agent, 'config.yml', `providers: {demo: {apiKey: 不分享}}
 task: {maxConcurrency: 7, crossInstance: true, agentModelOverrides: {task: 不分享}}
@@ -61,6 +62,7 @@ compaction: {methodOrder: [soft], summaryMaxTokens: 1500, thresholdPercent: 75, 
   const view = await run({ action: 'previewExport' })
   assert.deepEqual(ids(view).sort(), [prompt, 'agents/助手.md', 'extensions/helper', 'skills/整理 文档',
     'forge.instructions', 'forge.originalTurns', 'forge.subagentModel', 'forge.compactionModel', 'forge.compaction.enabled',
+    'forge.subagentThinkingLevel', 'forge.compactionThinkingLevel',
     'forge.task.maxRecursionDepth', 'fomp.task.maxConcurrency', 'fomp.compression.enabled', 'fomp.compression.reserveTokens',
     'fomp.compaction.methodOrder', 'fomp.compaction.summaryMaxTokens', 'fomp.compaction.thresholdPercent'].sort())
   assert.deepEqual(view.items.filter(item => item.code).map(item => item.id).sort(), ['extensions/helper', 'skills/整理 文档'])
@@ -80,7 +82,8 @@ compaction: {methodOrder: [soft], summaryMaxTokens: 1500, thresholdPercent: 75, 
   assert.equal(read(other.agent, 'extensions/helper/src/read.js'), read(agent, 'extensions/helper/src/read.js'))
   assert.deepEqual(YAML.parse(read(other.agent, 'config.yml')), { task: { maxConcurrency: 7 }, compression: { enabled: true, reserveTokens: 2000 },
     compaction: { methodOrder: ['soft'], summaryMaxTokens: 1500, thresholdPercent: 75 } })
-  assert.deepEqual(scopes.resolve({ dataDir: other.dataDir }), { originalTurns: true, subagentModel: 'parent', compactionModel: 'vendor/group/model',
+  assert.deepEqual(scopes.resolve({ dataDir: other.dataDir }), { originalTurns: true, subagentModel: 'vendor/child', compactionModel: 'vendor/group/model',
+    subagentThinkingLevel: 'high', compactionThinkingLevel: 'off',
     compaction: { enabled: false }, task: { maxRecursionDepth: 0 } })
 })
 
@@ -199,6 +202,7 @@ test('严格拒绝非白名单结构、伪造字段、设备名、受管扩展�
   }
   for (const item of [setting('forge.approvalMode', 'yolo'), setting('fomp.task.crossInstance', true), setting('forge.task.maxConcurrency', 0),
     setting('forge.compactionModel', 'vendor/../x'), setting('fomp.compaction.methodOrder', ['soft', 'arbitrary']),
+    setting('forge.subagentThinkingLevel', 'unknown'), setting('forge.compactionThinkingLevel', 'inherit'),
     setting('fomp.__proto__.bad', true), { ...resource('extensions/demo.ts', 'code'), code: false },
     { ...skill(), files: [{ path: 'skills/other/SKILL.md', text: '正文' }] }]) await assert.rejects(incoming(p, item), /配置|文件|目录/)
   await assert.rejects(incoming(p, skill('skills/demo/skill.md')), /冲突/)

@@ -1,11 +1,18 @@
 'use strict'
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto')
 
-function validate({enabled,model,followCurrent=false}) {
+const {selectors}=require('./effort.mjs')
+
+function validate({enabled,model,followCurrent=false,thinkingLevel}) {
   if(typeof enabled!=='boolean'||typeof followCurrent!=='boolean'||typeof model!=='string'||model.length>512||
       (model&&!/^[^/\s\x00-\x1f]+\/[^\s\x00-\x1f]+$/u.test(model))||enabled&&!model&&!followCurrent)throw Error('请选择有效的命名模型')
-  // Keep the last fixed selection separate from the dynamic choice.
-  return followCurrent ? {enabled,model,followCurrent} : {enabled,model}
+  // Keep the last fixed model and effort separate from the dynamic choice.
+  const settings=followCurrent ? {enabled,model,followCurrent} : {enabled,model}
+  if(thinkingLevel!=null){
+    if(!model||!selectors.includes(thinkingLevel))throw Error('请选择有效的命名模型和思考强度')
+    settings.thinkingLevel=thinkingLevel
+  }
+  return settings
 }
 
 module.exports=function titleSettings(dataDir,onChange){

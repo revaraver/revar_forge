@@ -52,6 +52,8 @@ async function test(){
       }
       if(!summarySeen){
         assert.equal(b.max_tokens??b.max_completion_tokens,24576,'expected a summary request')
+        assert.equal(b.model,'demo-worker')
+        assert.equal(b.reasoning_effort,'low')
         assert(JSON.stringify(b.messages).includes('本节只输出新增'))
         summarySeen=true
         paused.resolve()
@@ -61,6 +63,8 @@ async function test(){
       // The first request after arming is the compaction summary, whether or
       // not OMP includes tool definitions in that request.
       if(!hasTools)return respond(res,b,text('压缩队列测试'))
+      assert.equal(b.model,'demo-root')
+      assert.notEqual(b.reasoning_effort,'low','summary effort leaked into queued messages')
       promptRequests++
       respond(res,b,text('REPLY_'+promptRequests))
     }catch(error){failure=error;if(!res.headersSent)res.writeHead(500);res.end()}
@@ -118,6 +122,13 @@ async function test(){
     // esbuild starts a persistent service in the current directory. Finish
     // bundling before profile() switches to the disposable Windows project.
     profile(base,cwd,dataDir,server.address().port)
+    const catalog=path.join(agent,'models.yml'),models=JSON.parse(fs.readFileSync(catalog,'utf8'))
+    const provider=models.providers['demo-local']
+    provider.compat={thinkingFormat:'openai',supportsReasoningEffort:true}
+    Object.assign(provider.models.find(m=>m.id==='demo-worker'),{reasoning:true,thinking:{mode:'effort',efforts:['low','high']}})
+    fs.writeFileSync(catalog,JSON.stringify(models))
+    require('./scopes.cjs')({dataDir,broadcast(){}}).scopeUpdate({scope:'global',patch:{
+      compactionModel:'demo-local/demo-worker',compactionThinkingLevel:'low'}})
     const configPath=path.join(agent,'config.yml'),config=JSON.parse(fs.readFileSync(configPath,'utf8'))
     Object.assign(config.compaction,{enabled:auto,thresholdTokens:auto?60000:100000,methodOrder:['soft'],summaryMaxTokens:24576,keepRecentTokens:1400,idleEnabled:false,asyncEnabled:false})
     fs.writeFileSync(configPath,JSON.stringify(config))
@@ -149,7 +160,7 @@ async function test(){
       await compactButton.click()
     }
     await bounded(paused.promise,20000,'compaction summary request did not arrive')
-    await page.getByText('正在压缩上下文',{exact:true}).waitFor()
+    await page.locator('.oc-compression[data-status="running"] .occ-stage').waitFor()
     await untilState(state=>state.isCompacting===true,'compaction did not become active')
     console.log('Compaction active, checking keyboard input')
     await assert.rejects(bounded(rpc('new_session'),3000,'branch switch stuck behind compaction'),/切换分支/)
@@ -177,7 +188,7 @@ async function test(){
     console.log('Queue visible, reloading during compaction')
     await page.reload()
     await page.locator('.oc-compose textarea:not([readonly])').waitFor()
-    await page.getByText('正在压缩上下文',{exact:true}).waitFor()
+    await page.locator('.oc-compression[data-status="running"] .occ-stage').waitFor()
     for(const [type,marker] of [['引导',MARKERS[0]],['引导',MARKERS[1]],['排队',MARKERS[2]]])await chip(type,marker).waitFor()
     await waitQueue([MARKERS[0],MARKERS[1]],[MARKERS[2]])
     assert.deepEqual(await queuedOrder(),MARKERS)

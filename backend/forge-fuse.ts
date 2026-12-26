@@ -130,6 +130,17 @@ export function registerFuse(pi,request,effort){
       try{await request(ctx,{action:'reuseWorker',subagentId:match[1],call:e.toolCallId})}
       catch(error){return {block:true,reason:error.message}}
     }
+    if(e.toolName==='task'&&!captain&&!policy?.enabled){
+      // FOMP applies the task's effort after the spawn hook's model suffix.
+      // Leave native effort intact only for a fixed model with no Forge level.
+      const items=e.input?.tasks
+      if(!e.input?.effort&&!items?.some(item=>item.effort))return
+      const current=await request(ctx,{action:'policy',forSpawn:true})
+      if(current.enabled||current.subagentModel!=='parent'&&!current.subagentThinkingLevel)return
+      const {effort:ignored,...input}=e.input
+      if(items)input.tasks=items.map(({effort,...item})=>item)
+      return {input}
+    }
     if(e.toolName==='task'&&(captain||policy?.enabled)){
       let assigned
       if(captain&&policy?.planned){
@@ -167,7 +178,14 @@ export function registerFuse(pi,request,effort){
         const current=await request(ctx,{action:'policy',forSpawn:true})
         if(!current.enabled){
           const model=current.subagentModel??'parent'
-          if(model==='parent')return base?{model:await effort.spawn(ctx,e,base,effort.selection(ctx)),note:'沿用父模型'}:{block:true,reason:'当前父对话没有可用的模型，请先选择模型'}
+          if(model==='parent'){
+            if(!base)return {block:true,reason:'当前父对话没有可用的模型，请先选择模型'}
+            const level=effort.selection(ctx)??(ctx.model.reasoning?pi.getThinkingLevel():undefined)
+            return {model:await effort.spawn(ctx,e,base,level,{ordinary:true}),note:'沿用父模型'}
+          }
+          if(current.subagentThinkingLevel){
+            return {model:await effort.spawn(ctx,e,model,current.subagentThinkingLevel,{ordinary:true}),note:'普通子代理模型与思考强度设置'}
+          }
           if(!ctx.modelRegistry.getAvailable().some(m=>`${m.provider}/${m.id}`===model)){
             return {block:true,reason:`普通子代理模型 ${model} 不可用，请在「模型与上下文」中重新选择或沿用父模型`}
           }

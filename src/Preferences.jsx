@@ -1,7 +1,8 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react'
 import {X,Settings2,SlidersHorizontal,MousePointer2,Monitor,Moon,Sun,Check,RotateCcw,RefreshCw,Search,LoaderCircle,Plus,Trash2,Blocks,FolderOpen,Activity,ChevronRight,SquareTerminal,MessageSquareText} from 'lucide-react'
 import ModelPicker,{ModelSettingButton} from './ModelPicker.jsx'
-import {keyOf,loadCatalog} from './modelCatalog.mjs'
+import {keyOf} from './modelCatalog.mjs'
+import {modelEffort,useSettingsCatalog} from './ModelEffort.jsx'
 import ScopeSettings from './ScopeSettings.jsx'
 import RecoveryOptions from './RecoveryOptions.jsx'
 import ClientUpdate from './ClientUpdate.jsx'
@@ -44,35 +45,26 @@ function FontSettings({toast}){
     </Row>}
   </>
 }
-function TitleModelStatus({model,id,restoreCwd}){
-  const [status,setStatus]=useState('正在检查可用性…')
-  useEffect(()=>{
-    let active=true
-    setStatus('正在检查可用性…')
-    const show=models=>{
-      if(active)setStatus(models.some(m=>keyOf(m)===model)?'可用':'当前 OMP 目录中不可用，请刷新目录或选择其他模型。')
-    }
-    const load=restoreCwd?call('restoreCatalog',{cwd:restoreCwd,refresh:false}).then(show)
-      :loadCatalog(call,id,{action:'snapshot'},show,()=>active)
-    load.catch(()=>{if(active)setStatus('无法读取 OMP 模型目录，暂时无法确认可用性。')})
-    return ()=>{active=false}
-  },[model,id,restoreCwd])
-  return <span role="status">{status}</span>
-}
 function TitleSettings({session,info,openSettings}){
   const [settings,setSettings]=useState(null),[busy,wait]=useState(true),[error,fail]=useState(''),[picking,pick]=useState(false)
-  async function request(next){
+  const omp=session?.source==='omp'&&!session.held
+  const id=omp&&(!session.file||session.live)?session.id:undefined
+  const restoreCwd=id?undefined:(omp&&session.cwd)||info?.defaultWork||info?.home
+  const canPick=!!(id||restoreCwd)
+  const {catalog,failed}=useSettingsCatalog(id,restoreCwd,!openSettings&&canPick&&!!settings?.model&&!settings.followCurrent)
+  async function request(next,fromPicker=false){
     wait(true);fail('')
     try{
       const value=next?await call('titleSettings',next):await call('titleSettings')
       if(typeof value?.enabled!=='boolean'||typeof value.model!=='string')throw Error('不支持对话命名设置')
       if(next?.followCurrent && !value.followCurrent)throw Error('上一版后台不支持跟随当前对话模型')
+      if(next && next.thinkingLevel!==value.thinkingLevel)throw Error('上一版后台不支持保存命名思考强度')
       setSettings(value)
     }catch(e){
       const message=pretty(e)
       const reason=/未知操作|上一版后台|不支持|unknown (method|operation)|unsupported|no handler registered/i.test(message)
         ?'当前后台不支持此命名设置，请在「运行状态」中完整重启后重试。':message
-      if(picking)throw Error(reason)
+      if(fromPicker)throw Error(reason)
       fail(`${next?'保存':'读取'}对话命名设置失败。${reason}`)
     }finally{wait(false)}
   }
@@ -81,24 +73,30 @@ function TitleSettings({session,info,openSettings}){
     <p className="pf-title-error" role="alert">{error}</p><button className="minor" onClick={()=>request()}>重新读取</button>
   </>
 
-  const {enabled,model,followCurrent=false}=settings
+  const {enabled,model,followCurrent=false,thinkingLevel}=settings
   const separator=model.indexOf('/')
   const current=!followCurrent&&separator>0?{provider:model.slice(0,separator),id:model.slice(separator+1)}:null
-  const omp=session?.source==='omp'&&!session.held
-  const id=omp&&(!session.file||session.live)?session.id:undefined
-  const restoreCwd=id?undefined:(omp&&session.cwd)||info?.defaultWork||info?.home
-  const canPick=!!(id||restoreCwd)
   const label=followCurrent?'跟随当前对话模型':model||'未配置'
-  const picker=picking&&canPick&&<ModelPicker {...{id,restoreCwd,current,followCurrent}} onClose={()=>pick(false)}
-    onFollowCurrent={()=>request({enabled,model,followCurrent:true})} onSelect={m=>request({enabled,model:keyOf(m)})}/>
+  const note=enabled?'自动命名已开启，可能单独计费。':'自动命名已关闭。'
+  const selected=current&&catalog?.find(row=>row.key===model)
+  const missing=!canPick?'OMP 模型目录不可用。':catalog?'当前 OMP 目录中不可用，请刷新目录或选择其他模型。':
+    failed||openSettings?'尚未取得模型档位，请在选择模型时刷新目录。':'正在检查可用性…'
+  const effort=current&&modelEffort({name:'命名思考强度',selected,current:thinkingLevel,busy,fallback:'默认（未指定）',
+    missing:<span role="status">{missing}</span>,onChange:level=>request({enabled,model,...(level&&{thinkingLevel:level})})})
+  const picker=picking&&canPick&&<ModelPicker {...{id,restoreCwd,current,followCurrent,effort}} effortError={error} onClose={()=>pick(false)}
+    onFollowCurrent={()=>request({enabled,model,followCurrent:true},true)}
+    onSelect={m=>request({enabled,model:keyOf(m),...(!followCurrent&&thinkingLevel&&{thinkingLevel})},true)}/>
   if(openSettings)return <div className="os-field">
     <div><b>命名模型</b><small>全局独立设置</small></div>
     <div className="os-control">
       <div className="os-model">
-        <div className="os-model-line">
+        <div className="os-model-row">
           <ModelSettingButton name="命名模型" label={label} disabled={busy||!canPick} onClick={()=>pick(true)}/>
-          <p>{!canPick?'OMP 模型目录不可用。':enabled?'自动命名已开启，可能单独计费。':'自动命名已关闭。'}</p>
+          {effort?<label>思考强度{effort.select}</label>:<p>{followCurrent?'思考强度沿用当前对话。':canPick?'请选择命名模型。':'OMP 模型目录不可用。'}{note}</p>}
         </div>
+        {effort&&<p>{note}</p>}
+        {effort?.detail&&<p>{effort.detail}</p>}
+        {error&&<p role="alert">{error}</p>}
         {picker}
       </div>
       <button type="button" title="打开对话命名设置" aria-label="打开对话命名设置" onClick={openSettings}><ChevronRight/></button>
@@ -111,11 +109,12 @@ function TitleSettings({session,info,openSettings}){
     </Row>
     <Row name="命名模型" desc={<>
       <code>{label}</code>
-      {followCurrent?'自动命名和 AI 建议标题都使用对应对话当时的主模型。':!canPick?'OMP 模型目录不可用。':!model?'请先选择命名模型，再开启自动命名。':
-        !picking&&<TitleModelStatus model={model} id={id} restoreCwd={restoreCwd}/>}
+      {followCurrent?'自动命名和 AI 建议标题都沿用对应对话的主模型和思考强度。':!canPick?'OMP 模型目录不可用。':!model?'请先选择命名模型，再开启自动命名。':
+        selected&&<span role="status">可用</span>}
     </>}>
       <button className="minor" disabled={busy||!canPick} onClick={()=>pick(true)}>选择命名模型</button>
     </Row>
+    {effort&&<Row name="命名思考强度" desc={effort.detail}>{effort.select}</Row>}
     <p>自动命名可能产生单独的模型费用。选择命名模型不会切换对话的主模型，也不会写入 OMP 配置。</p>
     {busy&&<p role="status">正在保存…</p>}
     {error&&<p className="pf-title-error" role="alert">{error}</p>}

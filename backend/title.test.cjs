@@ -21,7 +21,7 @@ test('命名设置独立保存，拒绝无效模型且不改变原值',t=>{
 test('跟随模式单独保存，重启与开关切换保留，重新点选具体模型可退出',t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'forge-title-follow-'))
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
-  const fixed={enabled:true,model:'local/group/worker'}
+  const fixed={enabled:true,model:'local/group/worker',thinkingLevel:'persistent'}
   const follow={...fixed,followCurrent:true}
   const save=settings(dir,()=>{})
   save(follow)
@@ -30,6 +30,10 @@ test('跟随模式单独保存，重启与开关切换保留，重新点选具�
   assert.deepEqual(save({...save(),enabled:false}),{...follow,enabled:false})
   assert.deepEqual(save(fixed),fixed)
   assert.deepEqual(settings(dir,()=>{})(),fixed)
+  for(const thinkingLevel of ['','normal',false,{},['low']])assert.throws(()=>save({...fixed,thinkingLevel}),/思考强度/)
+  assert.deepEqual(settings(dir)(),fixed)
+  save({...fixed,thinkingLevel:null})
+  assert.deepEqual(settings(dir)(),{enabled:true,model:fixed.model})
 })
 
 test('跟随模式在发起请求时读取实际模型，缺失时不使用其他路由',async()=>{
@@ -46,6 +50,57 @@ test('跟随模式在发起请求时读取实际模型，缺失时不使用其�
   await run(null)
   await run('demo/fixed')
   assert.deepEqual(calls,[live,fixed])
+})
+
+function titleRequest(model){
+  const ctx={agent:{kind:'main'},model,sessionManager:{getSessionId:()=>'demo',getLeafId:()=>null,
+    getSessionName:()=>'',setSessionName:assert.fail},modelRegistry:{getAvailable:()=>[model],getApiKey:()=>true,resolver:()=>()=>''}}
+  return (request,inspect)=>generateTitle(ctx,{model:`${model.provider}/${model.id}`,text:'修复树形导航',...request},
+    new AbortController().signal,()=>true,async(selected,context,options)=>{
+      inspect(options)
+      return {stopReason:'stop',content:[{type:'text',text:'树形导航修复'}]}
+    })
+}
+
+test('固定命名保留默认关闭，自动档交给提供商，具体档位不能被主模型或重试覆盖',async()=>{
+  const run=titleRequest({provider:'demo',id:'worker',api:'openai-completions',reasoning:true,thinking:{efforts:['high','low']}})
+  for(const thinkingLevel of [undefined,'off'])await run({thinkingLevel,currentLevel:'high'},options=>{
+    assert.equal(options.disableReasoning,true)
+    assert.equal(options.forceReasoningOff,true)
+    assert.equal(options.reasoning,undefined)
+    assert.equal(options.maxTokens,256)
+  })
+  await run({thinkingLevel:'auto'},options=>{
+    assert.equal(options.reasoning,undefined)
+    assert.equal(options.disableReasoning,undefined)
+    assert.equal(options.forceReasoningOff,undefined)
+  })
+  for(const preview of [true,false])assert.equal(await run({preview,thinkingLevel:'low',currentLevel:'high'},options=>{
+    assert.equal(options.reasoning,'low')
+    assert(!options.disableReasoning&&!options.forceReasoningOff)
+    const payload=options.onPayload({reasoning_effort:options.reasoning})
+    assert.equal(payload.reasoning_effort,'low')
+    assert.throws(()=>{payload.reasoning_effort='minimal'},/阻止/)
+  }),'树形导航修复')
+  await assert.rejects(run({thinkingLevel:'max'},assert.fail),/命名模型.*不支持.*max/)
+})
+
+test('跟随当前模型忽略保留的固定档，网关扩展档只写入请求体，目录变更后阻止发送',async()=>{
+  const run=titleRequest({provider:'magpie',id:'live',api:'openai-responses',reasoning:true,thinking:{efforts:['high']}})
+  const row={reasoning_levels:['high','persistent','ultra']}
+  const discover=async()=>new Map([['live',row]])
+  for(const currentLevel of ['ultra','persistent','off']){
+    await run({model:null,thinkingLevel:'high',currentLevel,discover,preview:true},options=>{
+      assert.equal(options.reasoning,undefined)
+      assert.equal(!!options.forceReasoningOff,currentLevel==='off')
+      const payload=options.onPayload({reasoning:{effort:'high'}})
+      assert.equal(payload.reasoning.effort,currentLevel==='off'?'none':currentLevel)
+      assert.throws(()=>{payload.reasoning.effort='low'},/阻止/)
+    })
+  }
+  row.reasoning_levels=['low']
+  await assert.rejects(run({thinkingLevel:'high',discover},assert.fail),/不支持.*high/)
+  await assert.rejects(run({model:null,currentLevel:'persistent',discover},assert.fail),/不支持.*persistent/)
 })
 
 test('问候、隐藏文本、附件和历史引用不作命名资料',()=>{

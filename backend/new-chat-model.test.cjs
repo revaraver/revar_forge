@@ -104,6 +104,25 @@ test('固定压缩模型仅改变本地摘要策略，跟随、继承和原生�
   assert.equal(config().compactionModel,'vendor/group/summary')
   assert.equal(config().subagentModel,'other/worker')
 })
+test('各辅助模型只在固定路由上应用独立强度，继承上层或沿用父模型不污染主会话',t=>{
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'forge-route-effort-'))
+  t.after(()=>fs.rmSync(dataDir,{recursive:true,force:true}))
+  const api=scopes({dataDir,broadcast(){}}),target={id:'one',cwd:dataDir}
+  const save=(scope,patch)=>api.scopeUpdate({...target,scope,patch})
+  const levels=()=>{
+    const config=scopes.resolve({...target,dataDir})
+    return [config.thinkingLevel,config.subagentThinkingLevel,config.compactionThinkingLevel]
+  }
+  save('global',{thinkingLevel:'high',subagentModel:'a/child',subagentThinkingLevel:'low',compactionModel:'b/summary',compactionThinkingLevel:'off'})
+  save('project',{compactionThinkingLevel:'medium',subagentModel:'parent'})
+  assert.deepEqual(levels(),['high',undefined,'medium'])
+  save('session',{compactionModel:'parent',subagentModel:'a/child',subagentThinkingLevel:'auto'})
+  assert.deepEqual(levels(),['high','auto',undefined])
+  for(const key of ['subagentThinkingLevel','compactionThinkingLevel'])assert.throws(()=>save('session',{[key]:'invalid'}),/配置值无效/)
+  save('session',{compactionModel:null,subagentThinkingLevel:null,subagentModel:null})
+  save('project',{compactionThinkingLevel:null,subagentModel:null})
+  assert.deepEqual(levels(),['high','low','off'])
+})
 test('全局、父项目、子项目和会话默认路由逐层覆盖，可重新打开和恢复继承',t=>{
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'forge-default-model-'))
   t.after(()=>fs.rmSync(dataDir,{recursive:true,force:true}))

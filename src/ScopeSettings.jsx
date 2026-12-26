@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Bot, Check, Download, Folder, FolderOpen, Globe2, Layers, MessageSquare, Paintbrush,
   Puzzle, RotateCcw, Save, Trash2, Upload, ArrowUpRight,
@@ -7,14 +7,15 @@ import PluginManager, { PluginDirectories } from './PluginManager.jsx'
 import { openFuseSettings } from './PluginPanels.jsx'
 import ModelPicker, { ModelSettingButton } from './ModelPicker.jsx'
 import ProfileShare from './ProfileShare.jsx'
-import { combine, effortHint, effortSelectors, getCachedCatalog, keyOf, loadCatalog, setCachedCatalog, subscribeCatalog } from './modelCatalog.mjs'
+import { keyOf } from './modelCatalog.mjs'
+import { effortLabel, modelEffort, useSettingsCatalog } from './ModelEffort.jsx'
 import ScopeChanges, { choices, display, fieldLabel, fields, getValue, labels, names, patchValue, sourceOf } from './ScopeChanges.jsx'
 import './scope.css'
 
 async function call(method, params) {
   try { return await window.forge.call(method, params) }
   catch (error) {
-    const unsupported = /未知配置项[：:\s]+(subagentModel|compactionModel|originalTurns)\b/.exec(error.message)
+    const unsupported = /未知配置项[：:\s]+(subagentModel|compactionModel|subagentThinkingLevel|compactionThinkingLevel|originalTurns)\b/.exec(error.message)
     if (unsupported) {
       throw Error(`当前后台版本不支持${labels[unsupported[1]]}设置。请等任务结束、后台空闲后完整重启 revar_forge，再重试。`)
     }
@@ -113,11 +114,11 @@ function catalogSource(session, defaultWork) {
 }
 
 const auxiliaryModels = [
-  { key: 'subagentModel', note: '每次派发时读取，Fuse 单独配置。', title: '每次派发普通子代理时使用父代理当时的模型' },
-  { key: 'compactionModel', note: '用于本地摘要，思考沿用会话设置。请求失败时 OMP 可能改用其他模型。下次连接生效。', title: '压缩时使用当前对话的主模型' },
+  { key: 'subagentModel', level: 'subagentThinkingLevel', fallback: '沿用原生任务设置',
+    note: '每次派发时读取，Fuse 单独配置。', followNote: '思考强度沿用父代理。', title: '每次派发普通子代理时沿用父代理的模型和思考强度' },
+  { key: 'compactionModel', level: 'compactionThinkingLevel', fallback: '沿用会话设置',
+    note: '用于本地摘要，下次连接生效。请求失败时 OMP 可能改用其他模型。', followNote: '思考强度沿用会话。', title: '压缩时沿用当前对话的模型和思考强度' },
 ]
-
-const effortLabel = value => display(['thinkingLevel'], value)
 
 function ModelSettings({ session, defaultWork, titleSettings, ...settings }) {
   const { toast, config, scope, layers, update } = settings
@@ -127,9 +128,8 @@ function ModelSettings({ session, defaultWork, titleSettings, ...settings }) {
   const picker = { id: live || undefined, restoreCwd: live ? undefined : cwd, onClose: () => pick(null) }
   const [native, setNative] = useState({})
   const label = value ? keyOf(value) : '使用 OMP 默认模型'
-  const catalog = useSyncExternalStore(subscribeCatalog, getCachedCatalog, getCachedCatalog)
+  const { catalog, failed } = useSettingsCatalog(picker.id, picker.restoreCwd)
   const selected = catalog?.find(m => m.key === (value ? label : native.model))
-  const [failed, setFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [restart, setRestart] = useState(false)
   useEffect(() => {
@@ -139,67 +139,56 @@ function ModelSettings({ session, defaultWork, titleSettings, ...settings }) {
     }, e => { if (active && /未知操作|不支持的 revar_forge 操作/.test(e.message)) setRestart(true) })
     return () => { active = false }
   }, [cwd])
-  useEffect(() => {
-    if (getCachedCatalog()) return
-    let active = true
-    const load = live ? loadCatalog(call, live, {action:'snapshot'}, () => {}, () => active)
-      : call('restoreCatalog', {cwd, refresh:false}).then(rows => {
-        if (active && !getCachedCatalog()) setCachedCatalog(combine(rows))
-      })
-    load.catch(() => { if (active) setFailed(true) })
-    return () => { active = false }
-  }, [live, cwd])
-  const options = effortSelectors(selected)
-  const current = layers[scope].thinkingLevel
-  const inherited = sourceOf({...layers, [scope]:{}}, ['thinkingLevel'])
-  const parent = inherited && layers[inherited].thinkingLevel
-  const fallback = parent ? `继承${names[inherited]} · ${effortLabel(parent)}` : `默认 · ${native.level ? `OMP ${effortLabel(native.level)}` : '跟随 OMP'}`
-  const unavailable = selected && config.thinkingLevel && !options.includes(config.thinkingLevel)
-  const hint = effortHint(selected || value, config.thinkingLevel || native.level)
   const save = model => update({model})
-  async function changeLevel(level) {
-    setSaving(true)
-    try { await update({thinkingLevel:level || null}) }
-    catch (e) { toast(e.message) }
-    finally { setSaving(false) }
+  const parents = { ...layers, [scope]: undefined }
+  function scopedEffort(key, model, fallback, missing) {
+    const source = sourceOf(parents, [key])
+    const inherited = source && layers[source][key]
+    return modelEffort({ name: labels[key], selected: model, current: layers[scope][key], inherited, busy: saving,
+      fallback: inherited ? `继承${names[source]} · ${effortLabel(inherited)}` : fallback,
+      missing, auxiliary: key !== 'thinkingLevel', native: key === 'thinkingLevel' && native.level, disabled: key === 'thinkingLevel' && restart,
+      async onChange(level) {
+        setSaving(true)
+        try { await update({ [key]: level || null }) }
+        catch (e) { toast(e.message) }
+        finally { setSaving(false) }
+      },
+    })
   }
-  const effort = <select aria-label="默认思考强度" disabled={restart || saving || (!current && !options.length)} value={current || ''}
-    title={hint || (current ? effortLabel(current) : fallback)} aria-invalid={!!unavailable} onChange={e => changeLevel(e.target.value)}>
-    <option value="">{fallback}{!current && unavailable ? ' · 不可用' : ''}</option>
-    {current && !options.includes(current) && <option disabled value={current}>{effortLabel(current)}{selected ? ' · 不可用' : ''}</option>}
-    {options.map(k => <option key={k} value={k} title={effortHint(selected, k) || undefined}>{effortLabel(k)}</option>)}
-  </select>
+  const effort = scopedEffort('thinkingLevel', selected, `默认 · ${native.level ? `OMP ${effortLabel(native.level)}` : '跟随 OMP'}`,
+    <span role="status">{!value ? '请选择默认模型以查看可用档位。' : failed || catalog ? '未查到该模型的档位，请在选择模型中刷新目录。' : '正在读取模型档位…'}</span>)
   return <div className="os-models">
     <SettingsField field={['model']} {...settings}>
       <div className="os-model">
         <div className="os-model-row">
-          <ModelSettingButton name={labels.model} label={label} onClick={() => pick('model')}/>
-          <label>思考强度{effort}</label>
+          <ModelSettingButton name={labels.model} label={label} disabled={saving} onClick={() => pick('model')}/>
+          <label>思考强度{effort.select}</label>
         </div>
         {restart && <p role="alert">当前后台仍是旧版。请等任务结束后完整重启，再设置默认档位，以免覆盖旧会话的选择。</p>}
-        {!selected && <p role="status">{!value ? '请选择默认模型以查看可用档位。' : failed || catalog ? '未查到该模型的档位，请在选择模型中刷新目录。' : '正在读取模型档位…'}</p>}
-        {selected && !options.length && <p>该模型没有可调的思考档位。</p>}
-        {!unavailable && hint && <p>{hint}</p>}
-        {unavailable && <p role="alert">此模型不支持{current ? '已选' : '继承'}的「{effortLabel(config.thinkingLevel)}」。已保留原设置，请{options.length ? '重新选择档位或更换模型' : '更换模型'}。</p>}
+        {effort.detail && <p>{effort.detail}</p>}
         {picking === 'model' && <ModelPicker {...picker} current={value} defaultSetting effort={effort} onSelect={({provider,id}) => save({provider,id})}/>}
       </div>
     </SettingsField>
-    {auxiliaryModels.map(({ key, note, title }) => {
+    {auxiliaryModels.map(({ key, level, fallback, note, followNote, title }) => {
       const model = config[key] ?? 'parent'
       const separator = model.indexOf('/')
       const follow = display([key], 'parent')
+      const fixed = model !== 'parent'
+      const strength = fixed && scopedEffort(level, catalog?.find(row => row.key === model), fallback,
+        catalog ? <span role="alert">已加载的模型目录中未找到 {model}，请刷新目录或重新选择。</span>
+          : <span role="status">{failed ? '无法读取模型档位，请刷新目录。' : '正在读取模型档位…'}</span>)
       return <SettingsField key={key} field={[key]} {...settings}>
         <div className="os-model">
-          <div className="os-model-line">
-            <ModelSettingButton name={labels[key]} label={display([key], model)} onClick={() => pick(key)}/>
-            <p>{note}</p>
+          <div className="os-model-row">
+            <ModelSettingButton name={labels[key]} label={display([key], model)} disabled={saving} onClick={() => pick(key)}/>
+            {fixed ? <label>思考强度{strength.select}</label> : <p>{followNote}{note}</p>}
           </div>
-          {model !== 'parent' && catalog && !catalog.some(row => row.key === model) &&
-            <p role="alert">已加载的模型目录中未找到 {model}，请刷新目录或重新选择。</p>}
-          {picking === key && <ModelPicker {...picker} followCurrent={model === 'parent'} allowReselect={layers[scope][key] === undefined}
+          {fixed && <p>{note}</p>}
+          {strength.detail && <p>{strength.detail}</p>}
+          {picking === key && <ModelPicker {...picker} effort={strength} followCurrent={!fixed} allowReselect={layers[scope][key] === undefined}
             current={separator > 0 ? { provider: model.slice(0, separator), id: model.slice(separator + 1) } : null}
             followOption={{ name: labels[key], label: follow, title, hint: `当前${follow}，选择列表中的模型可改为固定使用` }}
-            onFollowCurrent={() => update({ [key]: 'parent' })} onSelect={row => update({ [key]: keyOf(row) })}/>}
+            onFollowCurrent={() => update({ [key]: 'parent', [level]: null })} onSelect={row => update({ [key]: keyOf(row) })}/>}
         </div>
       </SettingsField>
     })}

@@ -33,6 +33,9 @@ export function withDepths(model, row) {
 }
 
 export function checkLevel(model, level) {
+  if (level === 'off' && model?.reasoning && model.thinking?.requiresEffort && !model.thinking.suppressWhenOff) {
+    throw Error(`${routeOf(model)} 不支持关闭思考，请重新选择档位`)
+  }
   if (level === 'auto' || level === 'off') return
   const efforts = Array.isArray(model?.thinking) ? model.thinking : model?.thinking?.efforts
   if (!selectors.includes(level) || !model?.reasoning || !efforts?.includes(level) ||
@@ -54,6 +57,51 @@ export function applyEffort(payload, model, level) {
     protect(payload.reasoning,'effort',effort,level)
   } else if (model.api === 'openai-completions' && typeof payload.reasoning_effort === 'string') {
     protect(payload,'reasoning_effort',level,level)
+  }
+  return payload
+}
+
+// A summary or title has its own request, without the chat's historical
+// configuration updates. Respect native disable encodings and protect the
+// selected effort across both in-place (Responses) and rebuilt (Chat) retries.
+export function applyAuxiliaryEffort(payload, model, level) {
+  if (!level || level === 'auto') return payload
+  const off = level === 'off'
+  const wire = off ? 'none' : level
+  if (model.api === 'openai-responses' || model.api === 'azure-openai-responses') {
+    payload.reasoning = {...payload.reasoning,effort:wire}
+    protect(payload.reasoning,'effort',wire,level)
+  } else if (model.api === 'openai-completions') {
+    // FOMP can floor a child's :off to the model's lowest depth before the hook.
+    // Prefer an explicit native boolean/toggle over adding a second dialect.
+    if (off) {
+      const template = payload.chat_template_kwargs
+      if (payload.thinking?.type === 'enabled') payload.thinking = {type:'disabled'}
+      if (payload.reasoning?.enabled === true) payload.reasoning = {enabled:false}
+      if (payload.enable_thinking === true) payload.enable_thinking = false
+      if (template?.enable_thinking === true) template.enable_thinking = false
+      if (template?.thinking === true) template.thinking = false
+      if (payload.thinking?.type === 'disabled' || payload.reasoning?.enabled === false ||
+          payload.enable_thinking === false || template?.enable_thinking === false || template?.thinking === false) {
+        delete payload.reasoning_effort
+        if (template) delete template.reasoning_effort
+        return payload
+      }
+    }
+    let found = false
+    for (const [target,key] of [[payload,'reasoning_effort'],[payload.reasoning,'effort'],
+      [payload.thinking,'effort'],[payload.chat_template_kwargs,'reasoning_effort']]) {
+      if (typeof target?.[key] !== 'string') continue
+      if (!off && target[key] !== wire && model.provider !== 'magpie') {
+        throw Error(`${routeOf(model)} 将思考强度 ${level} 改为 ${target[key]}，已阻止发送`)
+      }
+      protect(target,key,wire,level)
+      found = true
+    }
+    if (!found && !off) {
+      if (model.provider !== 'magpie') throw Error(`${routeOf(model)} 未能设置思考强度 ${level}，已阻止发送`)
+      protect(payload,'reasoning_effort',wire,level)
+    }
   }
   return payload
 }

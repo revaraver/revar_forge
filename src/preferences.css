@@ -15,7 +15,9 @@
 .pf-service-actions code{user-select:text;font:var(--compact-size)/1.5 var(--mono)}
 .pf-service-actions .icon{margin-right:auto}
 .pf-service-actions svg{width:14px;height:14px}
-.pf-title .pf-control{flex-shrink:0}
+.pf-title .pf-control{flex-shrink:0;min-width:0}
+.pf-title .pf-control select{max-width:min(100%,200px);text-overflow:ellipsis}
+.pf-title :is([aria-invalid=true],[role=alert]){color:var(--bad)}
 .pf-title .pf-row code{color:var(--text);opacity:1;margin-bottom:3px}
 .pf .pf-title-error{color:var(--bad);margin-block:12px}
 .pf-sound{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;min-width:0}

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {applyEffort,checkLevel,gatewayModels,managedDepths,routeOf,withDepths} from './effort.mjs'
+import {applyAuxiliaryEffort,applyEffort,checkLevel,gatewayModels,managedDepths,routeOf,withDepths} from './effort.mjs'
 import {childEfforts} from './forge-effort-children.mjs'
 
 export function providersOf(registry) {
@@ -94,7 +94,7 @@ export function registerEffort(pi, report) {
     }
     return patch
   }
-  async function spawn(ctx,event,route,level) {
+  async function spawn(ctx,event,route,level,{ordinary=false}={}) {
     const target = ctx.modelRegistry.getAvailable().find(model=>routeOf(model) === route)
     if (!target) throw Error(`子代理模型 ${route} 不可用，请重新选择`)
     if (!level || level === 'auto') {
@@ -103,7 +103,9 @@ export function registerEffort(pi, report) {
     }
     checkLevel(await describe(ctx,target),level)
     const managed = target.provider === 'magpie' && managedDepths.includes(level)
-    children.stage(event,target.provider === 'magpie' ? {route,level} : null)
+    // Native task resolution can still clamp an explicit level (including off).
+    // Pass the original choice to the child for wire validation and progress.
+    children.stage(event,ordinary || target.provider === 'magpie' ? {route,level,ordinary} : null)
     return managed ? route : `${route}:${level}`
   }
   pi.on('before_provider_request',async({payload},ctx)=>{
@@ -115,6 +117,10 @@ export function registerEffort(pi, report) {
     if (!child && routeOf(ctx.model) !== routeOf(main?.model)) return
     if (choice && choice.route !== routeOf(ctx.model)) throw Error(`子代理实际模型与指定模型 ${choice.route} 不一致，已阻止发送`)
     if (!child) checkLevel(await describe(ctx,ctx.model),level)
+    // Magpie Responses can contain earlier configuration updates on a wake.
+    if (choice?.ordinary && (level === 'off' || ctx.model.provider !== 'magpie' || ctx.model.api !== 'openai-responses')) {
+      return applyAuxiliaryEffort(payload,ctx.model,level)
+    }
     return applyEffort(payload,ctx.model,level)
   })
   return {state,discover,selection,spawn}

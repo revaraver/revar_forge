@@ -21,12 +21,13 @@ export function ModelSettingButton({name,label,onClick,disabled}){
   </button>
 }
 
-export default function ModelPicker({id,current,onSelect,onClose,onRefreshed,restoreCwd,defaultSetting=false,effort,
+export default function ModelPicker({id,current,onSelect,onClose,onRefreshed,restoreCwd,defaultSetting=false,effort,effortError,
   followCurrent,onFollowCurrent,followOption=titleFollow,allowReselect=false}){
   const dialog=useRef(null),search=useRef(null),list=useRef(null)
   const cached=getCachedCatalog()
   const [filter,scope]=useState(''),[query,setQuery]=useState(''),[index,highlight]=useState(0)
-  const [items,setItems]=useState(()=>cached||[]),[loading,setLoading]=useState(()=>!cached),[warning,warn]=useState(''),[saving,save]=useState(false)
+  const [items,setItems]=useState(()=>cached||[]),[loading,setLoading]=useState(()=>!cached),[warning,warn]=useState(''),[applying,save]=useState(false)
+  const saving=applying||effort?.busy
   const [notice,setNotice]=useState('')
   const [activeRoute,setActiveRoute]=useState(null)
   const [request,requestCatalog]=useState(()=>({action:restoreCwd?'snapshot':'open'}))
@@ -142,8 +143,8 @@ export default function ModelPicker({id,current,onSelect,onClose,onRefreshed,res
         </div>
         {!shown.length&&<p>{loading?'正在读取 OMP 模型目录…':'没有匹配的模型'}{filter&&<button onClick={()=>chooseScope('')}>查看全部提供商</button>}</p>}
       </div></div>
-      <footer>{warning?<span role="alert">{warning}</span>:<><span role="status">{saving?(settingName?`正在保存${settingName}…`:'正在切换模型…'):windowChanged&&(!notice||notice.startsWith('已刷新'))?currentHint:notice||currentHint}</span>
-        {effort && current?.id ? <label title={keyOf(current)}>当前默认模型的思考强度{effort}</label> : <small>↑ ↓ 选择　Enter 确认　Esc 关闭</small>}</>}</footer>
+      <footer>{warning||effortError?<span role="alert">{warning||effortError}</span>:<span role="status">{saving?(settingName?`正在保存${settingName}…`:'正在切换模型…'):windowChanged&&(!notice||notice.startsWith('已刷新'))?currentHint:notice||currentHint}</span>}
+        {effort && current?.id && !applying ? <label title={keyOf(current)}>当前{settingName}的思考强度{effort.select}</label> : !warning&&<small>↑ ↓ 选择　Enter 确认　Esc 关闭</small>}</footer>
     </section>
   </dialog>,document.body)
 }

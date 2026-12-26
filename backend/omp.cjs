@@ -219,7 +219,8 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       const token=this.naming={preview,next:null}
       const current=()=>this.naming===token&&this.sid===sid&&owners.get(sid)===this&&!this.closing&&!this.rewinding&&!isShuttingDown()
       try {
-        const title=await this.jobs.generateTitle({model:settings.followCurrent ? null : settings.model,text,preview,resume})
+        const title=await this.jobs.generateTitle({model:settings.followCurrent ? null : settings.model,
+          thinkingLevel:settings.thinkingLevel,text,preview,resume})
         if(!current())return
         if(title===null && !preview && !this.hasName){
           this.titleEligible='deferred'
@@ -842,7 +843,11 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
           await this.jobs.prepareCompact()
           return await send()
         }
-        finally { this.compactQueue.manual--; this.compactQueue.flush() }
+        finally {
+          this.jobs.clearCompactPreparation()
+          this.compactQueue.manual--
+          this.compactQueue.flush()
+        }
       }
       const data = await (['abort','abort_and_restore_queue'].includes(cmd.type)?fuse.abortCaptain(this,send):send())
       if (cmd.type === 'set_session_name') {
@@ -885,6 +890,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     }
     env.FORGE_DATA=dataDir
     env.FORGE_COMPACTION_MODEL=config.compactionModel || 'parent'
+    env.FORGE_COMPACTION_EFFORT=config.compactionThinkingLevel || ''
     if(forgeSource)env.FORGE_SOURCE_ROOT=forgeSource
     else delete env.FORGE_SOURCE_ROOT
     if(captain)env.FORGE_FUSE_CAPTAIN='1'

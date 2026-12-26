@@ -257,8 +257,8 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
     const c=config(w),g=group(w.sid),root=g?.rootSid||w.sid
     // Resolve the owning session at dispatch, including changes saved mid-turn.
     if(forSpawn&&!c.enabled&&!g){
-      const {subagentModel='parent'}=require('./scopes.cjs').resolve({dataDir,id:w.sid,cwd:w.cwd})
-      return {enabled:false,subagentModel}
+      const {subagentModel='parent',subagentThinkingLevel}=require('./scopes.cjs').resolve({dataDir,id:w.sid,cwd:w.cwd})
+      return {enabled:false,subagentModel,subagentThinkingLevel}
     }
     return {enabled:c.enabled,role:g?'captain':'root',strategy:c.strategy,pool:c.pool.map(route),paused:paused.has(root),
       exhausted:exhausted(c,root),maxCaptains:c.maxCaptains,maxWorkers:c.maxWorkers,maxPerCaptain:c.maxPerCaptain,

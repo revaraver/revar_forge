@@ -69,6 +69,7 @@ async function run() {
   const original = process.cwd(), base = fs.mkdtempSync(path.join(os.tmpdir(),'forge-child-effort-'))
   const cwd = path.join(base,'project'), dataDir = path.join(base,'data'), id = randomUUID()
   let bridge, round, failure
+  const auxiliary = []
   const rejection = {prompt:'PARENT_Rejected',attempts:[],settled:Promise.withResolvers()}
   function broadcast(event) {
     if(round!==rejection || !rejection.attempts.length || event.id!==id || event.type!=='rpc') return
@@ -102,13 +103,17 @@ async function run() {
       }
       // Native auto-effort classification can retry with a single structured
       // output tool. Its own request is independent of the task it classifies.
-      if(!body.tools?.length || body.tools.length===1 && JSON.stringify(body.input).includes('judge it only')) return respond(res)
+      if(!body.tools?.length) {
+        auxiliary.push({effort:body.reasoning?.effort,max:body.max_output_tokens})
+        return respond(res)
+      }
+      if(body.tools.length===1 && JSON.stringify(body.input).includes('judge it only')) return respond(res)
       assert.equal(body.stream,true)
       // A parent's function_call contains the assignment too. Only inspect user content.
       const users = JSON.stringify(body.input.filter(m=>m.role==='user').map(m=>m.content))
       const {name,marker,level,direct} = round
       if(users.includes(marker) && !users.includes(round.prompt)) {
-        assert.equal(body.reasoning?.effort,level,`${name} child POST`)
+        assert.equal(body.reasoning?.effort,level==='off'?'none':level,`${name} child POST`)
         assert(!round.child,`${name} duplicate child POST`)
         round.child = res // Keep the worker live while get_subagents reads its progress.
         return
@@ -132,7 +137,8 @@ async function run() {
     server.listen(0,'127.0.0.1'); await once(server,'listening')
     setup(base,cwd,dataDir,server.address().port)
     const scopes = require('./scopes.cjs')({dataDir,broadcast})
-    scopes.scopeUpdate({scope:'global',patch:{thinkingLevel:'ultra'}})
+    const route=`magpie/${model}`
+    scopes.scopeUpdate({scope:'global',patch:{thinkingLevel:'ultra',compactionModel:route,compactionThinkingLevel:'high',compaction:{keepRecentTokens:128}}})
     bridge = require('./omp.cjs')({broadcast,ompPath,dataDir,modes:new Map()})
     const session = await bridge.connect({id,cwd})
     assert.equal(session.state.model.provider,'magpie')
@@ -165,6 +171,20 @@ async function run() {
     assert.equal(state.configuredThinkingLevel ?? state.thinkingLevel,'ultra','Rejected level changed the selection')
     await probe('Inherited','ultra',false)
     const scope = {id,sid:id,cwd,scope:'session'}
+    scopes.scopeUpdate({...scope,patch:{subagentModel:route,subagentThinkingLevel:'low'}})
+    await probe('Fixed','low',false)
+    scopes.scopeUpdate({...scope,patch:{subagentThinkingLevel:'off'}})
+    await probe('Disabled','off',false)
+    for (const [settings,expected] of [[{thinkingLevel:'max'},'max'],[{thinkingLevel:'off'},'none'],[{followCurrent:true},'ultra']]) {
+      bridge.titleSettings({enabled:false,model:route,...settings})
+      auxiliary.length=0
+      assert.equal(await bridge.suggestTitle({id,sid:id}),'Done.')
+      assert.deepEqual(auxiliary.map(r=>r.effort),[expected])
+    }
+    auxiliary.length=0
+    await rpc('compact')
+    assert.equal(auxiliary[0]?.effort,'high',`Expected independent summary effort, got ${JSON.stringify(auxiliary)}`)
+    console.log('Same Responses model: parent ultra, child low/off, title max/off/follow, summary high')
     const {config} = await bridge.fuseSettings(scope)
     await bridge.fuseSettings({...scope,save:{...config,enabled:true,strategy:'direct',
       worker:{model:{provider:'magpie',id:model},level:'delegate'}}})

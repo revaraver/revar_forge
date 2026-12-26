@@ -14,7 +14,7 @@ async function test(){
   const short='先说两句',rootTopic='检查项目树的拖动排序',leafTopic='检查三级项目里的会话归属'
   const replies=new Map([[short,'SKIP'],[rootTopic,'项目树拖动排序'],[leafTopic,'三级项目会话归属'],[topic,'新建议']])
   let daemon,main=0,error,createdId
-  const followed=[],requests=[]
+  const followed=[],requests=[],fixed={enabled:true,model,thinkingLevel:'high'}
   const server=http.createServer(async(req,res)=>{
     if(req.method!=='POST')return res.writeHead(404).end()
     try{
@@ -24,7 +24,7 @@ async function test(){
       const body=JSON.parse(raw)
       if(!body.tools?.length && ['demo-root','demo-captain'].includes(body.model)){
         assert.equal(body.messages.at(-1).content,topic)
-        followed.push(body.model)
+        followed.push([body.model,body.reasoning_effort])
         return respond(res,body,text(body.model==='demo-captain'?'随对话生成':'切换后的建议'))
       }
       if(body.model==='demo-root'||body.model==='demo-captain'){
@@ -48,6 +48,7 @@ async function test(){
         return respond(res,body,text('本地回复'))
       }
       assert.equal(body.model,'demo-worker')
+      assert.equal(body.reasoning_effort,fixed.thinkingLevel)
       assert(!body.tools?.length)
       const input=body.messages.at(-1).content,gate=gates[requests.length]
       requests.push(input)
@@ -61,6 +62,14 @@ async function test(){
   try{
     server.listen(0,'127.0.0.1');await once(server,'listening')
     privateProfile(base,cwd,data,server.address().port)
+    const catalog=path.join(base,'home','.omp','agent','models.yml'),models=JSON.parse(fs.readFileSync(catalog,'utf8'))
+    const provider=models.providers['demo-local']
+    provider.compat={thinkingFormat:'openai',supportsReasoningEffort:true}
+    for(const entry of provider.models){
+      entry.reasoning=true
+      entry.thinking={mode:'effort',efforts:['low','high']}
+    }
+    fs.writeFileSync(catalog,JSON.stringify(models))
     daemon=await openDaemon(data,()=>{})
     const call=async(...args)=>{
       try{return await daemon.call(...args)}catch(e){
@@ -126,7 +135,7 @@ async function test(){
     await send(a)
     assert.equal((await row(a)).title,'新对话')
     await call('release',{id:a})
-    await call('titleSettings',{enabled:true,model})
+    await call('titleSettings',fixed)
     await connect(a);await send(a)
     assert.deepEqual(requests,[])
     await call('release',{id:a})
@@ -155,7 +164,7 @@ async function test(){
     const state=await call('refreshConversationStorage')
     assert.equal(state.pending,0,state.error)
     await daemon.close();daemon=await openDaemon(data,()=>{})
-    assert.deepEqual(await call('titleSettings'),{enabled:true,model})
+    assert.deepEqual(await call('titleSettings'),fixed)
     const {nodes,members}=await call('projectTree')
     assert.equal(nodes.find(n=>n.id===child)?.parentId,projectId)
     assert.equal(nodes.find(n=>n.id===leaf)?.parentId,child)
@@ -172,6 +181,9 @@ async function test(){
     assert.equal(await call('suggestTitle',{id:b,sid:b}),'新建议')
     assert.deepEqual(requests,[topic,topic,short,rootTopic,short,leafTopic,topic])
     const fixedRequests=requests.length
+    await call('titleSettings',{...fixed,thinkingLevel:'max'})
+    await assert.rejects(call('suggestTitle',{id:b,sid:b}),/命名模型.*不支持.*max/)
+    await call('titleSettings',fixed)
     assert.equal((await rpc(b,'get_state')).sessionName,title)
     await call('release',{id:b})
     await connect(c)
@@ -195,12 +207,13 @@ async function test(){
     console.log('AI-created title persisted through restart and the first human prompt without another naming request')
     console.log('Automatic title, offline history, concurrent manual rename, preview and SQLite restart passed')
     assert.deepEqual(followed,[])
-    const follow={enabled:true,model,followCurrent:true}
+    const follow={...fixed,followCurrent:true}
     await call('titleSettings',follow)
     await daemon.close();daemon=await openDaemon(data,()=>{})
     assert.deepEqual(await call('titleSettings'),follow)
     const d=await create()
     await rpc(d,'set_model',{provider:'demo-local',modelId:'demo-captain'})
+    await rpc(d,'set_thinking_level',{level:'low'})
     await send(d,'你好','demo-captain')
     assert.deepEqual(followed,[])
     await send(d,topic,'demo-captain')
@@ -208,10 +221,11 @@ async function test(){
       if(error)throw error
       return (await rpc(d,'get_state')).sessionName==='随对话生成'
     },6000)
-    assert.deepEqual(followed,['demo-captain'])
+    assert.deepEqual(followed,[['demo-captain','low']])
     await rpc(d,'set_model',{provider:'demo-local',modelId:'demo-root'})
+    await rpc(d,'set_thinking_level',{level:'high'})
     assert.equal(await call('suggestTitle',{id:d,sid:d}),'切换后的建议')
-    assert.deepEqual(followed,['demo-captain','demo-root'])
+    assert.deepEqual(followed,[['demo-captain','low'],['demo-root','high']])
     assert.equal((await rpc(d,'get_state')).sessionName,'随对话生成')
     assert.equal(requests.length,fixedRequests,'following must not call the fixed route')
     await call('release',{id:d})

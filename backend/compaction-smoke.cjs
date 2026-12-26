@@ -50,7 +50,7 @@ const server = http.createServer(async (req,res)=>{
   const kind=encoded.includes('目标篇幅不超过')?'main':max===512?'short':max===8192?'prefix':'other'
   const text=kind==='main'?summary(mode==='omit'?'无':keep):mode==='retention-fill'&&kind==='other'?longReply:'测试完成'
   const routed=body.messages.some(m=>['system','developer'].includes(m.role)&&JSON.stringify(m.content).includes('Summarize user–AI coding-assistant conversations'))
-  requests.push({kind,model:body.model,max,routed,hasRule:encoded.includes(keep),prior:encoded.indexOf('<previous-summary>'),conversation:encoded.indexOf('<conversation>'),
+  requests.push({kind,model:body.model,max,routed,effort:body.reasoning_effort,hasRule:encoded.includes(keep),prior:encoded.indexOf('<previous-summary>'),conversation:encoded.indexOf('<conversation>'),
     cold:encoded.includes('LAYER_P002')||encoded.includes('PROOF_P002'),warm:encoded.includes('LAYER_P033')&&encoded.includes('PROOF_P033'),
     copies:encoded.split(keep).length-1,index:encoded.includes('冷档索引'),hasHeading:encoded.includes(title),budget:encoded.match(/目标篇幅不超过 (\d+)/)?.[1],
     inventory:encoded.includes(inventory),shortBody:encoded.includes('1600 个中文字符'),review:/P001 → #\d+/.test(encoded)})
@@ -91,15 +91,23 @@ async function test(){
   server.listen(0,'127.0.0.1');await once(server,'listening')
   const models=['demo','demo-summary'].map(id=>({id,name:id,contextWindow:128000,maxTokens:32768,input:['text'],reasoning:false}))
   models.push({...models[0],id:'demo-responses',name:'demo-responses',api:'openai-responses'})
+  models.push({...models[0],id:'demo-effort',name:'demo-effort',reasoning:true,thinking:{mode:'effort',efforts:['low','high']},
+    compat:{thinkingFormat:'openai',supportsReasoningEffort:true,reasoningDisableMode:'none-effort'}})
   fs.writeFileSync(path.join(agent,'models.yml'),JSON.stringify({providers:{'demo-local':{api:'openai-completions',apiKey:'offline',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,models}}}))
   const scopes=require('./scopes.cjs')({dataDir,broadcast(){}})
   const setOriginalTurns=originalTurns=>scopes.scopeUpdate({scope:'global',patch:{originalTurns}})
-  function setCompaction(id,compactionModel){
-    scopes.scopeUpdate({scope:'session',id,cwd,patch:{compactionModel}})
+  function setCompaction(id,compactionModel,compactionThinkingLevel=null){
+    scopes.scopeUpdate({scope:'session',id,cwd,patch:{compactionModel,compactionThinkingLevel}})
   }
   function expectSummaries(model){
     const summaries=requests.filter(r=>r.kind==='main'||r.kind==='short')
     assert.deepEqual(summaries.map(r=>[r.kind,r.model]),[['main',model],['short',model]],mode)
+  }
+  function expectEfforts(level,short){
+    for(const request of requests){
+      if(request.kind==='main'||request.kind==='prefix')assert.equal(request.effort,level,`${mode} ${request.kind}`)
+      if(request.kind==='short')assert.equal(request.effort,short,`${mode} display summary`)
+    }
   }
   let settled,answered=false
   const {sid}=fixture(false,'large'),id=sid
@@ -157,7 +165,28 @@ async function test(){
     assert(rows.some(r=>r.nativeEntryId===entry.id && r.status==='done'),'live record lost its native ID')
     return value
   }
-  setCompaction(id,'demo-local/demo-summary')
+  if(process.argv.includes('--effort')) {
+    for(const automatic of [false,true]) {
+      const {sid}=fixture(automatic,false,{threshold:48000,turns:Array.from({length:4},(_,i)=>['继续 '+i,longReply])})
+      mode=automatic?'effort-auto':'effort-manual';requests=[]
+      setCompaction(sid,'demo-local/demo-effort','high')
+      await bridge.connect({id:sid,sid,cwd})
+      try {
+        const {rpc,prompt}=session(sid)
+        await rpc('set_model',{provider:'demo-local',modelId:'demo-effort'})
+        await rpc('set_thinking_level',{level:'low'})
+        if(!automatic)await rpc('compact')
+        await prompt('确认主会话思考档位')
+        expectSummaries('demo-effort')
+        // FOMP launches the split prefix and history requests in parallel.
+        assert(requests.some(r=>r.kind==='prefix'),mode)
+        expectEfforts('high','none')
+        assert.deepEqual(requests.filter(r=>r.kind==='other').map(r=>r.effort),['low'],mode)
+      } finally {await bridge.release({id:sid})}
+    }
+    return
+  }
+  setCompaction(id,'demo-local/demo-effort','high')
   try {
     const connected=await bridge.connect({id,cwd,sid});console.log('desktop worker',connected.messages.length,connected.state.model?.id)
     const {rpc,prompt}=session(id)
@@ -165,7 +194,8 @@ async function test(){
     assert((commands.commands || commands).some(c=>c.name==='forge-p0'))
     mode='omit'
     await rpc('compact')
-    expectSummaries('demo-summary')
+    expectSummaries('demo-effort')
+    expectEfforts('high','none')
     const entry=(await rpc('get_entries')).entries.filter(e=>e.type==='compaction').at(-1)
     console.log('saved',entry.method,entry.preserveData?.forgeCompaction,entry.summary.slice(0,38))
     assert.equal(entry.preserveData?.otherExtension?.keep,true)
@@ -187,7 +217,7 @@ async function test(){
     requests=[];mode='resume'
     await prompt('继续')
     assert(requests.some(r=>r.kind==='other'&&!r.routed&&r.copies===1&&r.index&&r.warm&&!r.cold),'P0 or cold index missing from restored context: '+JSON.stringify(requests))
-    assert(requests.every(r=>r.model==='demo'),'fixed summary model leaked into conversation')
+    assert(requests.every(r=>r.model==='demo' && !r.effort),'fixed summary model or effort leaked into conversation')
     assert(!requests.some(r=>r.review))
     mode='new-decision';requests=[]
     await prompt('把 P001 的边框改成蓝色')
@@ -207,7 +237,9 @@ async function test(){
         await bridge.connect({id,cwd,sid})
       }
       await rpc('compact')
-      expectSummaries(generation===2?'demo-summary':'demo')
+      expectSummaries(generation===2?'demo-effort':'demo')
+      if(generation===2)expectEfforts('high','none')
+      else expectEfforts(undefined,undefined)
       const main=requests.find(r=>r.kind==='main')
       assert(main?.copies===1 && main.index && main.warm && !main.cold && main.prior>main.conversation,JSON.stringify(main))
       assert.deepEqual(fs.readdirSync(dir),files,'stable cold set must not be copied each generation')
@@ -313,13 +345,15 @@ async function test(){
   mode='retention-auto';requests=[]
   const {sid:autoExperiment}=fixture(true,false,automaticInput)
   await storage.checkpoint(true)
-  setCompaction(autoExperiment,'demo-local/demo-summary')
+  setCompaction(autoExperiment,'demo-local/demo-effort','low')
   await bridge.connect({id:autoExperiment,sid:autoExperiment,cwd})
   try {
     const {prompt}=session(autoExperiment)
     await prompt('检查自动压缩')
-    expectSummaries('demo-summary')
+    expectSummaries('demo-effort')
     assert.deepEqual(requests.map(r=>r.kind),['main','short','other'])
+    expectEfforts('low','none')
+    assert(requests.filter(r=>r.kind==='other').every(r=>!r.effort),'automatic summary effort leaked into conversation')
     assert(requests.length<=baselineCalls.length)
     assert(requests[2].wire.includes(heading) && requests[2].wire.includes(early))
     assert.equal(requests[2].wire.split('检查自动压缩').length,2)
@@ -364,6 +398,11 @@ async function test(){
     const run=type=>bridge.rpc({id:failure,cmd:{type}})
     await assert.rejects(run('compact'),/demo-local\/removed-model|压缩模型不可用/)
     assert.deepEqual(requests,[],'missing compaction model must fail before any provider call')
+    setCompaction(failure,'demo-local/demo-effort','max')
+    await bridge.release({id:failure})
+    await bridge.connect({id:failure,sid:failure,cwd})
+    await assert.rejects(run('compact'),/不支持思考强度 max/)
+    assert.deepEqual(requests,[],'unsupported compaction effort must fail before any provider call')
     setCompaction(failure,null)
     await bridge.release({id:failure})
     await bridge.connect({id:failure,sid:failure,cwd})

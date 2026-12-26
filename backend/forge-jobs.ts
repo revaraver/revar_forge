@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { registerFuse } from './forge-fuse.ts'
 import { registerEffort, providersOf } from './forge-effort.mjs'
-import { gatewayDepths, nativeDepths, withDepths } from './effort.mjs'
+import { applyAuxiliaryEffort, checkLevel, gatewayDepths, managedDepths, nativeDepths, routeOf, withDepths } from './effort.mjs'
 import { childQueue } from './forge-child-queue.ts'
 import { registerChat, receiveContact, receiveContactReply } from './forge-chat.ts'
 import { registerMedia } from './forge-media.mjs'
@@ -28,19 +28,95 @@ export default function (pi) {
   function bindCompactionModel(ctx) {
     const active = ctx.model
     if (!active) return
-    const target = route === 'parent' ? undefined : route
+    const inherited = route === 'parent' && managedDepths.includes(effort.selection(ctx))
+    const target = route !== 'parent' ? route : inherited ? routeOf(active) : undefined
     if (active.compactionModel === target) return
     if (target) active.compactionModel = target
     else delete active.compactionModel
   }
-  function prepareCompact(ctx) {
-    bindCompactionModel(ctx)
-    if (route !== 'parent' && !ctx.modelRegistry.getAvailable().some(m=>`${m.provider}/${m.id}`===route)) {
-      throw Error(`压缩模型不可用：${route}，请在模型与上下文中重新选择`)
+  const fixedLevel = process.env.FORGE_COMPACTION_EFFORT
+  const summaryApi = 'forge-compaction'
+  let prepared, restoreFit, ai
+  function clearPreparation() {
+    prepared = undefined
+    restoreFit?.()
+  }
+  // FOMP 19.6's soft summarizer takes the chat's thinkingLevel even for a
+  // fixed model. Its automatic path bypasses before_provider_request entirely.
+  function streamSummary(candidate,context,options) {
+    const operation = compacting
+    if (!operation?.summary || routeOf(operation.summary.model) !== routeOf(candidate) || operation.signal.aborted) {
+      throw Error('压缩请求已失效')
     }
+    const {model,level,ui} = operation.summary
+    // The custom API dispatch already holds the configured provider slot.
+    // Reacquiring the same slot would deadlock a single-request provider.
+    const request = {...options,maxInFlightRequests:{}}
+    // Keep FOMP's disableReasoning on the 512-token display summary. Only the
+    // full summary and split-turn prefix should use the chosen effort.
+    if (options.disableReasoning) return ai.streamSimple(model,context,request)
+    const off = level === 'off'
+    const managed = model.provider === 'magpie' && managedDepths.includes(level)
+    request.reasoning = off || managed || level === 'auto' ? undefined : level
+    request.disableReasoning = request.forceReasoningOff = off
+    request.onPayload = payload=>applyAuxiliaryEffort(payload,model,level)
+    const stream = ai.streamSimple(model,context,request)
+    const fail = () => {
+      if (compacting === operation && !operation.signal.aborted) {
+        ui.notify(`压缩模型 ${routeOf(model)}（思考强度 ${level}）请求失败，引擎可能尝试备用模型`,'warning')
+      }
+    }
+    stream.result().then(message=>{if (message.stopReason === 'error') fail()},fail)
+    return stream
+  }
+  async function prepareCompact(ctx) {
+    clearPreparation()
+    bindCompactionModel(ctx)
+    const registry = ctx.modelRegistry
+    const target = route === 'parent' ? ctx.model : registry.getAvailable().find(m=>routeOf(m)===route)
+    if (!target) throw Error(`压缩模型不可用：${route}，请在模型与上下文中重新选择`)
+    const level = route === 'parent' ? effort.selection(ctx) : fixedLevel
+    // The native summarizer already inherits the active session's native level.
+    // A managed Magpie level only exists in the Forge journal, however.
+    if (!level || route === 'parent' && !managedDepths.includes(level)) return
+    const model = target.provider === 'magpie' ? withDepths(target,(await effort.discover(ctx)).get(target.id)) : target
+    checkLevel(model,level)
+    if (level === 'off' && model.thinking?.requiresEffort && !model.thinking.suppressWhenOff) {
+      throw Error(`压缩模型 ${routeOf(model)} 不支持关闭思考，请重新选择档位`)
+    }
+    if (!ai) {
+      // The virtual module is only present in the FOMP extension host.
+      ai = await import('@oh-my-pi/pi-ai')
+      ai.registerCustomApi(summaryApi,streamSummary)
+    }
+    if (ai.providerHasInFlightLimit(model.provider,{})) {
+      throw Error(`压缩模型 ${routeOf(model)} 有凭据并发限制，无法独立指定思考强度`)
+    }
+    // Both candidate scans fit registry models before resolving compactionModel.
+    // Project only that scan's target onto a private API. The original registry
+    // row and active model stay untouched, even when they have the same ID.
+    const fit = registry.fitContextWindow
+    const own = Object.hasOwn(registry,'fitContextWindow')
+    const summary = {model,level,ui:ctx.ui}
+    restoreFit = () => {
+      if (own) registry.fitContextWindow = fit
+      else delete registry.fitContextWindow
+      restoreFit = undefined
+    }
+    registry.fitContextWindow = function(row,settings) {
+      const fitted = fit.call(this,row,settings)
+      if (fitted.id !== model.id || fitted.provider !== model.provider) return fitted
+      restoreFit()
+      if (fitted.contextWindow !== model.contextWindow) summary.model = {...model,contextWindow:fitted.contextWindow}
+      return {...fitted,api:summaryApi,transport:undefined,reasoning:false,thinking:undefined,resolveHeaders:undefined}
+    }
+    return summary
   }
   pi.on('before_agent_start', (_event,ctx)=>{
-    if (ctx.agent.kind === 'main') bindCompactionModel(ctx)
+    if (ctx.agent.kind === 'main') {
+      clearPreparation()
+      bindCompactionModel(ctx)
+    }
   })
   const z = pi.zod
   let recovering = false
@@ -206,7 +282,12 @@ export default function (pi) {
           const deadline=ctx.setTimeout(()=>controller.abort(),24000)
           try {
             const text=id.preview?titleSuggestionInput(ctx.sessionManager):id.text
-            const value=await generateTitle(ctx,{...id,text},controller.signal,matches)
+            let currentLevel
+            if(id.model===null){
+              currentLevel=effort.selection(ctx)
+              if(!currentLevel || currentLevel==='auto')currentLevel=pi.getThinkingLevel()
+            }
+            const value=await generateTitle(ctx,{...id,text,currentLevel,discover:effort.discover},controller.signal,matches)
             if(value===null && !id.preview && !id.resume)pi.appendEntry(deferredTitle,{})
             reply({value})
           } catch(error) {
@@ -276,7 +357,8 @@ export default function (pi) {
           reply({value:true})
         } else if(type==='prepareCompact') {
           // Manual compact builds its candidates before session_before_compact.
-          prepareCompact(ctx)
+          if (id === 'clear') return clearPreparation()
+          prepared = await prepareCompact(ctx)
           reply({value:true})
         } else if(type==='compactionExcerpt') {
           const entry=ctx.sessionManager.getBranch().find(e=>e.type==='compaction' && e.id===id)
@@ -415,25 +497,32 @@ export default function (pi) {
     const tokensBefore = stage === 'preparing' ? ctx.getContextUsage()?.tokens : undefined
     socket.write(JSON.stringify({type:'compression',sid:ctx.sessionManager.getSessionId(),stage,tokensBefore,operation:compacting?.id})+'\n')
   }
-  pi.on('session_before_compact', (event,ctx) => {
+  pi.on('session_before_compact', async (event,ctx) => {
     if(ctx.agent.kind!=='main')return
+    let summary = prepared
+    prepared = undefined
     // Automatic compact resolves candidates after this hook, including when
     // the live model was replaced by a catalog refresh or an automatic switch.
     if (event.preparation.settings.strategy==='context-full' && !event.preparation.settings.remoteEnabled) {
-      try { prepareCompact(ctx) }
+      try { summary ??= await prepareCompact(ctx) }
       catch (error) {
         ctx.ui.notify(error.message,'error')
         return {cancel:true}
       }
     }
-    compacting={id:++serial,signal:event.signal}
+    compacting={id:++serial,signal:event.signal,summary}
     progress(ctx,'preparing')
   })
   pi.on('session.compacting', (_event,ctx) => progress(ctx,'summarizing'))
   pi.on('session_compact', (_event,ctx) => {
     if(ctx.agent.kind!=='main')return
+    clearPreparation()
     compacting=undefined
     progress(ctx,'saving')
   })
-  pi.on('session_shutdown', (_event,ctx) => { if (ctx.agent.kind === 'main') stop(ctx) })
+  pi.on('session_shutdown', (_event,ctx) => {
+    if (ctx.agent.kind !== 'main') return
+    clearPreparation()
+    stop(ctx)
+  })
 }
