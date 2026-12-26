@@ -78,6 +78,9 @@
 .oc-user-media .oc-image:not(.expanded) img { display: block; width: auto; max-width: 100%; max-height: 150px; object-fit: contain; border-radius: 11px; }
 .oc-user-media-scroll { overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; scrollbar-width: auto; }
 .oc-user-media-scroll .oc-image { flex: 0 0 auto; }
+.oc-user-video { display: grid; grid-template-columns: minmax(0, 1fr); flex: none; max-width: min(100%, 320px); gap: 4px; }
+.oc-user-video > span { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--compact-size); white-space: nowrap; }
+.oc-user-video .or-paths { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .oc-user-media-scroll::-webkit-scrollbar { height: 10px; }
 .oc-user-media-scroll::-webkit-scrollbar-track { background: color-mix(in srgb, var(--line) 45%, transparent); border-radius: 5px; }
 .oc-user-media-scroll::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 70%, var(--line)); border-radius: 5px; }

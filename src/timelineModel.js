@@ -54,12 +54,11 @@ function joinAnswer(previous, part, turn, messages, byIndex) {
   if (turn.final === previous) turn.final = part
 }
 
-// OMP appends references after the prompt. Only project readable stills onto
-// that prompt. Keep the original message and attachment indices for navigation.
+// Keep previewable attachments with the prompt, preserving the original indices.
 function groupPictures(owner, part, files, byIndex) {
   const pictures = [], rest = []
   for (const file of files) {
-    if (file?.path && file.image?.data && !file.video && !file.audio && !file.skippedReason) pictures.push(file)
+    if (file?.path && (file.video?.preview?.data || file.image?.data) && !file.audio && !file.skippedReason) pictures.push(file)
     else rest.push(file)
   }
   if (!pictures.length) return false

@@ -8,7 +8,7 @@ import { CommandMenu, SideQuestions, mentionAt, rememberCommand, useCommands } f
 import { effortLabels as efforts } from './agentStatus.mjs'
 import { commandWait, goalCommand, invocation, parseCommand, switchMode } from './commandCatalog.js'
 import { useDraft } from './commandDrafts.js'
-import { fileMention, mediaKind, pastedMediaPaths, pathOnlyHeader, queuedDraft } from './attachmentPaths.mjs'
+import { fileMention, mediaKind, pastedMediaPaths, pathOnlyHeader, queuedDraft, videoHeader } from './attachmentPaths.mjs'
 
 const number = value => typeof value === 'number' ? value.toLocaleString('zh-CN') : '—'
 const imageAttachments = images => (images || []).map(image => ({ name: '图片', image }))
@@ -38,7 +38,6 @@ async function attachment(file, folder = false, clipboard = false) {
   if (path && !(clipboard && !isText && kind === 'image')) {
     if (!kind) return { name, path }
     const pathOnly = clipboard
-    // Dragged and picked media still use OMP's native fileMention pipeline.
     const info = await window.forge.call('attachmentInfo', { path })
     if (!info.size) throw Error(`文件为空 · ${name}`)
     if (!pathOnly && kind === 'image' && info.size > maxImageBytes) throw Error(`图片超过 OMP 的 25 MiB 限制 · ${name}`)
@@ -317,9 +316,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
     try {
       const results = await Promise.allSettled(files.map(file => attachment(file, folder, clipboard)))
       if (pasted) {
-        // A pasted filesystem path is a reference. Keep the source path in the
-        // outgoing message and let explicit drag/file-picker attachments use the
-        // durable media pipeline. The user can still switch this chip to media.
+        // Pasted paths stay path-only unless the user switches the chip to media.
         const { start, text } = pasted, current = latest.current
         if (results.some(r => r.status === 'rejected') || current.text.slice(start, start + text.length) !== text) return
         const editor = textarea.current
@@ -486,9 +483,10 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
         // File and extension commands split only at a literal space. A newline
         // immediately after the name would send the raw invocation as prose.
         const delimiter = call && !call.args ? ' ' : '\n\n'
-        const mentions = [...new Set(media.map(f => fileMention(f.path)))].join('\n')
+        const mentions = [...new Set(media.filter(f => f.kind !== 'video').map(f => fileMention(f.path)))].join('\n')
+        const videos = [...new Set(media.filter(f => f.kind === 'video').map(f => f.path))]
         const message = [action.params.message, refs, paths.length && `附件路径\n${paths.join('\n')}`,
-          mentions, only.length && `${pathOnlyHeader}\n${only.join('\n')}`].filter(Boolean).join(delimiter)
+          mentions, videos.length && `${videoHeader}\n${videos.join('\n')}`, only.length && `${pathOnlyHeader}\n${only.join('\n')}`].filter(Boolean).join(delimiter)
         const images = files.filter(f => f.image && !f.pathOnly).map(f => f.image)
         const preview = !call || call.command.name === 'queue'
         const cleared = preview && !separate && latest.current === draft

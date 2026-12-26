@@ -1,4 +1,4 @@
-import { queuedDraft } from './attachmentPaths.mjs'
+import { queuedDraft, videoHeader } from './attachmentPaths.mjs'
 
 const graphemes = typeof Intl.Segmenter === 'function'
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -13,7 +13,7 @@ export function countMessageText(text, user = false) {
   if (!text) return 0
   if (text.includes('<')) text = text.replace(reminder, '')
   if (user) {
-    if (text.includes('@"') || text.includes('仅发送路径')) text = queuedDraft([text]).text
+    if (text.includes('@"') || text.includes('仅发送路径') || text.includes(videoHeader)) text = queuedDraft([text]).text
     if (text.includes('附件路径')) text = text.replace(attachmentList, '$1')
     if (text.includes('引用的历史会话（按需读取，仅作背景资料）'))
       text = text.replace(/(?:^|\n\n)引用的历史会话（按需读取，仅作背景资料）\n(?:session:\/\/|Antigravity 只读对话（)[\s\S]*$/, '')

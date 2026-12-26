@@ -5,6 +5,18 @@ const { mediaKind, pastedMediaPaths, fileMention, queuedDraft, pathOnlyHeader, i
 
 const cwd = 'D:\\项目\\src'
 
+test('视频引用与图片和仅路径附件共存，撤回还原各自模式，旧视频不重复显示路径', () => {
+  const path = cwd + '\\测试 1.mp4', photo = cwd + '\\原图.png'
+  const only = `仅发送路径\n${cwd}\\其他.mov`
+  const text = `参考动作\n\n${fileMention(photo)}\n\n视频引用\n${path}\n\n${only}`
+  assert.equal(imagePathText(text, [{path}, {path:photo}]), `参考动作\n\n${only}`)
+  assert.equal(imagePathText(`参考动作\n\n${fileMention(path)}`, [{path}]), '参考动作')
+  const draft = queuedDraft([text])
+  assert.equal(draft.text,'参考动作')
+  assert.deepEqual(draft.files.map(f=>[f.kind,f.pathOnly]), [['video',true],['video',false],['image',false]])
+  assert.equal(draft.files[1].path,path)
+})
+
 test('关联图片只在画廊显示，保留正文、未读到的文件及手动路径', () => {
   const path = cwd + '\\聊天图片.png', image = fileMention(path), pictures = [{path}]
   const other = fileMention('D:/missing.png'), caption = `请核对 ${image} 的文字`

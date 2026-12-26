@@ -3,7 +3,7 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http')
 const {randomUUID}=require('node:crypto'),{once}=require('node:events'),{setTimeout:delay}=require('node:timers/promises')
 const assert=require('node:assert/strict'),{profile,respond,text}=require('./fuse-smoke.cjs'),make=require('./omp.cjs')
-const {fileMention}=require('../src/attachmentPaths.mjs')
+const {fileMention,videoHeader}=require('../src/attachmentPaths.mjs')
 const {execFileSync}=require('node:child_process')
 
 function mediaFixtures(cwd){
@@ -86,7 +86,7 @@ async function test(){
       if(queued===false||!mention||!content||sent.split(marker).length!==2)passed=false
     }
     stage='promote media and withdraw'
-    const tag='CHECK_media',message=`${tag}\n${fileMention(video)}\n${fileMention(audio)}`
+    const tag='CHECK_media',message=`${tag}\n${fileMention(audio)}\n\n${videoHeader}\n${video}`
     const cancel=`CHECK_withdrawn\n${fileMention(withdrawn)}`
     const reply=await busy(),index=received.length
     try{
@@ -103,6 +103,7 @@ async function test(){
     assert(!files.some(f=>f.path===withdrawn),'Withdrawn file in history')
     const videos=files.filter(f=>f.path===video),audios=files.filter(f=>f.path===audio)
     assert.equal(videos.length,1)
+    assert.equal(videos[0].video.sourcePath,video)
     assert.equal(audios.length,1)
     const preview=videos[0].video?.preview?.data
     assert(preview&&audios[0].audio?.data,'Missing stored preview or audio')

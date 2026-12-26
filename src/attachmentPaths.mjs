@@ -25,20 +25,41 @@ export function mentionFiles(message) {
   if (kind && typeof path === 'string') return [{ path, [kind]: message.details }]
 }
 
+export const videoHeader = '视频引用'
+
+// OMP automatically copies @-mentioned videos. Keep the path separate so the
+// media extension can generate the same preview without retaining the file.
+export function videoPaths(text) {
+  if (!text?.includes(videoHeader + '\n')) return []
+  const parts = text.split('\n\n')
+  const section = parts.at(parts.at(-1).startsWith(pathOnlyHeader + '\n') ? -2 : -1)
+  if (!section?.startsWith(videoHeader + '\n')) return []
+  const files = section.split('\n').slice(1)
+  return files.every(path => /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(path) && mediaKind(path) === 'video') ? files : []
+}
+
 // Older prompts and explicitly attached files use a final list of @ mentions.
 // Omit only entries already represented by a thumbnail in this same turn.
 export function imagePathText(text, images) {
-  if (!images?.length || !text.includes('@"')) return text
+  if (!images?.length) return text
   const parts = text.split('\n\n')
-  const index = parts.length - (parts.at(-1).startsWith(pathOnlyHeader + '\n') ? 2 : 1)
-  if (index < 0) return text
-  const lines = parts[index].split('\n')
-  if (!lines.every(line => /^@"(?:[a-z]:[\\/]|\/)[^"\r\n]+"$/i.test(line))) return text
+  let index = parts.length - (parts.at(-1).startsWith(pathOnlyHeader + '\n') ? 2 : 1)
   const paths = new Set(images.map(file => file.path))
-  const remaining = lines.filter(line => !paths.has(line.slice(2, -1)))
-  if (remaining.length === lines.length) return text
-  if (remaining.length) parts[index] = remaining.join('\n')
-  else parts.splice(index, 1)
+  const videos = videoPaths(text)
+  if (videos.length) {
+    const rest = videos.filter(path => !paths.has(path))
+    if (rest.length) parts[index] = [videoHeader, ...rest].join('\n')
+    else parts.splice(index, 1)
+    index--
+  }
+  if (index >= 0) {
+    const lines = parts[index].split('\n')
+    if (lines.every(line => /^@"(?:[a-z]:[\\/]|\/)[^"\r\n]+"$/i.test(line))) {
+      const remaining = lines.filter(line => !paths.has(line.slice(2, -1)))
+      if (remaining.length) parts[index] = remaining.join('\n')
+      else parts.splice(index, 1)
+    }
+  }
   return parts.join('\n\n')
 }
 
@@ -67,6 +88,11 @@ export function queuedDraft(items) {
       parts.pop()
     }
     take(true)
+    const videos = videoPaths(parts.at(-1))
+    if (videos.length) {
+      for (const path of videos) files.push({name:path.split(/[\\/]/).at(-1), path, kind:'video', pathOnly:false})
+      parts.pop()
+    }
     take(false)
     if (parts.length) messages.push(parts.join('\n\n'))
   }

@@ -1,15 +1,21 @@
-// node backend/attachment-ui-smoke.cjs — hidden desktop, real OMP, loopback vision model.
+// node backend/attachment-ui-smoke.cjs [--installed] — hidden desktop, real OMP, loopback vision model.
+// --installed uses the distribution under revar_forge with a private SQLite profile.
 'use strict'
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path')
 const http = require('node:http'), assert = require('node:assert/strict')
 const { once } = require('node:events'), { execFileSync } = require('node:child_process')
-const launchDesktop = require('./smoke-launch.cjs'), { profile, respond, text } = require('./fuse-smoke.cjs')
+const { profile, respond, text } = require('./fuse-smoke.cjs')
+
+const installed = process.argv.includes('--installed')
+const dropCaption = '对照视频和原图，描述画面。'
 
 const marker = 'FORGE_TXT_CONTENT_72e5bc', answer = 'ATTACHMENT_RECEIVED_6471'
 // profile() clears FORGE_* before launching the isolated desktop.
 const captureDir = process.env.FORGE_ATTACHMENT_CAPTURE && path.resolve(process.env.FORGE_ATTACHMENT_CAPTURE)
 function fixtures(cwd) {
-  const image = path.join(cwd, '照片 原图 (1).png'), video = path.join(cwd, '片段 样例 (2).mp4')
+  const media = path.join(cwd, '参考 素材 ' + 'long_directory_'.repeat(4))
+  fs.mkdirSync(media)
+  const image = path.join(media, '照片 原图 (1).png'), video = path.join(media, '片段 样例 (2).mp4')
   const audio = path.join(cwd, '声音 样例 (3).wav'), note = path.join(cwd, '说明 文档 (4).txt')
   const second = path.join(cwd, '照片 方图 (6).png'), jpg = path.join(cwd, '微信 横图 (7).jpg')
   execFileSync('ffmpeg', [
@@ -48,10 +54,9 @@ async function imageSizes(page, urls) {
   })), urls)
 }
 
-async function checkRequest(page, { body, urls }, { video, audio, note }) {
-  assert(body.includes(note) && body.includes(marker), 'Missing contents of the @ file')
-  assert(body.includes(video) && body.includes('Preview grid: 6 frames (3x2)'), 'Missing six-frame video preview')
-  assert(body.includes(audio) && body.includes('audio/wav') && body.includes('pcm_s16le'), 'Missing WAV metadata')
+async function checkVideoRequest(page, { body, urls }, video) {
+  assert(body.includes(`视频引用\n${video}`) && !body.includes(`@"${video}"`), 'Expected a direct video reference')
+  assert(body.includes('Preview grid: 6 frames (3x2)'), 'Missing six-frame video preview')
   assert.equal(urls.length, 2, 'Expected a still image and a video contact sheet')
   const sizes = await imageSizes(page, urls)
   // OMP may resample small images to the provider's minimum resolution.
@@ -59,18 +64,66 @@ async function checkRequest(page, { body, urls }, { video, audio, note }) {
   assert(sizes.some(([w, h]) => w >= 3 * 160 && h >= 2 * 90 && w > h), `Missing contact sheet: ${JSON.stringify(sizes)}`)
 }
 
-async function exercise(page, cwd, files, loopback) {
+async function checkStorage(page, video, original) {
+  const runtime = installed ? path.join(process.env.FORGE_DATA, 'runtime') : path.join(process.env.PI_CODING_AGENT_DIR, 'sessions')
+  const encoded = original.toString('base64')
+  function checkFile(name, bytes) {
+    assert.doesNotMatch(name, /\.mp4$/i, `Unexpected video sidecar: ${name}`)
+    assert(!bytes.includes(original) && !bytes.includes(encoded), `Original video embedded in ${name}`)
+  }
+  let foundTurn = false
+  for (const entry of fs.readdirSync(runtime, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    const file = path.join(entry.parentPath, entry.name), bytes = fs.readFileSync(file)
+    checkFile(file, bytes)
+    if (file.endsWith('.jsonl') && bytes.includes(dropCaption)) foundTurn = true
+  }
+  assert(foundTurn, 'Dropped media turn missing from the runtime journal')
+  if (!installed) return
+
+  const status = await page.evaluate(() => window.forge.call('refreshConversationStorage'))
+  assert.equal(status.mode, 'sqlite', status.error)
+  assert.equal(status.primary, true)
+  assert.equal(status.pending, 0, status.error)
+  assert.equal(status.file, path.join(process.env.FORGE_DATA, 'conversations.sqlite'))
+  const db = new (require('node:sqlite').DatabaseSync)(status.file, { readOnly: true })
+  try {
+    // Compare logical files, including extensionless blobs and data inside compressed journals.
+    db.exec('BEGIN')
+    const read = require('./conversation-store.cjs').rangeReader(db)
+    let saved
+    for (const row of db.prepare('SELECT id, name, size, sid FROM files').iterate()) {
+      const bytes = read(row.id, 0, row.size)
+      checkFile(row.name, bytes)
+      if (row.sid && bytes.includes(dropCaption)) saved = bytes
+    }
+    assert(saved, 'Dropped media turn missing from SQLite')
+    const { asMessage } = require('./history.cjs')
+    const messages = saved.toString().trimEnd().split('\n').map(line => asMessage(JSON.parse(line))).filter(Boolean)
+    const drop = messages.findLastIndex(m => m.role === 'user' && JSON.stringify(m.content).includes(dropCaption))
+    assert(drop >= 0, 'Missing stored user prompt')
+    const previews = messages.slice(drop + 1).filter(m => m.customType === 'forge-file-mention')
+      .flatMap(row => row.details.files).filter(file => file.path === video)
+    assert.equal(previews.length, 1, 'Expected a single video reference in the dropped turn')
+    assert.equal(previews[0].video.sourcePath, video)
+    assert(previews[0].video.preview?.data, 'Video preview missing from SQLite')
+  } finally { db.close() }
+}
+
+async function exercise(page, cwd, files, loopback, projectId) {
   const { turns } = loopback
   const { image, second, jpg, video, audio, note } = files
   const nav = page.locator('.forge-nav')
-  await nav.getByTitle('添加项目文件夹', { exact: true }).click()
-  const group = nav.locator('.on-group').filter({ has: page.getByTitle(cwd, { exact: true }) })
+  if (!installed) await nav.getByTitle('添加项目文件夹', { exact: true }).click()
+  const group = installed ? nav.locator(`.on-group[data-project-id="${projectId}"]`)
+    : nav.locator('.on-group').filter({ has: page.getByTitle(cwd, { exact: true }) })
   await group.hover()
-  await group.getByTitle('新建 OMP 对话', { exact: true }).click()
+  await group.getByTitle(installed ? '新建 Forge 对话' : '新建 OMP 对话', { exact: true }).click()
   const editor = page.locator('.primary-view .oc-compose textarea:not([readonly]):enabled')
   const cards = page.locator('.primary-view .oc-attachments > span')
   const card = file => cards.filter({ hasText: path.basename(file) })
-  async function paste(value, items = []) {
+  const paste = (value, items = []) => transfer('paste', value, items)
+  async function transfer(type, value, items) {
     await editor.focus()
     // Keep native paths from the file input and interleave browser-only screenshots.
     const native = items.filter(item => typeof item === 'string')
@@ -81,21 +134,23 @@ async function exercise(page, cwd, files, loopback) {
       })))
       await input.setInputFiles(native)
     }
-    const { accepted, paths } = await editor.evaluate((field, { value, input, items }) => {
-      const clipboardData = new DataTransfer()
-      if (value) clipboardData.setData('text/plain', value)
+    const { accepted, paths } = await editor.evaluate((field, { type, value, input, items }) => {
+      const dataTransfer = new DataTransfer()
+      if (value) dataTransfer.setData('text/plain', value)
       let index = 0
       for (const item of items) {
-        clipboardData.items.add(typeof item === 'string' ? input.files[index++] :
+        dataTransfer.items.add(typeof item === 'string' ? input.files[index++] :
           new File([new Uint8Array(item.bytes)], item.name, { type: item.mimeType }))
       }
       input?.remove()
-      const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })
-      const paths = Array.from(event.clipboardData.files, file => window.forge.filePath(file))
+      const options = { dataTransfer, bubbles: true, cancelable: true }
+      if (type === 'drop') field.dispatchEvent(new DragEvent('dragover', options))
+      const event = type === 'drop' ? new DragEvent(type, options) : new ClipboardEvent(type, { ...options, clipboardData: dataTransfer })
+      const paths = Array.from(dataTransfer.files, file => window.forge.filePath(file))
       return { accepted: field.dispatchEvent(event), paths }
-    }, { value, input, items })
+    }, { type, value, input, items })
     await input?.dispose()
-    assert.deepEqual(paths, items.map(item => typeof item === 'string' ? item : ''), 'Unexpected clipboard file origins')
+    assert.deepEqual(paths, items.map(item => typeof item === 'string' ? item : ''), `Unexpected ${type} file origins`)
     // Chromium does not perform the default insertion for an untrusted paste event.
     if (accepted && value) await page.keyboard.insertText(value)
   }
@@ -138,14 +193,31 @@ async function exercise(page, cwd, files, loopback) {
   await editor.fill('请检查附件 @说明')
   await page.getByRole('listbox', { name: '插入引用' }).getByRole('option').filter({ hasText: path.basename(note) }).click()
   assert.equal((await editor.inputValue()).trim(), `请检查附件 @"${note}"`)
-  await checkRequest(page, await send(1), files)
+  const first = await send(1)
+  assert(first.body.includes(note) && first.body.includes(marker), 'Missing contents of the @ file')
+  assert(first.body.includes(audio) && first.body.includes('audio/wav') && first.body.includes('pcm_s16le'), 'Missing WAV metadata')
+  await checkVideoRequest(page, first, video)
+  async function checkGallery(row) {
+    const media = row.locator('.oc-user-media')
+    const still = media.getByTitle(image, { exact: true }).locator('img')
+    const grid = media.locator('.oc-user-video button.oc-image img')
+    await still.waitFor()
+    await grid.waitFor()
+    assert.equal(await grid.evaluate(img => img.closest('button').title), video)
+    await media.locator('.oc-user-video').getByText(path.basename(video), { exact: true }).waitFor()
+    const measure = async img => { await img.decode(); return img.naturalWidth / img.naturalHeight }
+    assert(Math.abs(await still.evaluate(measure) - 2 / 3) < 0.02, 'Missing portrait thumbnail')
+    assert(await grid.evaluate(measure) > 1, 'Expected a landscape video grid')
+    assert.equal(await row.locator('img').count(), 2, 'Unexpected duplicate thumbnail')
+    const body = await row.locator('.oc-body').textContent()
+    for (const text of [image, video, '视频引用']) assert(!body.includes(text), `Visible auto-generated reference: ${text}`)
+  }
   async function checkHistory() {
     const mentions = page.locator('.primary-view .oc-mention-files')
-    for (const file of [video, audio, note]) await mentions.getByText(path.basename(file), { exact: true }).waitFor({timeout:4000})
-    assert.equal(await mentions.locator('img').count(), 1, 'Only the video preview should remain in file mentions')
-    const media = page.locator('.primary-view .oc-user .oc-user-media')
-    await media.getByTitle(image, { exact: true }).locator('img').evaluate(img => img.decode())
-    assert.equal(await media.locator('img').count(), 1)
+    for (const file of [audio, note]) await mentions.getByText(path.basename(file), { exact: true }).waitFor({timeout:4000})
+    await checkGallery(page.locator('.primary-view .oc-user'))
+    assert.equal(await mentions.locator('img').count(), 0, 'Media duplicated in file mentions')
+    assert.equal(await mentions.getByText(path.basename(video), { exact: true }).count(), 0)
   }
   await checkHistory()
   await page.reload()
@@ -365,13 +437,47 @@ async function exercise(page, cwd, files, loopback) {
   })
   await checkImageRequest(promoted, [image], '')
   await checkImageMessage(lastPicture, [image], '')
+
+  // Drag actual disk-backed File objects together, without toggling attachment modes.
+  page.setDefaultTimeout(17000)
+  const original = fs.readFileSync(video)
+  await editor.fill(dropCaption)
+  await transfer('drop', '', [video, image])
+  for (const file of [video, image]) {
+    await card(file).getByTitle('仅发送路径', { exact: true }).waitFor()
+    assert.equal(await card(file).getAttribute('title'), file)
+  }
+  assert.equal(await cards.count(), 2)
+  assert.equal(await editor.inputValue(), dropCaption)
+  await checkPreview(card(image), image)
+  const dropped = await send(16)
+  assert(dropped.body.includes(dropCaption))
+  await checkVideoRequest(page, dropped, video)
+  const message = users.filter({ hasText: dropCaption })
+  async function checkDropped() {
+    await checkGallery(message)
+    assert.equal(await message.locator('.oc-body').textContent(), dropCaption)
+    assert.equal(await cards.count(), 0)
+    assert.equal(await editor.inputValue(), '')
+  }
+  await checkDropped()
+  // Release flushes the final journal. Hide only the synthetic fixture before reopening history.
+  const workers = await page.evaluate(() => window.forge.call('workers'))
+  assert.equal(workers.length, 1)
+  await page.evaluate(id => window.forge.call('release', { id }), workers[0].id)
+  await checkStorage(page, video, original)
+  fs.renameSync(video, video + '.offline')
+  await page.reload()
+  await editor.waitFor()
+  await checkDropped()
+  assert.equal(turns.length, 16, 'Reopening history sent another request')
 }
 
 async function test() {
   const original = process.cwd(), base = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-attachment-'))
   const cwd = path.join(base, 'project'), dataDir = path.join(base, 'data')
   const loopback = { turns: [], hold: null }
-  let app, page, isolated = false, failure
+  let app, page, daemon, projectId, isolated = false, failure
   const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return res.writeHead(404).end()
     try {
@@ -381,7 +487,7 @@ async function test() {
       const body = JSON.parse(input)
       if (!body.tools?.length) return respond(res, body, text('Offline title'))
       assert.equal(body.model, 'demo-root')
-      assert(loopback.turns.length < 15, 'Unexpected extra prompt')
+      assert(loopback.turns.length < 16, 'Unexpected extra prompt')
       const n = loopback.turns.push(userTurn(body.messages))
       if (loopback.hold) {
         const { started, release } = loopback.hold
@@ -395,18 +501,40 @@ async function test() {
   try {
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
-    profile(base, cwd, dataDir, server.address().port)
-    const config = path.join(process.env.PI_CODING_AGENT_DIR, 'models.yml')
+    Object.assign(process.env, { HOME: base, USERPROFILE: base, APPDATA: base, LOCALAPPDATA: base })
+    const { privateProfile, openDaemon } = require('./empty-chat-smoke.cjs')
+    const setup = installed ? privateProfile : profile
+    setup(base, cwd, dataDir, server.address().port)
+    Object.assign(process.env, { TEMP: base, TMP: base, TMPDIR: base, HERMES_HOME: path.join(base, 'hermes-home'),
+      OMP_DAEMON_DIR: path.join(base, 'daemon'), HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1',
+      NO_PROXY: '127.0.0.1,localhost' })
+    const agent = installed ? path.join(base, 'home', '.omp', 'agent') : process.env.PI_CODING_AGENT_DIR
+    if (!installed) {
+      const file = path.join(agent, 'config.yml'), config = JSON.parse(fs.readFileSync(file, 'utf8'))
+      config.models = { offline: true }
+      config.advisor = { enabled: false }
+      fs.writeFileSync(file, JSON.stringify(config))
+    }
+    const config = path.join(agent, 'models.yml')
     const models = JSON.parse(fs.readFileSync(config, 'utf8'))
     for (const model of models.providers['demo-local'].models) model.input = ['text', 'image']
     fs.writeFileSync(config, JSON.stringify(models))
     fs.writeFileSync(path.join(dataDir, 'desktop-options.json'), JSON.stringify({ acceleration: false, tray: false, bell: 'off' }))
     const files = fixtures(cwd)
-    app = await launchDesktop({ env: { ...process.env, APPDATA: base, LOCALAPPDATA: base } })
+    if (installed) {
+      daemon = await openDaemon(dataDir, () => {})
+      await daemon.call('titleSettings', { enabled: false, model: 'demo-local/demo-root' })
+      await daemon.call('scopeUpdate', { scope: 'global', patch: { model: { provider: 'demo-local', id: 'demo-root' } } })
+      projectId = (await daemon.call('projectEdit', { action: 'create', name: '附件测试', cwd })).projectId
+    }
+    app = await require('./smoke-launch.cjs')({ entry: __filename })
     page = await app.firstWindow()
     page.setDefaultTimeout(17000)
     page.on('pageerror', error => { failure ??= error })
-    assert.equal(await page.evaluate(async () => (await window.forge.call('info')).dataDir), dataDir)
+    const info = await page.evaluate(() => window.forge.call('info'))
+    assert.equal(info.dataDir, dataDir)
+    assert.equal(info.home, base)
+    if (installed) assert.equal(info.privateAgent, agent)
     isolated = true
     await app.evaluate(({ dialog }, { cwd, audio }) => {
       dialog.showOpenDialog = async (...args) => {
@@ -416,20 +544,25 @@ async function test() {
         throw Error('Unexpected picker')
       }
     }, { cwd, audio: files.audio })
-    await exercise(page, cwd, files, loopback)
+    await exercise(page, cwd, files, loopback, projectId)
     if (failure) throw failure
   } catch (error) {
     throw failure || error
   } finally {
-    if (isolated && !page.isClosed()) await page.evaluate(() => window.forge.call('shutdown')).catch(() => {})
+    if (!daemon && isolated && !page.isClosed()) await page.evaluate(() => window.forge.call('shutdown')).catch(() => {})
     if (app) await app.close().catch(() => {})
-    process.chdir(original)
-    server.close()
-    server.closeAllConnections()
-    await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 160 })
+    try { await daemon?.close() } finally {
+      process.chdir(original)
+      server.close()
+      server.closeAllConnections()
+      await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 160 })
+    }
   }
 }
-test().then(() => {
-  console.log('Attachment UI OK: clipboard paths, bitmap, three WeChat images, mixed media, Alt+Enter image steering, queue edit, reload, @ file, image, 6-frame grid, WAV, editable text, drop, picker and path-only conversion')
+if (process.versions.electron) {
+  const releaseRoot = process.env.FORGE_UPDATE_SMOKE_ROOT
+  require('./smoke-host.cjs').start(releaseRoot ? { release: true, releaseRoot } : {})
+} else test().then(() => {
+  console.log(`Attachment UI OK: mixed video/image drop, restored thumbnails without the source, no original in runtime${installed ? ' or SQLite' : ''}, clipboard, queue, @ file, WAV, picker and path-only conversion`)
   process.exit(0)
 }, error => { console.error(String(error.stack || error).slice(0, 1800)); process.exit(1) })

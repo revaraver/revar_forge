@@ -611,7 +611,10 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
   return <article className={'oc-message' + (user ? ' oc-user' : m.role === 'assistant' ? ' oc-assistant' : ' oc-system')}>
     {imageCount > 0 && <div className={'oc-user-media' + (imageCount > 1 ? ' oc-user-media-scroll' : '')}>
       {userImages.map((block, i) => <Image key={i} block={block}/>)}
-      {m.mentionImages?.map((file, i) => <Image key={i} block={file.image} path={file.path}/>)}
+      {m.mentionImages?.map((file, i) => file.video ? <div className="oc-user-video" key={i}>
+        <Image block={file.video.preview || file.image} path={file.path}/>
+        <span>视频{Number.isFinite(file.video.metadata?.durationSeconds) && ` · ${file.video.metadata.durationSeconds.toFixed(1)} 秒`} <ToolFiles files={[file.path]}/></span>
+      </div> : <Image key={i} block={file.image} path={file.path}/>)}
     </div>}
     {user ? <UserBubbleBody text={text}>{innerBody}</UserBubbleBody> : <div className="oc-body">{innerBody}</div>}
     {footerSlot}

@@ -80,7 +80,7 @@ export async function generateTitle(ctx,{model:key,text,preview,thinkingLevel,cu
 export function titleUserText(m) {
   if(m?.role!=='user'||m.attribution==='agent'||m.hidden||m.redacted||m.synthetic||m.display===false)return ''
   const content=typeof m.content==='string'?m.content:Array.isArray(m.content)?m.content.filter(b=>b.type==='text'&&!b.hidden&&!b.redacted&&b.display!==false).map(b=>b.text).join('\n'):''
-  return titleInput(content.split(/(?:^|\n\n)(?:附件路径\n|仅发送路径\n|@"|引用的历史会话（按需读取，仅作背景资料）|<session-reference)/,1)[0])
+  return titleInput(content.split(/(?:^|\n\n)(?:附件路径\n|视频引用\n|仅发送路径\n|@"|引用的历史会话（按需读取，仅作背景资料）|<session-reference)/,1)[0])
 }
 
 export function titleSuggestionInput(manager) {

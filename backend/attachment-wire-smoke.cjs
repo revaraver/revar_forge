@@ -14,7 +14,7 @@ async function test(){
     if(req.method!=='POST')return res.writeHead(404).end()
     try{
       let buf='';for await(const c of req)buf+=c
-      const body=JSON.parse(buf),parts=(body.messages||body.input).filter(m=>m.role==='user').flatMap(m=>typeof m.content==='string'?[{type:'text',text:m.content}]:m.content)
+      const body=JSON.parse(buf),parts=(body.messages||body.input).filter(m=>m.role==='user'||m.role==='developer'||m.role==='system').flatMap(m=>typeof m.content==='string'?[{type:'text',text:m.content}]:m.content)
       const info={model:body.model,images:parts.filter(b=>b.type==='image_url').length,videos:parts.filter(b=>b.type==='video_url').length,audio:parts.filter(b=>b.type.includes('audio')).length}
       console.log('Wire',info)
       received.push({...info,parts})
@@ -54,11 +54,12 @@ async function test(){
     }
     const original=await ask('Inspect.\n'+files.map(fileMention).join('\n'))
     const combined=original.parts.map(p=>p.text).join('\n')
-    assert(combined.includes('FILE_CONTENT_932')&&combined.includes('Preview grid: 6 frames')&&combined.includes('audio/wav'))
+    for(const token of ['FILE_CONTENT_932','Preview grid: 6 frames','audio/wav'])assert(combined.includes(token),`Missing ${token} in ${combined.slice(-500)}`)
     assert.equal(original.images,2);assert.equal(original.videos,0)
-    const msgs=(await rpc('get_messages')).messages,mention=msgs.find(m=>m.role==='fileMention')
-    assert(mention?.files.some(f=>f.video?.metadata&&f.video.sourcePath&&f.video.preview?.data))
-    assert(mention.files.some(f=>f.audio?.data&&f.audio.sourcePath))
+    const msgs=(await rpc('get_messages')).messages
+    const attachedFiles=msgs.flatMap(m=>m.role==='fileMention'?m.files:m.customType==='forge-file-mention'?m.details.files:[])
+    assert(attachedFiles.some(f=>f.video?.metadata&&f.video.sourcePath===files[1]&&f.video.preview?.data))
+    assert(attachedFiles.some(f=>f.audio?.data&&f.audio.sourcePath))
     await rpc('set_model',{provider:'demo-local',modelId:'demo-strata'})
     const media=await ask('Check preserved media')
     assert.equal(media.videos,plugin?1:0);assert.equal(media.images,plugin?1:2)
@@ -82,7 +83,7 @@ async function test(){
     await rpc('set_model',{provider:'demo-audio',modelId:responses.model})
     const audio=await ask('Check preserved audio')
     assert.equal(audio.model,responses.model);assert.equal(audio.audio,1)
-    const data=mention.files.find(f=>f.audio).audio.data
+    const data=attachedFiles.find(f=>f.audio).audio.data
     assert(audio.parts.some(p=>p.type==='input_audio'&&JSON.stringify(p).includes(data)),'Provider did not receive the original WAV data')
     console.log('OMP media history and model switching OK')
   }finally{
