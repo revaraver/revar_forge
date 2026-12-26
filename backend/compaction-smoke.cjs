@@ -120,7 +120,7 @@ async function test(){
     if(e.frame?.type==='notice')console.log(e.frame.message)
   }})
   const bridge=require('./omp.cjs')({ompPath:exe,dataDir,modes:new Map(),recordContext:(id,msg)=>{
-    if(msg.snapshot)captured.push([msg.sid,msg.snapshot.entryId])
+    if(msg.snapshot && !msg.snapshot.preview)captured.push([msg.sid,msg.snapshot.entryId])
     return cards.recordContext(id,msg)
   },broadcast:e=>{
     cards.observe(e)
@@ -292,11 +292,13 @@ async function test(){
         await bridge.release({id:retained})
         await bridge.connect({id:retained,sid:retained,cwd})
       }
+      await bridge.contextBreakdown({id:retained})
       const preview=await cards.compactionContext({id:retained,sid:retained,entryId:entry.id})
-      if(enabled){
-        assert(preview?.reconstructed && preview.excerpt.includes(early) && !preview.excerpt.includes(tail(generation)))
-        assert(!preview.payload)
-      }else assert.equal(preview,null)
+      assert(preview?.preview && preview.payload.system && preview.payload.tools.length && preview.counts.total>0,'missing local preview')
+      const projected=JSON.stringify(preview.payload.messages)
+      assert.equal(projected.includes(early),enabled)
+      assert(projected.includes(tail(generation)) && projected.includes('<summary>'))
+      assert.equal(requests.length,0,'preview must not invoke the model')
       mode=enabled?'retention-fill':'retention'
       await prompt(`第 ${generation} 代继续检查`)
       const [reply]=expectRequests('other')

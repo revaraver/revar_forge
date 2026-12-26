@@ -131,13 +131,15 @@ const Viewer = memo(function Viewer({snapshot,onLocateTurn}) {
   const {groups} = useMemo(() => contextGroups(snapshot),[snapshot])
   const json = useMemo(() => mode === '原始顺序' ? readableJson(snapshot.payload) : null,[mode,snapshot])
   return <>
-    <div className="occ-meta">
-      <strong>压缩后首次主模型请求</strong>
+    <div className="occ-meta" role="status">
+      <strong>{snapshot.preview ? '压缩后本地预览 · 未发送' : '压缩后首次主模型请求'}</strong>
       <time>{new Date(snapshot.capturedAt).toLocaleString('zh-CN')}</time>
       <span>{[snapshot.provider,snapshot.model,snapshot.api].filter(Boolean).join(' · ')}</span>
       <TokenCount value={snapshot.counts?.total}/>
     </div>
-    <div title="before_provider_request">FOMP 发送前捕获。网关可能进一步转换请求。隐藏推理和内联媒体原文已省略。</div>
+    {snapshot.preview
+      ? <div>下一次真实请求会自动替换此预览，实际发送的内容可能有所不同。隐藏推理和内联媒体原文已省略。</div>
+      : <div title="before_provider_request">FOMP 发送前捕获。网关可能进一步转换请求。隐藏推理和内联媒体原文已省略。</div>}
     <div className="occ-toolbar">
       <div className="occ-modes" role="group" aria-label="上下文视图">
         {['分类查看','原始顺序'].map(name => <button type="button" key={name} aria-pressed={mode === name} onClick={() => setMode(name)}>{name}</button>)}
@@ -153,14 +155,15 @@ const Viewer = memo(function Viewer({snapshot,onLocateTurn}) {
 export default function CompactionContext({id,sid,entryId,firstKeptEntryId,onToggle,onLocateTurn,children}) {
   const [requested,setRequested] = useState(false)
   const [attempt,retry] = useState(0)
-  const [result,setResult] = useState(null)
-  // The first captured request is immutable for this card. An empty or
-  // reconstructed result may still be superseded by a capture event.
+  const [loaded,setResult] = useState(null)
+  // A late native ID can disambiguate a boundary shared by multiple cards.
+  const result = (entryId ? loaded?.entryId === entryId : loaded?.firstKeptEntryId === firstKeptEntryId) ? loaded : null
+  // Only a captured request is final. Keep listening while showing a preview.
   const watch = requested && result?.state !== 'ready'
   useEffect(() => {
     if (!watch) return
     if (!entryId && !firstKeptEntryId) {
-      setResult({state:'empty'})
+      setResult({state:'empty',entryId,firstKeptEntryId})
       return
     }
     let generation = 0
@@ -169,9 +172,10 @@ export default function CompactionContext({id,sid,entryId,firstKeptEntryId,onTog
       try {
         const snapshot = await window.forge.call('compactionContext',{sid,id,entryId,firstKeptEntryId})
         if (generation !== request) return
-        setResult({state:!snapshot ? 'empty' : snapshot.reconstructed ? 'reconstructed' : 'ready',snapshot})
+        const state = !snapshot ? 'empty' : snapshot.reconstructed ? 'reconstructed' : snapshot.preview ? 'preview' : 'ready'
+        setResult({state,snapshot,entryId:entryId ?? snapshot?.entryId,firstKeptEntryId})
       } catch (error) {
-        if (generation === request) setResult({state:'error',error:error.message})
+        if (generation === request) setResult({state:'error',error:error.message,entryId,firstKeptEntryId})
       }
     }
     const off = window.forge.on(event => {
@@ -211,6 +215,6 @@ function ContextBody({hidden,result,identified,onLocateTurn,onRetry}) {
       <div className="occ-toolbar"><strong>按历史记录重建 · 仅保存的摘要和原话摘录，非当时请求</strong><CopyText text={rebuilt}/></div>
       <div className="occ-text">{rebuilt}</div>
     </>}
-    {state === 'ready' && <Viewer snapshot={snapshot} onLocateTurn={onLocateTurn}/>}
+    {(state === 'ready' || state === 'preview') && <Viewer snapshot={snapshot} onLocateTurn={onLocateTurn}/>}
   </div>
 }

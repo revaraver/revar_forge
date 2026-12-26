@@ -249,8 +249,14 @@ async function exerciseContext(page,chat,id,emit,settle){
   assert.deepEqual(await calls(),expectedCalls)
   assert.equal(await search.inputValue(),'码头')
   assert(await hit.locator('mark').isVisible())
-  await provideSnapshot('first')
   const {entryId,firstKeptEntryId}=request('first')
+  await page.evaluate(entryId=>{window.contextTrace.snapshot={entryId,reconstructed:true,summary:'旧摘要',excerpt:'旧摘录'}},entryId)
+  await emit({type:'compactionContext',entryId,firstKeptEntryId})
+  const rebuilt=first.locator('.occ-context[data-state="reconstructed"] .occ-text')
+  await rebuilt.waitFor()
+  assert.equal(await rebuilt.textContent(),'旧摘要\n\n旧摘录')
+  expectedCalls.push(request('first'))
+  await provideSnapshot('first')
   await emit({type:'compactionContext',entryId,firstKeptEntryId})
   await first.locator('.occ-context[data-state="ready"] .occ-list').waitFor()
   assert.deepEqual(await calls(),[...expectedCalls,request('first')])
@@ -264,6 +270,48 @@ async function exerciseContext(page,chat,id,emit,settle){
   // The offline fixture alternates user and assistant starting at index zero.
   await chat.locator('.ot-question[data-located]').getByText('离线历史 22',{exact:true}).waitFor()
   console.log('Compression context: delayed and cached tabs, snapshot notification, 114 excerpts, ordered JSON, categories, copy, search, turn navigation and narrow layout passed')
+}
+
+async function exerciseManualPreview(page,chat,emit,settle){
+  const entryId='entry-manual',firstKeptEntryId='kept-manual'
+  const record={id:'manual',kind:'manual',status:'done',ended:Date.now(),summary:'手动压缩摘要',firstKeptEntryId}
+  const card=chat.locator('[data-unit="c:manual"] .oc-compression')
+  const payload={system:'本地系统指令',tools:[{name:'read'}],messages:[
+    {role:'compactionSummary',summary:record.summary},{role:'user',content:'压缩后保留的提问'}]}
+  const snapshot={entryId,firstKeptEntryId,capturedAt:Date.now(),preview:true,payload}
+  const provide=value=>page.evaluate(value=>{window.contextTrace.snapshot=value},value)
+  await chat.locator('.ot-scroll').evaluate(el=>{el.scrollTop=el.scrollHeight})
+  await settle()
+  await emit({type:'compaction',record})
+  await card.locator('.occ-head').click()
+  const full=card.getByRole('button',{name:'完整上下文'})
+  await full.click()
+  await card.locator('.occ-context[data-state="empty"]').waitFor()
+  // The native ID can arrive after completion, even after the user opened the card.
+  await provide(snapshot)
+  await emit({type:'compaction',record:{...record,nativeEntryId:entryId}})
+  const preview=card.locator('.occ-context[data-state="preview"]')
+  await preview.waitFor()
+  assert.match(await preview.innerText(),/压缩后本地预览 · 未发送/)
+  assert.match(await preview.innerText(),/下一次真实请求会自动替换/)
+  assert.doesNotMatch(await preview.innerText(),/首次主模型请求|FOMP 发送前捕获/)
+  await preview.getByRole('button',{name:/近期保留对话/}).click()
+  assert.equal(await preview.locator('.occ-item .occ-text').innerText(),'压缩后保留的提问')
+  await preview.getByRole('button',{name:'原始顺序'}).click()
+  assert.deepEqual(JSON.parse(await preview.locator('.occ-list .occ-text').textContent()),payload)
+  await preview.getByRole('searchbox').fill('提问')
+  await preview.locator('mark').waitFor()
+  const actual={instructions:'实际系统指令',input:[{role:'user',content:'下一轮提问'}]}
+  await provide({entryId,firstKeptEntryId,capturedAt:Date.now(),payload:actual})
+  await emit({type:'compactionContext',entryId,firstKeptEntryId})
+  const ready=card.locator('.occ-context[data-state="ready"]')
+  await ready.locator('mark').waitFor()
+  assert.match(await ready.innerText(),/压缩后首次主模型请求/)
+  assert.doesNotMatch(await ready.innerText(),/本地预览|未发送/)
+  assert.deepEqual(JSON.parse(await ready.locator('.occ-list .occ-text').textContent()),actual)
+  assert.equal(await ready.getByRole('searchbox').inputValue(),'提问')
+  assert.equal(await full.getAttribute('aria-pressed'),'true')
+  console.log('Manual compression: late identity, local preview and in-place request replacement passed')
 }
 
 async function test(){
@@ -406,6 +454,7 @@ async function test(){
     await head.first().click()
     assert.equal(await head.last().getAttribute('aria-expanded'),'true')
     await exerciseContext(page,chat,id,emit,settle)
+    await exerciseManualPreview(page,chat,emit,settle)
     assert.deepEqual(errors,[])
     assert.deepEqual(await page.evaluate(()=>window.sendTrace.errors),[])
     console.log('Reloaded renderer: both summaries retained in order with independent toggles')

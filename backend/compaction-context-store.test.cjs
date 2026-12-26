@@ -39,6 +39,19 @@ const snapshot={entryId:'c1',firstKeptEntryId:'m',capturedAt:1750000000000,model
   payload:{instructions:'系统说明'.repeat(1000),tools:[{name:'search',description:'使用方法'.repeat(500)}],
     input:[{role:'user',content:'保留这条'}],stream:true}}
 
+test('预览重开可读，首次请求替换预览并回收旧块，迟到预览不能覆盖请求',async t=>{
+  const f=fixture(t),id=f.journal(),s=await f.open()
+  const preview={...snapshot,preview:true,payload:{system:'预览'.repeat(500)}}
+  assert.equal(await s.saveContext(id,preview),true)
+  await f.close()
+  const reopened=await f.open()
+  assert.deepEqual(await reopened.readContext(id,snapshot),preview)
+  assert.equal(await reopened.saveContext(id,snapshot),true)
+  assert.equal(await reopened.saveContext(id,preview),false)
+  assert.deepEqual(await reopened.readContext(id,snapshot),snapshot)
+  assert.equal(f.blocks().length,2)
+})
+
 test('首次请求先于检查点，重复写只保留第一份，缺少原生 ID 时仅按会话内唯一边界回查',async t=>{
   const f=fixture(t),a=f.journal(),s=await f.open(),b=f.journal()
   const other={...snapshot,model:'other',payload:{system:[{type:'text',text:'规则'.repeat(400)}],

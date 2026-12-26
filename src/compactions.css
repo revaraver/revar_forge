@@ -50,6 +50,7 @@
 .occ-tabs button[aria-busy=true] { color: var(--accent); cursor: progress }
 .occ-context:not([hidden]) { display: grid; grid-template-columns: minmax(0,1fr); gap: 7px }
 .occ-context strong { font-weight: 550; color: var(--text) }
+.occ-context[data-state=preview] .occ-meta strong { color: var(--accent); background: color-mix(in srgb,var(--accent) 12%,transparent); padding: 2px 8px; border-radius: 6px; font-weight: 650 }
 .occ-context [role=alert] { color: var(--bad) }
 .occ-toolbar { gap: 6px 10px }
 .occ-modes { padding: 2px; border: 1px solid var(--line); border-radius: 8px; gap: 2px; max-width: 100% }

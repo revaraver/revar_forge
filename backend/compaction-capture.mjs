@@ -174,7 +174,7 @@ export function registerCompactionCapture(pi, socket, counter = tokenCounter) {
   pi.on('agent_end', disarm)
   pi.on('session_before_compact', disarm)
   pi.on('session_shutdown', disarm)
-  pi.on('session_compact', ({compactionEntry:entry},ctx) => {
+  pi.on('session_compact', async ({compactionEntry:entry},ctx) => {
     if (!current(ctx) || !entry?.id || announced.has(entry.id)) return
     try {
       const channel = socket()
@@ -182,7 +182,18 @@ export function registerCompactionCapture(pi, socket, counter = tokenCounter) {
       pending = undefined
       announced.add(entry.id)
       channel.write(JSON.stringify({type:'compactionIdentity',sid,entryId:entry.id,firstKeptEntryId:entry.firstKeptEntryId})+'\n')
-    } catch { console.warn('无法通知压缩记录编号') }
+      if (!ctx.sessionManager.buildSessionContext || !ctx.model) return
+      const model = ctx.model
+      const {messages} = ctx.sessionManager.buildSessionContext({model})
+      if (!matchesSummary(messages.findLast(m=>m.role==='compactionSummary'),entry)) return
+      const {projectContext} = await import('./forge-compaction.ts')
+      const projected = await projectContext(messages,ctx)
+      const {convertToLlm} = await import('@oh-my-pi/pi-coding-agent')
+      const active = new Set(pi.getActiveTools())
+      const tools = pi.getAllTools().filter(t=>active.has(t.name)).map(({name,description,parameters})=>({name,description,parameters}))
+      const payload = {system:ctx.getSystemPrompt().join('\n\n'),tools,messages:convertToLlm(projected?.messages ?? messages,model)}
+      await publish(ctx,channel,entry,model,payload,new Set(),true)
+    } catch (error) { console.warn('无法保存压缩上下文预览',error.message) }
   })
   pi.on('context', ({messages},ctx) => {
     if (!current(ctx)) return
@@ -214,13 +225,16 @@ export function registerCompactionCapture(pi, socket, counter = tokenCounter) {
       captured.add(entryId)
       const channel = socket()
       if (!channel?.writable) return
-      const snapshot = {entryId,firstKeptEntryId,capturedAt:Date.now(),model:model.id,provider:model.provider,
-        api:ctx.model.api ?? model.api ?? '',payload:clean(payload,'',null,false,thoughts)}
-      try { snapshot.counts = estimate(snapshot.payload,await counter(model)) }
-      catch { /* Native tokenizer modules are optional outside FOMP. */ }
-      if (channel === socket() && channel.writable && current(ctx)) {
-        channel.write(JSON.stringify({type:'compactionContext',sid,snapshot})+'\n')
-      }
+      await publish(ctx,channel,{id:entryId,firstKeptEntryId},model,payload,thoughts,false)
     } catch { console.warn('无法保存压缩后的首次请求') }
   })
+  async function publish(ctx,channel,{id:entryId,firstKeptEntryId},model,payload,thoughts,preview) {
+    const snapshot = {entryId,firstKeptEntryId,capturedAt:Date.now(),model:model.id,provider:model.provider,
+      api:ctx.model.api ?? model.api ?? '',...(preview ? {preview:true} : {}),payload:clean(payload,'',null,false,thoughts)}
+    try { snapshot.counts = estimate(snapshot.payload,await counter(model)) }
+    catch { /* Native tokenizer modules are optional outside FOMP. */ }
+    if (channel === socket() && channel.writable && current(ctx)) {
+      channel.write(JSON.stringify({type:'compactionContext',sid,snapshot})+'\n')
+    }
+  }
 }

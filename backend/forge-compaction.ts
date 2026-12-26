@@ -597,7 +597,10 @@ export default function forgeCompaction(pi) {
       ctx.ui.notify(`P0 校验 · ${note}。可用 /forge-p0 详情 核对。`,'warning')
     }
   })
-  pi.on('context', ({messages},ctx)=>{
+  pi.on('context', ({messages},ctx)=>projectContext(messages,ctx,current))
+}
+
+export function projectContext(messages,ctx,current=previewState) {
     const index = messages.findLastIndex(m=>m.role==='compactionSummary')
     if (index < 0) return
     const message = messages[index]
@@ -618,5 +621,10 @@ export default function forgeCompaction(pi) {
       state.history = historyFor(state.entry,ctx).then(text=>state.summary+text)
     }
     return state.history.then(project)
-  })
+}
+
+function previewState(ctx) {
+  const branch = ctx.sessionManager.getBranch()
+  const state = projectMemory(inspectBranch(branch),ctx.sessionManager.getSessionId())
+  return {...state,note:reviewNote(currentReviews(state,branch,undefined))}
 }

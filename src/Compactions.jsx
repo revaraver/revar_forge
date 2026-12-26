@@ -199,7 +199,7 @@ function Duration({record:r}) {
 const tokens = n => n >= 1000 ? `${+(n/1000).toFixed(1)}K` : n.toLocaleString('zh-CN')
 function CompactionDetails({record:r,id,sid,onToggle,onLocateTurn}) {
   const locate = useCallback(turn => onLocateTurn(turn,r.at),[onLocateTurn,r.at])
-  return <CompactionContext key={`${sid}/${id}/${r.nativeEntryId}/${r.firstKeptEntryId}`}
+  return <CompactionContext key={`${sid}/${id}/${r.id}`}
     id={id} sid={sid} entryId={r.nativeEntryId} firstKeptEntryId={r.firstKeptEntryId} onToggle={onToggle} onLocateTurn={onLocateTurn && locate}>
     {r.summary ? <div className="occ-summary" tabIndex={0}>{r.summary}</div> : <div>此记录未附带摘要</div>}
   </CompactionContext>

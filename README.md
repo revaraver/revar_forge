@@ -2,9 +2,15 @@
 
 revar_forge 是一款 Windows x64 桌面工作台，内置基于 [Oh My Pi](https://github.com/can1357/oh-my-pi) 的 FOMP 引擎。可以按项目整理对话，在同一窗口查看任务、终端、文件改动和子代理进度，也可以从本机已有的 OMP、Antigravity 或 Hermes 历史接着聊。
 
-**[下载 Windows x64 便携版](https://github.com/revaraver/revar_forge/releases/latest)** · [所有版本](https://github.com/revaraver/revar_forge/releases) · [架构与排查](docs/ARCHITECTURE.md)
+**[下载 Windows x64 完整便携版](https://github.com/revaraver/revar_forge/releases/tag/v0.3.5)** · [最新更新](https://github.com/revaraver/revar_forge/releases/latest) · [架构与排查](docs/ARCHITECTURE.md)
 
 ## 第一次使用
+
+v0.3.6 只提供增量更新。首次安装请先下载 v0.3.5 完整包，再进入「设置 → 常规 → 检查更新」。旧版安装遇到 EPERM 时，全部退出后右键以管理员身份运行旧版再更新。
+
+从 v0.3.6 起，Windows 正常启动桌面端会请求管理员权限，取消即退出。更新助手拉起的首次启动沿用助手权限。新启动的后台、终端和工具也可能继承管理员权限，请只加载可信插件和项目。单独运行命令行不会主动提权。
+
+手动压缩完成后可在压缩卡片中打开「完整上下文」。本地预览包含当前系统提示词、已启用工具、摘要和保留消息，无需再发消息。首次主模型请求会替换预览，具体工具、消息及格式以实际请求为准。
 
 1. 在发布页的 Assets 中下载 `revar_forge-v版本号-windows-x64.zip`，完整解压到自己有写入权限的目录。GitHub 的 Source code 压缩包只含源码。请勿直接在压缩包内运行。
 2. 打开 `revar_forge` 文件夹，双击 `revar_forge.exe`。无需另装 Node.js、OMP、Hermes 或 Antigravity。查看本机历史无需先登录模型服务。
@@ -133,4 +139,4 @@ Windows 上若有 `D:\git`，项目中心位于 `D:\git\Revar-Projects`，否则
 
 `npm run check` 做语法检查。用 `node --test backend/engine.test.cjs` 验证路径和受管扩展。独立版用 `npm run test:standalone` 验证命令行与后台，用 `npm run test:standalone-ui` 验证桌面界面。
 
-维护者可用 `npm run release:check -- --from 0.3.3 --from 0.3.2` 一次完成打包测试、正式构建、签名和隔离升级验证。将版本号换成已发布且本地留有签名清单和 ZIP 的基线。生成增量时，打包脚本会用旧版客户端离线验证完整包和增量重建、程序切换、个人配置保留及分享包导入，通过后才替换分发文件。单独复核可运行 `node tools/engine/verify-release.cjs 旧版本号`。命令不上传文件。上传时将 ZIP、`update.json`、`.delta` 和 `delta-v旧版本.json` 放在同一个正式版本下。
+维护者可用 `npm run release:check -- --from 0.3.3 --from 0.3.2` 一次完成打包测试、正式构建、签名和隔离升级验证。将版本号换成已发布且本地留有签名清单和 ZIP 的基线。生成增量时，打包脚本会用旧版客户端离线验证完整包和增量重建、程序切换、个人配置保留及分享包导入，通过后才替换分发文件。单独复核可运行 `node tools/engine/verify-release.cjs 旧版本号`。命令不上传文件。只发增量时上传 `update.json`、各基线的 `.delta` 和 `delta-v旧版本.json`，保留本地 ZIP 供下次差分。需要首次安装和完整包回退时一并上传 ZIP。

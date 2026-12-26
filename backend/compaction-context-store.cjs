@@ -26,7 +26,12 @@ function saveContext(db,sid,snapshot) {
   if(!validId(entryId)||!db.get(sid))return false
   const sql=db._sql
   return db._transaction(()=>{
-    if(sql.get`SELECT 1 FROM compaction_contexts WHERE sid=${sid} AND entry=${entryId}`)return false
+    const prior=sql.get`SELECT row,body FROM compaction_contexts WHERE sid=${sid} AND entry=${entryId}`
+    if(prior) {
+      // Only a first provider request can supersede a local preview.
+      if(snapshot.preview || !JSON.parse(unpack(prior.body).toString()).preview)return false
+      sql.run`DELETE FROM compaction_contexts WHERE row=${prior.row}`
+    }
     const payload={...snapshot.payload},parts=[]
     // Keep small messages together in the compressed body. Isolate stable sections
     // and large messages so changed timestamps or newly retained turns don't copy them.
