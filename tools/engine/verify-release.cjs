@@ -38,6 +38,7 @@ async function verifyPair(from,stage){
     const fresh=await unpack(tmp,stage,full,require(join(root,'backend/update-unpack.cjs')))
     const tree=await digestTree(fresh)
     assert.equal(tree,delta.tree)
+    assert.deepEqual(read(join(fresh,'runtime/lock.json')).managedRoots,fs.readdirSync(fresh).sort(),'发行清单必须覆盖完整程序根目录')
     assert.deepEqual(read(join(fresh,'plugins/migrated-omp/resources.json')).skills,[])
     assert(!fs.readdirSync(fresh,{recursive:true}).some(name=>/\.(local|pem|sqlite|log|jsonl)$|(?:^|[\\/])(?:\.env|\.omp|revar_forge-data|APPEND_SYSTEM\.md|models\.yml)$/i.test(name)))
     console.log('旧版验签和解包通过',from,'→',full.version,full.size,'bytes')

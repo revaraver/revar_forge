@@ -63,6 +63,50 @@ test('增删改、空文件、目录互换和大小写改名往返，忽略本�
   assert.deepEqual(tree(base), original)
 })
 
+test('仅清点旧包列出的顶层项，跳过用户硬链接、额外目录及其内部联接', async t => {
+  const args = fixture(t), { base, target, root, work } = args
+  const managedRoots = Object.freeze(['runtime', 'app.exe'])
+  put(base, 'runtime/lock.json', JSON.stringify({ managedRoots }))
+  put(base, 'app.exe', 'old')
+  put(target, 'app.exe', 'new')
+  put(target, '新增/文件', 'new')
+  await createDelta(args)
+
+  const userFile = put(base, 'data/用户文件', 'keep')
+  fs.linkSync(userFile, path.join(base, '副本'))
+  fs.symlinkSync(work, path.join(base, 'data', 'link'), process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(applyDelta(args), /链接/)
+  await applyDelta({ ...args, managedRoots })
+  assert.deepEqual(tree(root), tree(target))
+  assert.equal(fs.readFileSync(userFile, 'utf8'), 'keep')
+})
+
+test('清单外的文件不能作为差分来源，清单内仍检查链接和原文件摘要', async t => {
+  const args = fixture(t), { base, target, root, work } = args
+  const file = put(base, 'runtime/app', 'old')
+  put(target, 'runtime/app', 'old')
+  await createDelta(args)
+  await assert.rejects(applyDelta({ ...args, managedRoots: [] }), /缺失/)
+  const managedRoots = ['runtime']
+  const link = path.join(work, 'linked')
+  fs.linkSync(file, link)
+  await assert.rejects(applyDelta({ ...args, managedRoots }), /链接/)
+  fs.unlinkSync(link)
+  fs.writeFileSync(file, 'bad')
+  await assert.rejects(applyDelta({ ...args, managedRoots }), /校验/)
+  assert.equal(fs.existsSync(root), false)
+})
+
+test('受管清单只能包含合法的顶层名，拒绝穿越和嵌套路径', async t => {
+  const args = fixture(t), { base, root } = args
+  put(base, 'runtime/app', 'old')
+  await createDelta(args)
+  for (const managedRoots of ['runtime', [null], ['..'], ['../outside'], ['runtime/app'], ['runtime\\app'], ['NUL']]) {
+    await assert.rejects(applyDelta({ ...args, managedRoots }), /路径/)
+    assert.equal(fs.existsSync(root), false)
+  }
+})
+
 test('大文件跨窗口复制，二进制插入与版本改动仍能复用旧块并压缩新增内容', async t => {
   const args = fixture(t), { base, target, root, dest } = args
   const window = 1024 * 1024

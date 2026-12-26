@@ -40,6 +40,21 @@ async function readNotes(fetch,version,signal){
   }finally{reader.cancel().catch(()=>{})}
 }
 
+async function installedRoots(root){
+  const runtime=path.join(root,'runtime'),lock=path.join(runtime,'lock.json')
+  try{
+    if(!(await fs.promises.lstat(runtime)).isDirectory()||path.relative(runtime,await fs.promises.realpath(runtime))){
+      throw Error('原安装运行目录不能包含链接或联接')
+    }
+    const stat=await fs.promises.lstat(lock)
+    if(!stat.isFile()||stat.nlink!==1||stat.size>1024*1024)throw Error('原安装 runtime/lock.json 无效')
+  }catch(error){
+    if(error.code==='ENOENT')return undefined
+    throw error
+  }
+  return JSON.parse(await fs.promises.readFile(lock,'utf8')).managedRoots
+}
+
 // The renderer can request actions, never specify a repository, executable,
 // destination or version. Only an assembled release can replace itself.
 module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,reveal,
@@ -127,7 +142,8 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
       set('unpacking')
       const dir=path.join(work,'revar_forge')
       if(manifest.from){
-        await applyDelta({base:root,dest,root:dir,signal})
+        const managedRoots=await installedRoots(root)
+        await applyDelta({base:root,dest,root:dir,signal,managedRoots})
         await checkTree(dir,manifest.version)
       }else await unpack({work,manifest})
       const digestValue=await digest(dir)

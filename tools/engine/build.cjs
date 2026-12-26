@@ -92,6 +92,11 @@ function assemble(stage) {
   buildSync({absWorkingDir:root,entryPoints:[path.join(root,'backend/forge-compaction.ts')],platform:'node',format:'esm',external:['@oh-my-pi/*'],bundle:true,outfile:extension})
   const manifest={...lock,policySha256:sha(path.join(stage,'runtime/pinned.yml')),extensionSha256:sha(extension),
     bundledResources:require('../../backend/bundled-extensions.cjs').bundledDigests(stage)}
+  if(release){
+    fs.writeFileSync(path.join(stage,marker),lock.revision+'\n')
+    require('./third-party.cjs').generate(stage)
+    manifest.managedRoots=fs.readdirSync(stage).sort()
+  }
   fs.writeFileSync(path.join(stage,'runtime/lock.json'),JSON.stringify(manifest,null,2)+'\n')
   if(sync){
     // Publish assets before the HTML entry. Old asset names still serve open windows.
@@ -109,7 +114,7 @@ function assemble(stage) {
   }
   verify(path.join(stage,'runtime/omp',lock.executable),lock.sha256)
   if(release)verify(path.join(stage,'runtime/node/node.exe'),lock.nodeSha256)
-  fs.writeFileSync(path.join(stage,marker),lock.revision+'\n')
+  if(!release)fs.writeFileSync(path.join(stage,marker),lock.revision+'\n')
   const previous=stage+'-previous'
   if(fs.existsSync(output))fs.renameSync(output,previous)
   try { fs.renameSync(stage,output) } catch(error) {

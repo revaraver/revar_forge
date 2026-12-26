@@ -1,7 +1,7 @@
 {
   "name": "revar_forge",
   "productName": "revar_forge",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "allowScripts": {
@@ -15,7 +15,7 @@
     "build:test-ui": "vite build --base=./ --outDir dist-v2",
     "engine:prepare": "node tools/engine/prepare.cjs",
     "build:standalone": "node tools/engine/build.cjs",
-    "build:release": "node tools/engine/build.cjs --release && node tools/engine/third-party.cjs .forge-runtime-release/revar_forge",
+    "build:release": "node tools/engine/build.cjs --release",
     "package:release": "node tools/engine/publish.cjs",
     "release:check": "node --test tools/engine/release.test.cjs && npm run build:release && node tools/engine/publish.cjs",
     "sync:standalone": "node tools/engine/build.cjs --sync",

@@ -14,6 +14,7 @@ const privateFile=path.join(signing,'ed25519.pkcs8.dpapi')
 const publicFile=path.join(root,'backend','update-key.cjs')
 const release=path.join(root,'.forge-runtime-release')
 const source=path.join(release,'revar_forge')
+const versionPattern=/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/
 const stat=file=>fs.lstatSync(file,{throwIfNoEntry:false})
 
 function directory(dir) {
@@ -76,7 +77,7 @@ function packageVersion() {
   const binary=regular(path.join(source,'runtime','omp','fomp.exe'))
   require('../../backend/engine.cjs').verify(binary,require('./primary-lock.json').releaseSha256)
   const {version,forgeChannel}=JSON.parse(fs.readFileSync(path.join(source,'package.json'),'utf8'))
-  if(forgeChannel!=='release'||typeof version!=='string'||!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(version)){
+  if(forgeChannel!=='release'||typeof version!=='string'||!versionPattern.test(version)){
     throw Error('需要 forgeChannel 为 release 且版本号为 x.y.z 的正式发布包')
   }
   // Clients load this module at startup. Never execute code from the assembled tree here.
@@ -131,26 +132,41 @@ async function manifestFor(archive,version,file,extra={}) {
   } finally { der.fill(0) }
 }
 
-function previousRelease(version,requested){
-  if(requested&&compareVersions(requested,version)>=0)throw Error('差分基线必须早于当前版本')
+function previousReleases(version,requested){
+  for(const from of requested)if(compareVersions(from,version)>=0)throw Error(`差分基线 v${from} 必须早于当前版本 v${version}`)
   const history=fs.readdirSync(release).filter(name=>/^update-v\d+\.\d+\.\d+\.json$/.test(name))
   if(stat(path.join(release,'update.json')))history.push('update.json')
-  const previous=history.map(name=>{
+  const available=new Map()
+  let latest,current
+  for(const name of history){
     const file=regular(path.join(release,name))
     const item=verifyManifest(JSON.parse(fs.readFileSync(file,'utf8')),require(publicFile))
     if(item.from)throw Error('基线必须是完整包清单')
-    return item
-  }).filter(item=>requested?item.version===requested:compareVersions(item.version,version)<0)
-    .sort((a,b)=>compareVersions(b.version,a.version))[0]
-  if(!previous&&requested)throw Error('没有找到已签名的基线清单 v'+requested)
+    if(compareVersions(item.version,version)>=0)continue
+    if(name==='update.json')current=item
+    if(!available.has(item.version))available.set(item.version,item)
+    if(!latest||compareVersions(item.version,latest.version)>0)latest=item
+  }
+  const previous=[]
+  for(const from of requested){
+    const item=available.get(from)
+    if(!item)throw Error('没有找到已签名的基线清单 v'+from)
+    previous.push(item)
+  }
+  if(!requested.size&&latest)previous.push(latest)
+  // The verifier reads versioned manifests. Also preserve update.json when
+  // the caller only requested older baselines.
+  if(current){
+    const archive=path.join(release,`update-v${current.version}.json`)
+    if(!stat(archive))fs.writeFileSync(archive,JSON.stringify(current,null,2)+'\n',{flag:'wx'})
+  }
   return previous
 }
 
-async function buildDelta(stage,previous,full){
+async function buildDelta(stage,work,previous,full,tree){
   const from=previous.version,version=full.version
   // Read only the signed, previously distributed ZIP. Never use a working
   // installation, which may have local files or have been modified in place.
-  const work=path.join(stage,'base')
   fs.mkdirSync(work)
   const archive=path.join(work,'package.zip')
   fs.copyFileSync(regular(path.join(release,previous.file)),archive,fs.constants.COPYFILE_EXCL)
@@ -158,13 +174,9 @@ async function buildDelta(stage,previous,full){
   const base=await unpackRelease({work,manifest:previous})
   const file=deltaName(version,from),dest=path.join(stage,file)
   await createDelta({base,target:source,dest})
-  if(fs.statSync(dest).size>=full.size){
-    console.log('差分不小于完整包，仅发布完整包')
-    return []
-  }
-  const restored=path.join(stage,'restored')
+  if(fs.statSync(dest).size>=full.size)return []
+  const restored=path.join(work,'restored')
   await applyDelta({base,dest,root:restored})
-  const tree=await digestTree(source)
   if(await digestTree(restored)!==tree)throw Error('增量重建与目标程序不一致，已停止发布')
   const delta=await manifestFor(dest,version,file,{from,fullSha256:full.sha256,tree})
   const index=deltaIndex(from)
@@ -176,13 +188,19 @@ async function buildDelta(stage,previous,full){
 async function main(args) {
   if(process.platform!=='win32')throw Error('请在 Windows 上生成发布包')
   if(args.length===1&&args[0]==='--init')return initialize()
-  if(args.length&&!(args.length===2&&args[0]==='--from'))throw Error('用法：node tools/engine/publish.cjs [--init | --from x.y.z]')
+  const requested=new Set()
+  for(let i=0;i<args.length;i+=2){
+    const from=args[i+1]
+    if(args[i]!=='--from'||!versionPattern.test(from))throw Error('用法：node tools/engine/publish.cjs [--init | --from x.y.z [--from x.y.z ...]]')
+    if(requested.has(from))throw Error('重复的差分基线 v'+from)
+    requested.add(from)
+  }
   if(!stat(privateFile)||!stat(publicFile))throw Error('缺少签名密钥。仅首次发布时在组装前运行 node tools/engine/publish.cjs --init')
   directory(signing)
   regular(privateFile)
   regular(publicFile)
   const version=packageVersion()
-  const previous=previousRelease(version,args[1])
+  const baselines=previousReleases(version,requested)
   const file=`revar_forge-v${version}-windows-x64.zip`
   const stage=fs.mkdtempSync(path.join(release,'.publish-'))
   try {
@@ -191,11 +209,19 @@ async function main(args) {
     zip(archive)
     const manifest=await manifestFor(archive,version,file)
     fs.writeFileSync(json,JSON.stringify(manifest,null,2)+'\n')
-    const files=previous?await buildDelta(stage,previous,manifest):[]
-    if(previous){
-      const history=path.join(release,`update-v${previous.version}.json`)
-      if(!stat(history))fs.writeFileSync(history,JSON.stringify(previous,null,2)+'\n',{flag:'wx'})
-      if(files.length)await require('./verify-release.cjs').verify(previous.version,stage)
+    const files=[]
+    const tree=baselines.length?await digestTree(source):null
+    const work=path.join(stage,'base')
+    for(const previous of baselines){
+      const delta=await buildDelta(stage,work,previous,manifest,tree)
+      fs.rmSync(work,{recursive:true,force:true})
+      if(!delta.length){
+        if(baselines.length>1)throw Error(`v${previous.version} 差分不小于完整包，已停止发布`)
+        console.log('差分不小于完整包，仅发布完整包')
+        continue
+      }
+      await require('./verify-release.cjs').verify(previous.version,stage)
+      files.push(...delta)
     }
     for(const name of [file,...files,'update.json'])fs.renameSync(path.join(stage,name),path.join(release,name))
     console.log('已完成压缩和签名验证',path.join(release,file),path.join(release,'update.json'))

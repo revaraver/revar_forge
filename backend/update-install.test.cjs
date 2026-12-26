@@ -24,12 +24,14 @@ function release(dir,version){
   const revision='a'.repeat(40)
   write(join(dir,'package.json'),JSON.stringify({name:'revar_forge',version,main:'desktop.cjs',forgeChannel:'release'}))
   write(join(dir,'.forge-standalone'),revision+'\n')
-  write(join(dir,'runtime/lock.json'),JSON.stringify({revision,nodeSha256:sha('node')}))
+  const lock=join(dir,'runtime/lock.json')
   write(join(dir,'runtime/node/node.exe'),'node')
   write(join(dir,'resources/app/package.json'),JSON.stringify({name:'revar_forge',version,main:'launch.cjs'}))
   for(const name of ['revar_forge.exe','desktop.cjs','backend/locations.cjs','resources/app/launch.cjs','dist-v2/index.html','runtime/omp/fomp.exe']){
     write(join(dir,name),version)
   }
+  fs.mkdirSync(join(dir,'plugins'))
+  write(lock,JSON.stringify({revision,nodeSha256:sha('node'),managedRoots:fs.readdirSync(dir)}))
 }
 async function fixture(t){
   const base=fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(),'forge-update-')))
@@ -111,6 +113,85 @@ test('整目录切换，原路径重启并保留上一版与外置用户数据',
   assert(result(plan).message.includes(previous))
 })
 
+const extraDir='revar_forge-magpie-plugins-v0.3.2-r2'
+for(const behavior of ['mount','exit'])test('保留根目录外加文件、插件包和嵌套数据 '+behavior,async t=>{
+  const plan=await fixture(t)
+  const names=[extraDir+'/adapter/data/settings.json','我的笔记.txt','workspace/logs/file.log']
+  for(const name of names)write(join(plan.root,name),name)
+  fs.mkdirSync(join(plan.root,'空目录'))
+  const identity=fs.statSync(join(plan.root,extraDir),{bigint:true}).ino
+  const previous=await switchClient(plan,behavior)
+  if(behavior==='exit'){
+    original(plan)
+    assert.equal(await digestTree(plan.stage),plan.digest)
+  }else{
+    assert.equal(version(plan.root),'0.4.0')
+    assert.equal(version(previous),'0.3.0')
+    assert(!fs.existsSync(join(previous,extraDir)))
+  }
+  assert.equal(fs.statSync(join(plan.root,extraDir),{bigint:true}).ino,identity)
+  assert(fs.statSync(join(plan.root,'空目录')).isDirectory())
+  for(const name of names)assert.equal(fs.readFileSync(join(plan.root,name),'utf8'),name)
+})
+
+test('新版新增同名目录保留旧文件并告知备份位置',async t=>{
+  const plan=await fixture(t)
+  write(join(plan.root,'assets'),'私人文件')
+  write(join(plan.stage,'assets/app.txt'),'新版')
+  plan.digest=await digestTree(plan.stage)
+  const previous=await switchClient(plan)
+  assert.equal(fs.readFileSync(join(previous,'assets'),'utf8'),'私人文件')
+  assert.equal(fs.readFileSync(join(plan.root,'assets/app.txt'),'utf8'),'新版')
+  assert(result(plan).message.includes(previous))
+  assert.match(result(plan).message,/同名.*assets/)
+})
+
+test('Windows 暂时拒绝原目录改名后可继续安装，额外目录原位保留',async t=>{
+  const plan=await fixture(t)
+  write(join(plan.root,extraDir,'note'),'保留')
+  const rename=fs.renameSync
+  let busy=true
+  t.mock.method(fs,'renameSync',(from,to)=>{
+    if(from===plan.root&&busy){
+      busy=false
+      throw Object.assign(Error('in use'),{code:'EPERM',syscall:'rename'})
+    }
+    return rename(from,to)
+  })
+  const previous=await switchClient(plan)
+  assert.equal(version(previous),'0.3.0')
+  assert.equal(version(plan.root),'0.4.0')
+  assert.equal(fs.readFileSync(join(plan.root,extraDir,'note'),'utf8'),'保留')
+})
+
+test('短暂等待时新后台出现则停止切换',async t=>{
+  const plan=await fixture(t),rename=fs.renameSync
+  t.mock.method(fs,'renameSync',(from,to)=>{
+    if(from===plan.root){
+      write(join(plan.dataDir,'broker.json'),'active')
+      throw Object.assign(Error('in use'),{code:'EBUSY',syscall:'rename'})
+    }
+    return rename(from,to)
+  })
+  assert.equal(await switchClient(plan),null)
+  assert.equal(version(plan.root),'0.3.0')
+  assert.match(result(plan).message,/后台/)
+})
+
+test('保留过程中有文件被占用时撤回已迁移项',async t=>{
+  const plan=await fixture(t)
+  for(const name of ['a.txt','b.txt'])write(join(plan.root,name),name)
+  const rename=fs.renameSync
+  t.mock.method(fs,'renameSync',(from,to)=>{
+    if(to===join(plan.root,'b.txt'))throw Error('占用 b.txt')
+    return rename(from,to)
+  })
+  await switchClient(plan)
+  original(plan)
+  assert.match(result(plan).message,/占用 b.txt/)
+  for(const name of ['a.txt','b.txt'])assert.equal(fs.readFileSync(join(plan.root,name),'utf8'),name)
+  assert.equal(await digestTree(plan.stage),plan.digest)
+})
 test('新客户端无法创建进程时恢复原路径，不依赖子进程退出事件',async t=>{
   const plan=await fixture(t)
   await switchClient(plan,'missing')
@@ -167,7 +248,7 @@ test('交接拒绝伪造清单、非固定 Node、开发目录及内置或联接
   write(node,'modified')
   await assert.rejects(handoff(plan),/固定 Node/)
   assert(!fs.existsSync(join(plan.work,'node.exe')))
-  for(const name of ['.git','revar_forge-data','workspace','plugins/extra/data','用户资料']){
+  for(const name of ['.git','revar_forge-data','.forge-update','plugins/extra/data']){
     const dir=join(plan.root,name)
     fs.mkdirSync(dir,{recursive:true})
     await assert.rejects(handoff(plan),/源码|用户数据|未识别/)

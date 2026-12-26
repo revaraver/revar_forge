@@ -719,6 +719,7 @@ THE SOFTWARE.
 \`\`\`
 `
 
+module.exports = {generate}
 if (require.main === module) {
   try {
     if (process.argv.length !== 3 || !process.argv[2]) throw Error('用法：node tools/engine/third-party.cjs <输出目录>')

@@ -55,14 +55,18 @@ async function hashFile(file){
   return hash.digest('hex')
 }
 const privateName=/^(?:\.git|\.omp|\.forge-update|revar_forge-data|data|home|workspace|backups|broker\.json|desktop-options\.json|.*\.sqlite(?:-wal|-shm)?)$/i
-function* entries(root,dir=''){
+function* entries(root,dir='',managed){
   for(const name of fs.readdirSync(join(root,dir)).sort()){
     const rel=join(dir,name),file=join(root,rel)
-    if(privateName.test(name))throw Error('程序目录含源码、待切换版本或用户数据 '+rel)
+    const extra=managed && !managed.has(name.toLowerCase())
+    if(extra ? /^(?:\.git|\.omp|\.forge-update|revar_forge-data)$/i.test(name) : privateName.test(name)){
+      throw Error('程序目录含源码、待切换版本或用户数据 '+rel)
+    }
     const s=stat(file)
     if(!s.isDirectory()&&(!s.isFile()||s.nlink!==1n))throw Error('程序目录含链接或特殊文件 '+rel)
-    yield {file,rel,s}
-    if(s.isDirectory())yield* entries(root,rel)
+    yield {file,rel,s,extra}
+    // Only inspect managed contents. Move extra directories as opaque siblings.
+    if(!extra&&s.isDirectory())yield* entries(root,rel)
   }
 }
 async function digestTree(root){
@@ -87,7 +91,7 @@ function checkPackage(dir,version){
   const pkg=JSON.parse(read(join(dir,'package.json'))),lock=JSON.parse(read(join(dir,'runtime/lock.json')))
   if(pkg.name!=='revar_forge'||pkg.forgeChannel!=='release'||!pkg.version||(version&&pkg.version!==version)||
     !lock.revision||read(join(dir,'.forge-standalone')).trim()!==lock.revision)throw Error('只允许更新独立正式版程序目录')
-  return {nodeSha256:lock.nodeSha256,version:pkg.version}
+  return {nodeSha256:lock.nodeSha256,version:pkg.version,managedRoots:lock.managedRoots}
 }
 function checkPaths({root,work,dataDir}){
   const profile=path.dirname(dataDir)
@@ -103,16 +107,17 @@ function prepare(plan){
   const {root,work,dataDir,manifest}=plan,stage=join(work,'revar_forge')
   const ids=checkPaths(plan)
   if(exists(join(dataDir,'broker.json')))throw new Occupied('后台尚未退出')
-  for(const {rel,s} of entries(root)){
-    if(s.isDirectory()&&!rel.includes(path.sep)&&!/^(?:artwork|backend|dist-v2|locales|node_modules|plugins|resources|runtime|src)$/i.test(rel)){
-      throw Error('程序目录含未识别的目录，请先移出 '+rel)
-    }
-  }
   const current=checkPackage(root)
+  if(!Array.isArray(current.managedRoots)||!current.managedRoots.includes('revar_forge.exe'))throw Error('原程序文件清单缺失或已损坏')
+  const managed=new Set(current.managedRoots.map(name=>name.toLowerCase()))
+  const extras=[]
+  for(const {rel,s,extra} of entries(root,'',managed)){
+    if(extra)extras.push({name:rel,identity:id(s)})
+  }
   ids.stage=directory(stage)
   ids.zip=stamp(regular(join(work,'package.zip')))
   checkPackage(stage,manifest.version)
-  return {ids,...current}
+  return {ids,nodeSha256:current.nodeSha256,version:current.version,extras}
 }
 class Occupied extends Error{}
 function occupied(dataDir){
@@ -171,17 +176,23 @@ function move(from,to,expected){
   if(exists(to))throw Error('更新目标已被占用 '+to)
   fs.renameSync(from,to)
 }
-// A failed Windows launch can leave the image handle open briefly after exit.
-// Retry only rollback renames, never replace an occupied destination.
-async function restore(from,to,expected,dataDir){
-  const end=performance.now()+3000
+// Windows can retain image handles briefly after either client exits.
+async function switchDirectory(from,to,expected,checkIdle){
+  const end=performance.now()+8000
   for(;;){
-    if(dataDir)idle(dataDir)
+    checkIdle?.()
     try{return move(from,to,expected)}catch(error){
-      if(!['EBUSY','EPERM','EACCES'].includes(error.code)||performance.now()>=end)throw error
-      await delay(100)
+      if(error.syscall!=='rename'||!['EBUSY','EPERM','EACCES'].includes(error.code))throw error
+      if(performance.now()>=end)throw Error(`无法重命名 ${from}（${error.code}）。请关闭占用该目录的程序或终端，并检查文件夹修改权限。`)
+      await delay(200)
     }
   }
+}
+function moveExtra(from,to,{name,identity}){
+  const source=join(from,name),target=join(to,name)
+  unchanged(id(stat(source)),identity)
+  if(exists(target))throw Error('文件已存在，未覆盖 '+target)
+  fs.renameSync(source,target)
 }
 async function install(plan,{start=spawn,timeout=60000,lockId}={}){
   const {root,work,dataDir,ids,manifest}=plan,stage=join(work,'revar_forge'),zip=join(work,'package.zip')
@@ -191,6 +202,7 @@ async function install(plan,{start=spawn,timeout=60000,lockId}={}){
     if(lockId)unchanged(directory(root+'.update.lock'),lockId)
   }
   let saved=false,switched=false,child
+  const moved=[],conflicts=[]
   try{
     checkIdle()
     const archive=regular(zip)
@@ -198,13 +210,20 @@ async function install(plan,{start=spawn,timeout=60000,lockId}={}){
     unchanged(archive.size,BigInt(manifest.size))
     unchanged(await hashFile(zip),manifest.sha256)
     unchanged(await digestTree(stage),plan.digest)
-    unchanged(prepare(plan).ids,ids)
-    checkIdle()
-    move(root,previous,ids.root)
+    // Collect the latest extras after the desktop exits. Never add them to
+    // the signed staging tree or trust file paths from the handoff message.
+    const current=prepare(plan)
+    unchanged(current.ids,ids)
+    await switchDirectory(root,previous,ids.root,checkIdle)
     saved=true
-    checkIdle()
-    move(stage,root,ids.stage)
+    await switchDirectory(stage,root,ids.stage,checkIdle)
     switched=true
+    checkIdle()
+    for(const item of current.extras){
+      if(exists(join(root,item.name))){conflicts.push(item.name);continue}
+      moveExtra(previous,root,item)
+      moved.push(item)
+    }
     checkIdle()
     child=launch(plan,start,token)
     await once(child,'spawn')
@@ -217,9 +236,15 @@ async function install(plan,{start=spawn,timeout=60000,lockId}={}){
       if(switched){
         // No UI acknowledgement is not evidence that a running client has exited.
         if(child?.pid&&alive(child.pid))throw Error('新版仍在运行，未移动使用中的目录')
-        await restore(root,stage,ids.stage,dataDir)
+        checkIdle()
+        while(moved.length){
+          moveExtra(root,previous,moved.at(-1))
+          moved.pop()
+        }
+        await switchDirectory(root,stage,ids.stage,checkIdle)
       }
-      if(saved)await restore(previous,root,ids.root)
+      // Once the installation path is empty always put the original back.
+      if(saved)await switchDirectory(previous,root,ids.root)
       unchanged(directory(root),ids.root)
       unchanged(stamp(regular(join(root,'revar_forge.exe'))),ids.exe)
       message+='。已保留原版本。'
@@ -236,7 +261,8 @@ async function install(plan,{start=spawn,timeout=60000,lockId}={}){
     }
     return null
   }
-  report(plan,true,`已安装 ${manifest.version}。上一版保留在 ${previous}`)
+  const notice=conflicts.length?`。以下同名项的原件保留在上一版目录中：${conflicts.join('、')}`:''
+  report(plan,true,`已安装 ${manifest.version}。上一版保留在 ${previous}${notice}`)
   return previous
 }
 

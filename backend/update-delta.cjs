@@ -68,14 +68,18 @@ function regular(stat, limit = MAX_TREE) {
   return Number(stat.size)
 }
 
-async function inventory(root, signal) {
+async function inventory(root, signal, managedRoots) {
   await directory(root)
+  if (managedRoots !== undefined && !Array.isArray(managedRoots)) throw Error('受管路径清单不合法')
   const entries = new Map(), add = treeValidator()
-  async function walk(dir, prefix) {
-    const names = await fs.readdir(dir)
+  async function walk(dir, prefix, roots) {
+    // A packaged baseline supplies the entire top level. Never enumerate user entries.
+    const names = roots ?? await fs.readdir(dir)
     if (names.length + entries.size > MAX_ENTRIES) throw Error('增量更新文件过多')
-    for (const part of names.sort()) {
+    if (!roots) names.sort()
+    for (const part of names) {
       signal?.throwIfAborted()
+      if (roots && (typeof part !== 'string' || !validPart(part))) throw Error('受管路径不合法')
       const file = path.join(dir, part), name = prefix + part
       const stat = await fs.lstat(file, { bigint: true })
       const size = stat.isDirectory() ? DIRECTORY : regular(stat, MAX_FILE)
@@ -84,7 +88,7 @@ async function inventory(root, signal) {
       if (size === DIRECTORY) await walk(file, name + '/')
     }
   }
-  await walk(root, '')
+  await walk(root, '', managedRoots)
   return entries
 }
 
@@ -266,7 +270,7 @@ async function restore(delta, work, previous, root) {
   work.signal?.throwIfAborted()
 }
 
-async function applyDelta({ base, dest, root, signal }) {
+async function applyDelta({ base, dest, root, signal, managedRoots }) {
   signal?.throwIfAborted()
   base = path.resolve(base)
   dest = path.resolve(dest)
@@ -277,7 +281,7 @@ async function applyDelta({ base, dest, root, signal }) {
   const stat = await fs.lstat(dest, { bigint: true })
   const end = regular(stat)
   if (end < HEADER) throw Error('增量包大小无效')
-  const previous = await inventory(base, signal)
+  const previous = await inventory(base, signal, managedRoots)
   signal?.throwIfAborted()
   await fs.mkdir(root, { mode: 0o700 })
   try {
