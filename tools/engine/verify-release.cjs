@@ -24,6 +24,9 @@ async function unpack(tmp,dir,manifest,unpacker){
 
 async function verifyPair(from,stage){
   const full=signed(stage,'update.json')
+  const described=signed(stage,'update-v2.json')
+  assert.equal(described.notes,fs.readFileSync(join(__dirname,'../../src/release-notes.txt'),'utf8').replace(/\r\n?/g,'\n').trim())
+  assert.deepEqual({...described,notes:undefined,signature:full.signature},{...full,notes:undefined})
   assert(compareVersions(full.version,from)>0,'指定要检查的旧版本号，例如 0.3.1')
   const old=signed(releases,`update-v${from}.json`),delta=signed(stage,deltaIndex(from))
   assert.equal(old.version,from)
@@ -59,7 +62,7 @@ async function verifyPair(from,stage){
     for(const [file,text] of originals)fs.writeFileSync(file,text)
     const repo='https://github.com/revaraver/revar_forge/releases'
     const base=`${repo}/download/v${full.version}/`
-    const files=['update.json',deltaIndex(from),delta.file]
+    const files=[compareVersions(from,'0.4.1')>=0?'update-v2.json':'update.json',deltaIndex(from),delta.file]
     let installed
     const helper=require(join(root,'backend/update-helper.cjs'))
     const update=require(join(root,'backend/client-update.cjs'))({root,dataDir,notify(){},

@@ -8,41 +8,19 @@ const {downloadSteps,rebuild,cachedBase}=require('./update-stage.cjs')
 const {unpackRelease}=require('./update-unpack.cjs')
 const {digestTree,handoff}=require('./update-install.cjs')
 
-// Release prose is optional, unsigned display text. Never attach it to a manifest.
-const maxResponse=512*1024,maxNotes=4000
 const routeSize=steps=>steps.reduce((n,m)=>n+m.size,0)
-async function readNotes(fetch,{version,commit},signal){
-  const tag=commit?'nightly':`v${version}`,url=`https://api.github.com/repos/revaraver/revar_forge/releases/tags/${tag}`
-  const response=await fetch(url,{signal,credentials:'omit',redirect:'manual',referrerPolicy:'no-referrer',
-    cache:'no-store',bypassCustomProtocolHandlers:true,headers:{'User-Agent':'revar_forge',Accept:'application/vnd.github+json'}})
-  const reader=response.body?.getReader()
-  if(!reader)return null
-  try{
-    if(response.status!==200||response.redirected||(response.url&&response.url!==url)||
-      Number(response.headers.get('content-length'))>maxResponse)return null
-    const decoder=new TextDecoder('utf-8',{fatal:true})
-    let text='',bytes=0
-    for(;;){
-      signal.throwIfAborted()
-      const {done,value}=await reader.read()
-      if(done)break
-      bytes+=value.byteLength
-      if(bytes>maxResponse)return null
-      text+=decoder.decode(value,{stream:true})
-    }
-    const data=JSON.parse(text+decoder.decode())
-    if(data?.tag_name!==tag||data.draft||typeof data.body!=='string')return null
-    // The nightly tag can move while this client is reviewing a signed update.
-    if(commit?data.prerelease!==true||data.name!==`Nightly v${version}`:data.prerelease)return null
-    const body=data.body.replace(/\r\n?/g,'\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'').trim()
-    if(!body)return null
-    let end=0,count=0
-    for(const char of body){
-      if(++count>maxNotes)return {version,body:body.slice(0,end),truncated:true}
-      end+=char.length
-    }
-    return {version,body,truncated:false}
-  }finally{reader.cancel().catch(()=>{})}
+// Published before signed prose. Keep the historical highlights available offline.
+const legacyNotes={
+  '0.4.0':'Stable 与 Nightly 双通道、版本管理和链式增量更新。默认普通权限启动，安装时按需提权。',
+  '0.3.8':'对话分叉节省空间、数据库一键优化与启动保护。此版本要求管理员权限。',
+  '0.3.7':'Windows 原生管理员启动、压缩优化与回复回退。',
+  '0.3.6':'手动压缩后可立即查看完整上下文。',
+  '0.3.5':'按用途单独设置模型思考强度。',
+  '0.3.4':'更新时保留用户放在程序目录的文件和文件夹。',
+  '0.3.3':'支持从 v0.3.2 下载增量更新。',
+  '0.3.2':'可为当前 Windows 用户注册 rf 和 fomp 命令。',
+  '0.3.1':'通过正式版附件链接识别新版本，减少 GitHub 匿名接口限流影响。',
+  '0.3.0':'支持从 OMP、Antigravity 和 Hermes 继续对话。'
 }
 
 async function installedRoots(root){
@@ -65,21 +43,20 @@ async function installedRoots(root){
 module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,reveal,
   publicKey=require('./update-key.cjs'),nightlyKey,unpack=unpackRelease,digest=digestTree,install=handoff,
   list=listReleases,permissions=require('./process-permissions.cjs')}){
-  const {version:current,forgeChannel,forgeBase}=require(path.join(root,'package.json'))
+  const {version:current,forgeChannel,forgeBase,forgeNotes}=require(path.join(root,'package.json'))
   const release=forgeChannel==='release'&&fs.existsSync(path.join(root,'.forge-standalone'))&&
     !fs.existsSync(path.join(root,'.git'))&&path.basename(root)!=='.forge-runtime-standalone'
   const currentBase=nightlyBase(current)
   // A Nightly tree cannot seed any stable delta, including one from its own base.
   const stableCurrent=currentBase?'0.0.0':current,allowBase=release&&!currentBase
   const canRestore=version=>release&&currentBase===version&&forgeBase===version
-  const info={current,release,root,currentBase}
+  const info={current,release,root,currentBase,currentNotes:forgeNotes}
   const settings=path.join(dataDir,'client-update-channel.json')
   let channel='stable'
   try{
     if(JSON.parse(fs.readFileSync(settings,'utf8'))?.channel==='nightly')channel='nightly'
   }catch(error){if(error.code!=='ENOENT')console.warn('无法读取更新通道，已使用 Stable')}
   let manifest,full,transfer,staged,saved,handedOff=false
-  let notes,notesController
   let catalog,steps,hasFull,partial,baseCached,closed=false
   let state={...info,channel,stage:'idle'}
   function changeChannel(next){
@@ -103,8 +80,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
   function clearSelection(){
     clearPartial()
     if(staged)fs.rmSync(staged.work,{recursive:true,force:true})
-    notesController?.abort()
-    staged=full=manifest=saved=steps=notes=null
+    staged=full=manifest=saved=steps=null
     hasFull=baseCached=false
   }
   async function versions(signal){
@@ -191,13 +167,9 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     if(action==='status')return status()
     if(action==='notes'){
       if(!manifest)return null
-      if(!notes){
-        notesController=new AbortController()
-        const signal=AbortSignal.any([notesController.signal,AbortSignal.timeout(4000)])
-        notes=Promise.race([readNotes(fetch,manifest,signal),
-          new Promise(resolve=>signal.addEventListener('abort',()=>resolve(null),{once:true}))]).catch(()=>null)
-      }
-      return notes
+      const {version}=manifest
+      const body=manifest.notes??(full?.version===version?full.notes:undefined)
+      return {version,body:body??legacyNotes[version],signed:!!body}
     }
     if(action==='cancel'&&transfer&&['checking','downloading','unpacking'].includes(state.stage)){
       transfer.abort()
@@ -325,7 +297,6 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     closed=true
     transfer?.abort()
     clearPartial()
-    notesController?.abort()
     if(!handedOff&&staged)fs.rmSync(staged.work,{recursive:true,force:true})
   }
   function target(){

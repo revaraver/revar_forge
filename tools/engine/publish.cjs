@@ -123,8 +123,11 @@ async function manifestFor(archive,version,file,extra={}) {
     size+=chunk.length
   }
   const sha256=hash.digest('hex')
-  const fields={version,file,size,sha256,...extra}
-  const base=file===BASE_FILE
+  return signFields({version,file,size,sha256,...extra})
+}
+
+function signFields(fields) {
+  const base=fields.file===BASE_FILE
   const message=base?baseBytes(fields):signedBytes(fields)
   const der=dpapi('Unprotect',fs.readFileSync(privateFile))
   try {
@@ -223,11 +226,14 @@ async function main(args) {
     zip(archive)
     const manifest=await manifestFor(archive,version,file)
     fs.writeFileSync(json,JSON.stringify(manifest,null,2)+'\n')
+    const notes=fs.readFileSync(path.join(root,'src/release-notes.txt'),'utf8').replace(/\r\n?/g,'\n').trim()
+    const described=signFields({...manifest,notes})
+    fs.writeFileSync(path.join(stage,'update-v2.json'),JSON.stringify(described,null,2)+'\n')
     const base=path.join(stage,BASE_FILE)
     execFileSync(process.execPath,[path.join(__dirname,'nightly.cjs'),'base',source,base],{windowsHide:true,stdio:'inherit'})
     const baseline=await manifestFor(base,version,BASE_FILE)
     fs.writeFileSync(path.join(stage,'nightly-base.json'),JSON.stringify(baseline,null,2)+'\n')
-    const files=[BASE_FILE,'nightly-base.json']
+    const files=['update-v2.json',BASE_FILE,'nightly-base.json']
     const tree=baselines.length?await digestTree(source):null
     if(baselines.length===1){
       const delta=await verifyBaseline(stage,baselines[0],manifest,tree)

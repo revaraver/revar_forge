@@ -10,7 +10,7 @@ const releases = 'https://github.com/revaraver/revar_forge/releases'
 const latest = `${releases}/latest/download/update.json`
 const nextVersion = version.replace(/\d+$/,patch=>String(Number(patch)+1))
 const nightlyVersion = `${nextVersion}-nightly.42`, nightlyCommit = 'd'.repeat(40)
-const nightlyURL = `${releases}/download/nightly/nightly.json`
+const nightlyURL = `${releases}/download/nightly/nightly-v2.json`
 const api = 'https://api.github.com/repos/revaraver/revar_forge/releases'
 const catalogURL = `${api}?per_page=100&page=1`
 const legacy = '0.3.8', anchor = '0.3.7'
@@ -54,16 +54,14 @@ function signedManifests(root) {
   const nightlyKey = generateKeyPairSync('ed25519')
   require.cache[require.resolve(path.join(root,'backend/nightly-key.cjs'))] = {loaded:true,exports:nightlyKey.publicKey}
   const nightly = {version:nightlyVersion,from:version,file:`revar_forge-v${nightlyVersion}-windows-x64.delta`,
-    size:256*1024,sha256:'e'.repeat(64),commit:nightlyCommit,baseSha256:'f'.repeat(64),baseSize:512*1024}
+    size:256*1024,sha256:'e'.repeat(64),commit:nightlyCommit,baseSha256:'f'.repeat(64),baseSize:512*1024,notes:'Nightly 更新说明正文'}
   responses.set(nightlyURL,Buffer.from(JSON.stringify({...nightly,
     signature:sign(null,nightlyBytes(nightly),nightlyKey.privateKey).toString('base64')})))
-  responses.set(`${api}/tags/nightly`,Buffer.from(JSON.stringify({tag_name:'nightly',prerelease:true,
-    name:`Nightly v${nightlyVersion}`,body:'Nightly 更新说明正文'})))
   function release(target,from,zip=true) {
     const url = `${releases}/download/v${target}`
     const full = {version:target,file:packageName(target),size:128.5*1024**2,sha256:'a'.repeat(64)}
     responses.set(`${url}/update.json`,signed(full))
-    responses.set(`${api}/tags/v${target}`,Buffer.from(JSON.stringify({tag_name:`v${target}`,body:notesBody})))
+    responses.set(`${url}/update-v2.json`,signed({...full,notes:notesBody}))
     const names = ['update.json']
     if(zip) names.push(full.file)
     if(from){
@@ -210,12 +208,12 @@ async function check(channel) {
         await action.waitFor()
         assert(await action.isEnabled(),`${name}按钮应可用`)
       }
-      const onlineNotes = panel.locator('details').filter({hasText:`v${nextVersion} 更新说明 · GitHub`})
+      const onlineNotes = panel.locator('details').filter({hasText:`v${nextVersion} 更新说明 · 签名已验证`})
       await onlineNotes.getByText('修复下载问题',{exact:false}).waitFor()
       assert.equal(await onlineNotes.locator('div').innerText(),notesBody)
       assert.equal(await onlineNotes.locator('a,img').count(),0)
-      assert.deepEqual(await requests(),[latest,latest,`${releases}/download/v${nextVersion}/update.json`,
-        catalogURL,`${releases}/download/v${nextVersion}/delta-v${version}.json`,`${api}/tags/v${nextVersion}`])
+      assert.deepEqual(await requests(),[latest,latest,`${releases}/download/v${nextVersion}/update-v2.json`,
+        catalogURL,`${releases}/download/v${nextVersion}/delta-v${version}.json`])
     }else{
       await panel.getByText(root,{exact:true}).waitFor()
     }
@@ -227,7 +225,7 @@ async function check(channel) {
     assert.equal(await select(anchor).isDisabled(),channel==='release')
     await select(legacy).click()
     await panel.getByText(`重建路径：v${anchor} → v${legacy}`,{exact:true}).waitFor()
-    await panel.locator('details').filter({hasText:`v${legacy} 更新说明 · GitHub`}).getByText('修复下载问题',{exact:false}).waitFor()
+    await panel.locator('details').filter({hasText:`v${legacy} 更新说明 · 历史摘要`}).getByText('对话分叉',{exact:false}).waitFor()
     assert(await select(legacy).isDisabled())
     assert.equal(await row.getByRole('button',{name:/完整包/}).count(),0)
     assert(await button(row,channel==='release'?'下载增量更新':'另存独立版').isEnabled())
@@ -236,7 +234,7 @@ async function check(channel) {
     }else{
       await select(anchor).click()
       await button(row,'下载完整包 128.5 MiB').waitFor()
-      await panel.locator('details').filter({hasText:`v${anchor} 更新说明 · GitHub`}).getByText('修复下载问题',{exact:false}).waitFor()
+      await panel.locator('details').filter({hasText:`v${anchor} 更新说明 · 历史摘要`}).getByText('压缩优化',{exact:false}).waitFor()
       assert.equal(await row.getByRole('button',{name:/另存独立版|安装|重启/}).count(),0)
     }
     assert((await requests()).includes(catalogURL))
@@ -252,10 +250,11 @@ async function check(channel) {
     await panel.getByText('Nightly 更新说明正文',{exact:true}).waitFor()
     assert(await button(row,channel==='release'?'下载 Nightly':'另存独立版').isEnabled())
     assert.equal(await row.getByRole('button',{name:/完整包|安装|重启/}).count(),0)
-    assert.deepEqual((await requests()).slice(before.length),channel==='release'?[nightlyURL,`${api}/tags/nightly`]:
-      [nightlyURL,catalogURL,`${releases}/download/v${version}/update.json`,`${api}/tags/nightly`])
+    const index = version==='0.4.0'?'update.json':'update-v2.json'
+    assert.deepEqual((await requests()).slice(before.length),channel==='release'?[nightlyURL]:
+      [nightlyURL,catalogURL,`${releases}/download/v${version}/${index}`])
     await select(nextVersion).click()
-    await panel.locator('details').filter({hasText:`v${nextVersion} 更新说明 · GitHub`}).getByText('修复下载问题',{exact:false}).waitFor()
+    await panel.locator('details').filter({hasText:`v${nextVersion} 更新说明 · 签名已验证`}).getByText('修复下载问题',{exact:false}).waitFor()
     assert.equal(await selector.inputValue(),'stable')
     assert.equal(await panel.getByText('Nightly 更新说明正文',{exact:true}).count(),0)
     assert.equal(await panel.locator('.pf-nightly-warning').count(),0)

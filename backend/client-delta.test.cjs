@@ -294,13 +294,13 @@ test('跨多次 Nightly 从正式基线重建，手动安装后可复用缓存�
   writeTree(root,nightly('0.4.1-nightly.2'));writeTree(target,{...business,...nightly(version)})
   await createDelta({base:stable,target,dest:join(tmp,file)})
   const base=fs.readFileSync(baseFile),bytes=fs.readFileSync(join(tmp,file)),key=crypto.generateKeyPairSync('ed25519')
-  const m={version,from,file,sha256:sha(bytes),size:bytes.length,baseSize:base.length,baseSha256:sha(base),commit:'a'.repeat(40)}
+  const m={version,from,file,sha256:sha(bytes),size:bytes.length,baseSize:base.length,baseSha256:sha(base),commit:'a'.repeat(40),notes:'独立补丁'}
   m.signature=crypto.sign(null,nightlyBytes(m),key.privateKey).toString('base64')
   const restore={version:from,file:BASE_FILE,sha256:sha(base),size:base.length}
   restore.signature=crypto.sign(null,baseBytes(restore),privateKey).toString('base64')
   const archive=Buffer.from(JSON.stringify(files)),full=sign({version:from,file:packageName(from),sha256:sha(archive),size:archive.length})
   const prefix=`${releases}/download/`,published=`${prefix}v${from}/`,url=prefix+'nightly/'
-  const assets=new Map([[url+'nightly.json',m],[url+file,bytes],[published+'update.json',full],
+  const assets=new Map([[url+'nightly-v2.json',m],[url+file,bytes],[published+'update.json',full],
     [published+'nightly-base.json',restore],[published+BASE_FILE,base]])
   const installs=[],requests=[]
   const options={dataDir,publicKey,nightlyKey:key.publicKey,notify(){},install:async plan=>installs.push(plan),fetch:async address=>{
@@ -324,5 +324,5 @@ test('跨多次 Nightly 从正式基线重建，手动安装后可复用缓存�
   assert.equal(restored.stage,'ready',restored.message);assert.equal(installs.length,1)
   await back.apply();back.close()
   assert.equal(installs[1].digest,original);assert.equal(installs[1].downgrade,true)
-  assert.deepEqual(requests,[url+'nightly.json',published+BASE_FILE,url+file,latest,published+'update.json',published+'nightly-base.json'])
+  assert.deepEqual(requests,[url+'nightly-v2.json',published+BASE_FILE,url+file,latest,published+'update.json',published+'nightly-base.json'])
 })

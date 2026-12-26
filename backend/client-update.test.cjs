@@ -83,73 +83,50 @@ test('禁止并行检查，取消检查后不残留可安装状态',async t=>{
   await assert.rejects(up.run('download'),/请先检查/)
 })
 
-const notesURL='https://api.github.com/repos/revaraver/revar_forge/releases/tags/v0.3.1'
-function withNotes(t,respond){
-  const {options,installs}=fixture(t),requests=[]
-  const up=createUpdate({...options,fetch:(url,opts)=>{
-    if(!url.startsWith('https://api.github.com/'))return options.fetch(url,opts)
-    requests.push({url,opts})
-    return respond(opts)
-  }})
-  return {up,requests,installs}
-}
-
-test('更新说明仅按已验签版本获取一次，保留换行，按码点截断，不进入交接清单',async t=>{
-  const body='中\r\n\u202e'+ '文'.repeat(3997)+'𠀀尾'
-  const {up,requests,installs}=withNotes(t,()=>Response.json({tag_name:'v0.3.1',body}))
+test('旧版离线显示历史摘要，说明不占用下载请求',async t=>{
+  const f=fixture(t),up=createUpdate(f.options)
   assert.equal(await up.run('notes'),null)
   await up.run('check')
-  assert.deepEqual(requests,[])
   const notes=await up.run('notes')
-  assert.deepEqual(notes,{version:'0.3.1',body:'中\n'+'文'.repeat(3997)+'𠀀',truncated:true})
-  assert.deepEqual(await up.run('notes'),notes)
-  assert.equal(requests.length,1)
-  const [{url,opts}]=requests
-  assert.equal(url,notesURL)
-  assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'manual')
+  assert.equal(notes.signed,false);assert.match(notes.body,/匿名接口/)
   assert.equal((await up.run('download')).stage,'ready')
   await up.apply();up.close()
-  assert.deepEqual(Object.keys(installs[0].manifest).sort(),['file','sha256','signature','size','version'])
+  assert.deepEqual(Object.keys(f.installs[0].manifest).sort(),['file','sha256','signature','size','version'])
 })
 
-test('跳转、错误版本、超长响应与限流均不影响下载',async t=>{
-  const responses=[Response.redirect('https://example.com/'),Response.json({tag_name:'v0.3.0',body:'错版'}),
-    Response.json({tag_name:'v0.3.1',body:'x'.repeat(512*1024)}),new Response(null,{status:429})]
-  const {up,requests}=withNotes(t,()=>responses.shift())
-  for(let i=0;i<4;i++){
-    assert.equal((await up.run('check')).stage,'available')
-    assert.equal(await up.run('notes'),null)
-  }
-  assert.equal(requests.length,4)
-  assert.equal((await up.run('download')).stage,'ready')
+test('正式版签名说明随清单到达，目录限流仍可显示增量目标的说明，拒绝替换正文',async t=>{
+  const version='0.4.1',from='0.4.0',f=fixture(t,true,{version,current:from})
+  const requests=[],notes='安装说明\n第二行𠀀'
+  const signed=m=>({...m,signature:crypto.sign(null,signedBytes(m),f.privateKey).toString('base64')})
+  const full=signed({version,file:f.file,size:f.zip.length,sha256:'a'.repeat(64),notes})
+  const delta=signed({version,from,file:deltaName(version,from),size:1,sha256:'b'.repeat(64),tree:'c'.repeat(64),fullSha256:full.sha256})
+  const up=createUpdate({...f.options,list:async()=>{throw Error('HTTP 403')},fetch:async url=>{
+    requests.push(url)
+    if(url===f.download+'/update-v2.json')return Response.json(full)
+    if(url===f.download+'/'+deltaIndex(from))return Response.json(delta)
+    return f.options.fetch(url)
+  }})
+  assert.equal((await up.run('check')).delta,true)
+  assert.deepEqual(await up.run('notes'),{version,body:notes,signed:true})
+  assert.equal(requests.length,3)
+  full.notes='篡改'
+  assert.match((await up.run('check')).message,/签名/)
+  assert.equal(await up.run('notes'),null)
   up.close()
-})
-
-test('获取说明不占用下载，关闭时中断未完成的说明请求',async t=>{
-  const {up,requests}=withNotes(t,()=>new Promise(()=>{}))
-  await up.run('check')
-  const pending=up.run('notes')
-  assert.equal((await up.run('download')).stage,'ready')
-  assert.equal(requests[0].opts.signal.aborted,false)
-  up.close()
-  assert.equal(requests[0].opts.signal.aborted,true)
-  assert.equal(await pending,null)
 })
 
 const from='0.4.0',version='0.4.1-nightly.12',prior='0.4.1-nightly.2'
-const nightlyURL='https://github.com/revaraver/revar_forge/releases/download/nightly/',index=nightlyURL+'nightly.json'
-const tag='https://api.github.com/repos/revaraver/revar_forge/releases/tags/nightly'
+const nightlyURL='https://github.com/revaraver/revar_forge/releases/download/nightly/',index=nightlyURL+'nightly-v2.json'
 const base=Buffer.from('business source'),baseSha256=crypto.createHash('sha256').update(base).digest('hex')
 function nightlyFixture(t,{current=from,forgeBase,release=true}={}){
   const f=fixture(t,release,{current,forgeBase,version:from}),requests=[]
   const key=crypto.generateKeyPairSync('ed25519')
   const m={version,from,file:`revar_forge-v${version}-windows-x64.delta`,size:128,sha256:'1'.repeat(64),
-    baseSize:base.length,baseSha256,commit:'a'.repeat(40)}
+    baseSize:base.length,baseSha256,commit:'a'.repeat(40),notes:'实验功能'}
   m.signature=crypto.sign(null,nightlyBytes(m),key.privateKey).toString('base64')
   const restore={version:from,file:BASE_FILE,size:base.length,sha256:baseSha256}
   restore.signature=crypto.sign(null,baseBytes(restore),f.privateKey).toString('base64')
-  const notes={tag_name:'nightly',prerelease:true,name:`Nightly v${version}`,body:'实验功能'}
-  const responses=new Map([[index,m],[tag,notes],[`${f.download}/nightly-base.json`,restore],[`${f.download}/${BASE_FILE}`,base]])
+  const responses=new Map([[index,m],[`${f.download}/nightly-base.json`,restore],[`${f.download}/${BASE_FILE}`,base]])
   const options={...f.options,nightlyKey:key.publicKey,fetch:async(url,opts)=>{
     requests.push(url)
     if(!responses.has(url))return f.options.fetch(url,opts)
@@ -159,7 +136,7 @@ function nightlyFixture(t,{current=from,forgeBase,release=true}={}){
   }}
   const up=createUpdate(options)
   t.after(()=>up.close())
-  return {...f,options,up,m,notes,responses,requests}
+  return {...f,options,up,m,responses,requests}
 }
 
 test('切换通道清除已暂存版本，保留用户数据并在重启后沿用选择',async t=>{
@@ -183,7 +160,7 @@ test('切换通道清除已暂存版本，保留用户数据并在重启后沿�
 })
 
 test('正式基线只需最新 Nightly 与首次基线缓存，滚动标签说明必须对应签名版本',async t=>{
-  const {up,requests,m,notes,options}=nightlyFixture(t)
+  const {up,requests,m,options}=nightlyFixture(t)
   await up.run('channel','nightly')
   const offer=await up.run('check')
   assert.deepEqual(requests,[index]);assert.deepEqual(offer.route,[version])
@@ -191,12 +168,14 @@ test('正式基线只需最新 Nightly 与首次基线缓存，滚动标签说�
   assert.equal(offer.base,from);assert.equal(offer.commit,m.commit)
   assert.equal(offer.hasFull,false)
   await assert.rejects(up.run('downloadFull'),/完整包/)
-  assert.deepEqual(await up.run('notes'),{version,body:notes.body,truncated:false})
-  assert.deepEqual(requests,[index,tag])
-  notes.name=`Nightly v${prior}`
+  assert.deepEqual(await up.run('notes'),{version,body:m.notes,signed:true})
+  assert.deepEqual(requests,[index])
   fs.writeFileSync(path.join(options.dataDir,`nightly-base-${baseSha256}.delta`),base)
   const cached=await up.run('check')
   assert.equal(cached.baseCached,true);assert.equal(cached.size,m.size)
+  assert.deepEqual(await up.run('notes'),{version,body:m.notes,signed:true})
+  m.notes='新标签的正文'
+  assert.match((await up.run('check')).message,/签名/)
   assert.equal(await up.run('notes'),null)
   await up.run('channel','stable')
   assert.equal(await up.run('notes'),null)

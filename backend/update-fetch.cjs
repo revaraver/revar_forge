@@ -48,14 +48,22 @@ const deltaIndex = from => `delta-v${from}.json`
 
 // update.json stays byte-compatible with older clients. The separate signature
 // also binds a delta to its base, the full release and the reconstructed tree.
-function signedBytes({version, file, size, sha256, from, fullSha256, tree}) {
+function signedBytes({version, file, size, sha256, from, fullSha256, tree, notes}) {
   const fields = [version, file, size, sha256]
+  if (notes !== undefined && from === undefined) return Buffer.from(JSON.stringify(['forge-release-v2', ...fields, notes]))
   return Buffer.from(JSON.stringify(from === undefined ? fields : ['forge-delta-v1', from, fullSha256, tree, ...fields]))
+}
+
+function hasNotes(m) {
+  if (m?.notes === undefined) return false
+  if (typeof m.notes !== 'string' || !m.notes.trim() || /[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(m.notes) ||
+      Buffer.byteLength(JSON.stringify(m.notes)) > 12 * 1024) throw Error('更新说明格式无效，请联系发布者重新生成签名清单')
+  return true
 }
 
 function verifyManifest(manifest, publicKey) {
   const delta = manifest?.from !== undefined
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || Object.keys(manifest).length !== (delta ? 8 : 5)) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || Object.keys(manifest).length !== (delta ? 8 : hasNotes(manifest) ? 6 : 5)) {
     throw Error('更新清单格式无效')
   }
   const { version, file, from, fullSha256, tree } = manifest
@@ -87,13 +95,15 @@ function authenticate(manifest, publicKey, message) {
 
 const BASE_FILE = 'nightly-base.delta'
 const NIGHTLY = `${RELEASES}/download/nightly/`
-const nightlyBytes = ({version, from, file, size, sha256, baseSha256, baseSize, commit}) =>
-  Buffer.from(JSON.stringify(['forge-nightly-v1', version, from, file, size, sha256, baseSha256, baseSize, commit]))
+function nightlyBytes({version, from, file, size, sha256, baseSha256, baseSize, commit, notes}) {
+  const fields = [version, from, file, size, sha256, baseSha256, baseSize, commit]
+  return Buffer.from(JSON.stringify(notes === undefined ? ['forge-nightly-v1', ...fields] : ['forge-nightly-v2', ...fields, notes]))
+}
 const baseBytes = ({version, file, size, sha256}) =>
   Buffer.from(JSON.stringify(['forge-nightly-base-v1', version, file, size, sha256]))
 
 function verifyNightly(m, key = require('./nightly-key.cjs')) {
-  if (!m || Object.keys(m).length !== 9 || !isVersion(m.from) || nightlyBase(m.version) !== m.from ||
+  if (!m || Object.keys(m).length !== (hasNotes(m) ? 10 : 9) || !isVersion(m.from) || nightlyBase(m.version) !== m.from ||
       m.file !== `revar_forge-v${m.version}-windows-x64.delta` ||
       !Number.isSafeInteger(m.baseSize) || m.baseSize <= 0 || m.baseSize > MAX_PACKAGE ||
       typeof m.baseSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(m.baseSha256) ||
@@ -112,7 +122,8 @@ function verifyStep(m, publicKey, nightlyKey) {
 }
 
 async function fetchNightly({fetch = globalThis.fetch, signal, nightlyKey} = {}) {
-  const m = await receive(NIGHTLY + 'nightly.json', {fetch, signal, optional:true})
+  const m = await receive(NIGHTLY + 'nightly-v2.json', {fetch, signal, optional:true})
+  if (m && !hasNotes(m)) throw Error('Nightly 清单缺少更新说明，请稍后重新检查')
   return m && verifyNightly(m, nightlyKey)
 }
 
@@ -299,8 +310,10 @@ async function checkRelease({ current, publicKey, fetch = globalThis.fetch, sign
 
 async function fetchRelease({ version, publicKey, fetch = globalThis.fetch, signal }) {
   versionParts(version)
-  const manifest = await receive(assetURL(version, 'update.json'), { fetch, signal })
+  const modern = compareVersions(version, '0.4.1') >= 0
+  const manifest = await receive(assetURL(version, modern ? 'update-v2.json' : 'update.json'), { fetch, signal })
   verifyManifest(manifest, publicKey)
+  if (modern && !hasNotes(manifest)) throw Error('正式版清单缺少更新说明，请稍后重新检查')
   if (manifest.version !== version || manifest.from !== undefined) throw Error('更新清单与 GitHub 发布版本不一致')
   return manifest
 }

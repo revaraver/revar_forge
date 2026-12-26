@@ -13,7 +13,7 @@ const version='0.4.1-nightly.101',from='0.4.0'
 const input=Buffer.from('Stable business files'),patch=Buffer.from('Independent preview')
 const base=signed(stable,baseBytes,{version:from,file:BASE_FILE,size:input.length,sha256:sha(input)})
 const manifest=signed(preview,nightlyBytes,{version,from,commit:'a'.repeat(40),file:`revar_forge-v${version}-windows-x64.delta`,
-  size:patch.length,sha256:sha(patch),baseSha256:base.sha256,baseSize:base.size})
+  size:patch.length,sha256:sha(patch),baseSha256:base.sha256,baseSize:base.size,notes:'预览版说明'})
 const options={publicKey:stable.publicKey,nightlyKey:preview.publicKey,signal:new AbortController().signal}
 
 test('Nightly 与正式版本排序独立，拒绝非规范序号、越级基线和通道签名混用',()=>{
@@ -26,6 +26,13 @@ test('Nightly 与正式版本排序独立，拒绝非规范序号、越级基线
   assert.equal(verifyNightly(manifest,preview.publicKey),manifest)
   assert.throws(()=>verifyManifest(manifest,preview.publicKey))
   assert.throws(()=>verifyNightly(manifest,stable.publicKey))
+  const {notes,...stripped}=manifest
+  assert.throws(()=>verifyNightly(stripped,preview.publicKey),/签名/)
+  assert.throws(()=>verifyNightly({...manifest,notes:' '},preview.publicKey),/说明/)
+  assert.throws(()=>verifyNightly({...manifest,notes:'测'.repeat(4096)},preview.publicKey),/说明/)
+  const legacy=signed(preview,nightlyBytes,stripped)
+  assert.equal(verifyNightly(legacy,preview.publicKey),legacy)
+  assert.throws(()=>verifyNightly({...legacy,notes},preview.publicKey),/签名/)
   assert.throws(()=>verifyBase(base,preview.publicKey))
   for(const change of [{commit:'b'.repeat(40)},{baseSha256:'c'.repeat(64)},{baseSize:20},{from:'0.3.8'},{file:'../a.delta'}]){
     assert.throws(()=>verifyNightly({...manifest,...change},preview.publicKey))
@@ -39,7 +46,7 @@ test('首次使用正式业务基线，重复下载复用，损坏重取，返�
   const urls=[],url='https://github.com/revaraver/revar_forge/releases/download/'
   const fetch=async address=>{
     urls.push(address.slice(url.length))
-    const content=new Map([['nightly/nightly.json',JSON.stringify(manifest)],[`v${from}/nightly-base.json`,JSON.stringify(base)],
+    const content=new Map([['nightly/nightly-v2.json',JSON.stringify(manifest)],[`v${from}/nightly-base.json`,JSON.stringify(base)],
       [`v${from}/${BASE_FILE}`,input],[`nightly/${manifest.file}`,patch]]).get(address.slice(url.length))
     return new Response(content,{status:content?200:404})
   }

@@ -6,6 +6,7 @@ const {execFileSync}=require('node:child_process')
 const {sign,createHash}=require('node:crypto')
 const {nightlyBase,nightlyBytes,verifyNightly,fetchNightlyBase,downloadRelease,compareVersions}=require('../../backend/update-fetch.cjs')
 const publicKey=require('../../backend/update-key.cjs')
+const formatNotes=require('./nightly-notes.cjs')
 const {version:from}=require('../../package.json')
 const {GITHUB_RUN_NUMBER:run,GITHUB_SHA:commit,GITHUB_REPOSITORY:repo}=process.env
 const [major,minor,patch]=from.split('.')
@@ -36,7 +37,11 @@ function publish(base,key){
     baseSha256:base.sha256,baseSize:base.size,commit}
   const signed=verifyNightly({...fields,signature:sign(null,nightlyBytes(fields),key).toString('base64')})
   const title=`Nightly v${version}`,notes=join(dir,'notes.md'),index=join(dir,'nightly.json')
-  const changes=api(`commits/${commit}`).commit.message.split('\n')[0].slice(0,180).replace(/[<>`@]/g,'')
+  const changes=formatNotes(api(`commits/${commit}`).commit.message)
+  const described={...fields,notes:changes}
+  const current=verifyNightly({...described,signature:sign(null,nightlyBytes(described),key).toString('base64')})
+  const modern=join(dir,'nightly-v2.json')
+  fs.writeFileSync(modern,JSON.stringify(current,null,2)+'\n')
   fs.writeFileSync(notes,`基于 [Stable v${from}](https://github.com/${repo}/releases/tag/v${from}) 的独立增量。\n\n${changes}\n\n提交 [${commit.slice(0,10)}](https://github.com/${repo}/commit/${commit}) · [累计改动](https://github.com/${repo}/compare/v${from}...${commit})\n\n在「设置 → 常规 → 更新通道」选择 Nightly，检查更新。不需要安装之前的预览版。请先备份数据。\n`)
   fs.writeFileSync(index,JSON.stringify(signed,null,2)+'\n')
   const releases=api('releases?per_page=100')
@@ -44,15 +49,15 @@ function publish(base,key){
   const previous=releases.find(r=>r.tag_name==='nightly')
   const opts=['--repo',repo,'--title',title,'--notes-file',notes,'--prerelease','--latest=false']
   if(!previous){
-    gh('release','create','nightly',dest,index,'--target',commit,...opts)
+    gh('release','create','nightly',dest,index,modern,'--target',commit,...opts)
   }else{
     if(!previous.prerelease||previous.draft)throw Error('预发行标签被占用')
     const last=previous.name?.match(/^Nightly v(.+)$/)?.[1]
     if(!nightlyBase(last)||compareVersions(version,last)<0)throw Error('禁止回退 Nightly 发布版本')
-    if(last===version&&previous.assets.some(a=>a.name===file)&&previous.assets.some(a=>a.name==='nightly.json'))return console.log('本次构建已经发布')
+    if(last===version&&[file,'nightly.json','nightly-v2.json'].every(name=>previous.assets.some(a=>a.name===name)))return console.log('本次构建已经发布')
     gh('release','upload','nightly',dest,'--repo',repo,'--clobber')
     // Advance the pointer only after the new uniquely named payload is available.
-    gh('release','upload','nightly',index,'--repo',repo,'--clobber')
+    gh('release','upload','nightly',index,modern,'--repo',repo,'--clobber')
     api('git/refs/tags/nightly','-X','PATCH','-f',`sha=${commit}`,'-F','force=true')
     gh('release','edit','nightly',...opts)
     for(const asset of previous.assets){

@@ -14,9 +14,8 @@ function UpdateNotes({version}){
     return ()=>{active=false}
   },[version])
   return <details className="pf-update-notes" open>
-    <summary>v{version} 更新说明 · GitHub</summary>
-    <div>{notes?.body??(notes===undefined?'正在获取更新说明…':'暂时无法获取更新说明。')}</div>
-    {notes?.truncated&&<small>仅显示前 4000 个字符，完整说明见 GitHub 发布页。</small>}
+    <summary>v{version} 更新说明{notes?.body&&(notes.signed?' · 签名已验证':' · 历史摘要')}</summary>
+    <div>{notes?.body??(notes===undefined?'正在读取更新说明…':'此版本没有附带说明，请重新检查更新或查看 GitHub 发布页。')}</div>
   </details>
 }
 
@@ -124,7 +123,7 @@ export default function ClientUpdate({Row,toast}){
   {version&&<UpdateNotes key={version} version={version}/>}
   <details className="pf-update-notes">
     <summary>本版更新说明 · v{current}</summary>
-    <div>{currentNotes.trim()}</div>
+    <div>{state.currentNotes||currentNotes.trim()}</div>
   </details>
   </>
 }
