@@ -36,7 +36,7 @@ function hiddenHost(){
   const registration=entry.exports
   const audit=app.commandAudit={calls:[],writes:[],notifications:0}
   const registry={user:{kind:null,value:null},machine:path.join(HOME,'其他命令'),apps:[]}
-  const system={env:{LOCALAPPDATA,USERPROFILE:HOME},read:async()=>structuredClone(registry),
+  const system={env:{LOCALAPPDATA,USERPROFILE:HOME,Path:path.join(HOME,'.local/bin')},read:async()=>structuredClone(registry),
     write:async(before,after)=>{assert.deepEqual(before,registry.user);registry.user=after;audit.writes.push(after.value)},
     notify:async()=>{audit.notifications++}}
   entry.exports=options=>{
@@ -85,6 +85,9 @@ async function check(channel){
     const panel=page.getByRole('dialog',{name:'工作台设置'})
     await button(panel,'常规').click()
     const settings=section(panel)
+    const legacy=path.join(base,'.local/bin'),old=path.join(base,'旧包')
+    const script=`@echo off\r\nsetlocal\r\n"${path.join(old,'runtime/node/node.exe')}" "${path.join(old,'fomp.cjs')}" %*\r\nexit /b %errorlevel%\r\n`
+    let backup
     if(channel==='standalone'){
       await button(settings,'注册命令').waitFor()
       const other=path.join(base,'其他命令','rf.cmd')
@@ -93,11 +96,27 @@ async function check(channel){
       await settings.getByRole('status').filter({hasText:'同名冲突'}).waitFor()
       assert((await settings.innerText()).includes(other))
       assert.equal(await button(settings,'注册命令').count(),0)
+      assert.equal(await button(settings,'强制重新注册').count(),0)
+      assert((await settings.innerText()).includes('系统 PATH'))
       assert.deepEqual((await audit()).writes,[])
       assert.equal(fs.readFileSync(other,'utf8'),'private')
       fs.unlinkSync(other)
+      fs.mkdirSync(legacy,{recursive:true})
+      for(const name of ['rf','fomp'])fs.writeFileSync(path.join(legacy,name+'.cmd'),script)
       await button(settings,'刷新命令状态').click()
-      await button(settings,'注册命令').click()
+      await button(settings,'强制重新注册').click()
+      assert((await settings.innerText()).includes(old))
+      await button(settings,'取消').click()
+      assert.deepEqual((await audit()).writes,[])
+      await button(settings,'强制重新注册').click()
+      await button(settings,'确认重新注册').click()
+      await settings.getByRole('status').filter({hasText:'已注册'}).waitFor()
+      backup=await settings.locator('.command-backup code').innerText()
+      assert.equal(path.dirname(backup),legacy)
+      for(const name of ['rf','fomp']){
+        assert.equal(fs.readFileSync(path.join(backup,name+'.cmd'),'utf8'),script)
+        assert.match(fs.readFileSync(path.join(legacy,name+'.cmd'),'utf8'),/%LOCALAPPDATA%/)
+      }
     }
     await button(settings,'注销命令').waitFor()
     assert.deepEqual((await audit()).writes,[bin])
@@ -105,6 +124,11 @@ async function check(channel){
     await button(settings,'注销命令').click()
     await button(settings,'注册命令').waitFor()
     const final=await audit()
+    if(backup){
+      assert.equal(final.calls.filter(action=>action==='force').length,1)
+      assert.deepEqual(fs.readdirSync(legacy),[path.basename(backup)])
+      assert((await settings.innerText()).includes(backup))
+    }
     assert.deepEqual(final.writes,[bin,null]);assert.equal(final.notifications,2)
     assert.deepEqual(fs.readdirSync(bin),[])
     assert.deepEqual(await page.evaluate(()=>window.forge.call('workers')),[])

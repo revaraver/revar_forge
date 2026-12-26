@@ -8,8 +8,10 @@ const marker='registration.json',link='package'
 const format='revar_forge/commands/1'
 // ASCII only. The junction keeps package paths out of cmd's code page and
 // expansion rules, including after moving to a different drive.
-const launcher='@echo off\r\n@rem revar_forge managed command\r\nsetlocal DisableDelayedExpansion\r\n'+
-  '"%~dp0package\\runtime\\node\\node.exe" "%~dp0package\\fomp.cjs" %*\r\nexit /b %errorlevel%\r\n'
+const launch=base=>'@echo off\r\n@rem revar_forge managed command\r\nsetlocal DisableDelayedExpansion\r\n'+
+  `"${base}\\runtime\\node\\node.exe" "${base}\\fomp.cjs" %*\r\nexit /b %errorlevel%\r\n`
+const launcher=launch('%~dp0package')
+const forward=launch('%LOCALAPPDATA%\\revar_forge\\commands\\package')
 const key=file=>path.resolve(file).toLowerCase()
 const same=(a,b)=>key(a)===key(b)
 const stat=file=>fs.lstatSync(file,{throwIfNoEntry:false})
@@ -70,31 +72,39 @@ function searchPaths(env,{user,machine}){
   if(![null,'String','ExpandString'].includes(user.kind))throw Error('用户 PATH 类型异常，已保留原值。')
   const expand=text=>text.replace(/%([^%]+)%/g,(all,name)=>env[name.toUpperCase()]??all)
   const dirs=new Map()
-  function add(list,persistent){
-    for(let dir of (list||'').split(';')){
-      dir=dir.trim().replace(/^"(.*)"$/,'$1')
-      if(!dir)continue
-      const id=key(dir)
-      if(!dirs.has(id))dirs.set(id,{dir,persistent})
+  function add(list,source){
+    for(const [index,raw] of (list||'').split(';').entries()){
+      const value=source==='user'&&user.kind==='ExpandString'?expand(raw):raw
+      for(let dir of value.split(';')){
+        dir=dir.trim().replace(/^"(.*)"$/,'$1')
+        if(!dir)continue
+        const id=key(dir)
+        if(!dirs.has(id))dirs.set(id,{dir,source,order:dirs.size,index:value.includes(';')?null:index})
+      }
     }
   }
-  if(env.SystemRoot){add(env.SystemRoot,true);add(path.join(env.SystemRoot,'System32'),true)}
-  add(machine,true)
-  add(user.kind==='ExpandString'?expand(user.value):user.value,true)
-  add(env.Path||env.PATH,false)
+  if(env.SystemRoot){add(env.SystemRoot,'machine');add(path.join(env.SystemRoot,'System32'),'machine')}
+  add(machine,'machine')
+  add(user.value,'user')
+  add(env.Path||env.PATH,'process')
   return dirs
 }
 
-// Accept only the complete tools/engine/commands.cjs template, or the package's
-// own relative entry point. Neither conveys permission to update or delete it.
-function external(file,root){
-  if(path.extname(file).toLowerCase()!=='.cmd')return false
+// Only the exact tools/engine/commands.cjs template in its original user
+// directory may be retired by force. Never execute a candidate to identify it.
+function identify(file,root,legacyDir){
+  if(path.extname(file).toLowerCase()!=='.cmd')return
   const info=stat(file)
-  if(!info?.isFile()||info.size>65536)return false
-  const text=fs.readFileSync(file,'utf8').replaceAll('\r\n','\n')
-  if(same(path.dirname(file),root)&&text==='@echo off\nsetlocal\n"%~dp0runtime\\node\\node.exe" "%~dp0fomp.cjs" %*\nexit /b %errorlevel%\n')return true
-  const match=/^@echo off\nsetlocal\n"([^"\n]+)" "([^"\n]+)" %\*\nexit \/b %errorlevel%\n?$/i.exec(text)
-  return !!match&&same(match[1],path.join(root,'runtime/node/node.exe'))&&same(match[2],path.join(root,'fomp.cjs'))
+  if(!info?.isFile()||info.size>65536)return
+  const original=fs.readFileSync(file,'utf8'),text=original.replaceAll('\r\n','\n')
+  if(same(path.dirname(file),root)&&text==='@echo off\nsetlocal\n"%~dp0runtime\\node\\node.exe" "%~dp0fomp.cjs" %*\nexit /b %errorlevel%\n')return {current:true}
+  const match=/^@echo off\nsetlocal\n"([^"\r\n]+)" "([^"\r\n]+)" %\*\nexit \/b %errorlevel%\n?$/i.exec(text)
+  if(!match||text.includes('\uFFFD')||!path.isAbsolute(match[1])||!path.isAbsolute(match[2]))return
+  const target=path.dirname(match[2])
+  if(!same(match[1],path.join(target,'runtime/node/node.exe'))||!same(match[2],path.join(target,'fomp.cjs')))return
+  const current=same(target,root)
+  if(legacyDir&&same(path.dirname(file),legacyDir))return {current,legacy:{file,target,original}}
+  return {current}
 }
 
 function readEntry(bin,name){
@@ -118,6 +128,8 @@ function owned(bin){
   if(text!==null){
     try{owner=JSON.parse(text)}catch{throw occupied(path.join(bin,marker))}
     if(owner?.format!==format||!path.isAbsolute(owner.root||'')||!Array.isArray(owner.names)||!owner.names.length||
+      owner.backup!==undefined&&typeof owner.backup!=='string'||owner.moved!==undefined&&!Number.isInteger(owner.moved)||
+      owner.aliases!==undefined&&(!Array.isArray(owner.aliases)||!owner.aliases.every(n=>typeof n==='string'&&/^(rf|fomp)\.cmd$/i.test(n)))||
       !owner.names.every(n=>names.includes(n))||!['added','created','existing'].includes(owner.path))throw occupied(path.join(bin,marker))
     files.set(marker,text)
   }
@@ -133,24 +145,43 @@ function owned(bin){
 
 async function inspect(root,bin,env,snapshot){
   const {owner,files}=owned(bin)
-  const dirs=searchPaths(env,snapshot),onPath=!!dirs.get(key(bin))?.persistent
+  const dirs=searchPaths(env,snapshot),location=dirs.get(key(bin))
+  const onPath=!!location&&location.source!=='process'
+  const legacyDir=env.USERPROFILE&&path.join(env.USERPROFILE,'.local','bin')
+  const aliases=new Map()
+  // Also track managed forwarders when this terminal no longer searches .local/bin.
+  if(legacyDir)for(const entry of owner?.aliases||[]){
+    const file=path.join(legacyDir,entry),info=stat(file)
+    if(info?.isFile()&&info.size===forward.length&&fs.readFileSync(file,'utf8')===forward)aliases.set(entry,forward)
+  }
   const extensions=['','.exe','.com','.bat','.cmd','.ps1','.lnk','.pif',...(env.PATHEXT||'').toLowerCase().split(';')]
   const candidates=new Map(names.flatMap(name=>extensions.map(ext=>[name+ext,name])))
-  const matches=await Promise.all([...dirs.values()].map(async({dir})=>{
+  const matches=await Promise.all([...dirs.values()].map(async({dir,source,order})=>{
     if(same(dir,bin))return []
     let entries
     try{entries=await fs.promises.readdir(dir)}catch(error){
       if(['ENOENT','ENOTDIR'].includes(error.code))return []
       throw Error('无法检查 PATH 中的同名命令：'+dir)
     }
-    return entries.filter(entry=>candidates.has(entry.toLowerCase())).map(entry=>({name:candidates.get(entry.toLowerCase()),file:path.join(dir,entry)}))
+    return entries.filter(entry=>candidates.has(entry.toLowerCase())).map(entry=>{
+      const file=path.join(dir,entry)
+      const managed=aliases.has(entry)&&same(dir,legacyDir)
+      const info=managed?{current:true}:identify(file,root,source!=='machine'&&legacyDir)
+      return {name:candidates.get(entry.toLowerCase()),file,source,order,...info}
+    })
   }))
   const hits=matches.flat(),migrate=!!owner&&!same(owner.root,root)
+  const legacy=hits.filter(h=>h.legacy).map(h=>h.legacy)
+  const others=hits.filter(h=>!h.legacy&&!h.current)
+  const machine=others.find(h=>h.source==='machine')
+  const blocked=snapshot.apps.length?`Windows 的 App Paths 优先于用户 PATH。请先备份并移除对应的注册表项，或在原应用中取消注册，然后刷新：${snapshot.apps.join('、')}`:
+    machine?`系统目录或系统 PATH 优先于用户 PATH。请让管理员重命名同名命令，或从系统 PATH 移除该目录后刷新：${machine.file}`:null
+  const ahead=hit=>hit.source==='user'&&(!onPath||hit.order<location.order)
   const commands=names.map(name=>{
     const app=snapshot.apps.find(file=>file.toLowerCase().endsWith('\\'+name+'.exe'))
     if(app)return {name,status:'conflict',file:app}
     const found=hits.filter(item=>item.name===name)
-    const conflict=found.find(item=>!external(item.file,root))
+    const conflict=found.find(h=>!h.current&&(h.source==='machine'||!owner?.names.includes(name)||!onPath||ahead(h)))
     if(conflict)return {name,status:'conflict',file:conflict.file}
     const file=path.join(bin,name+'.cmd')
     if(owner?.names.includes(name)){
@@ -162,27 +193,38 @@ async function inspect(root,bin,env,snapshot){
   const conflict=commands.some(c=>c.status==='conflict')
   const registered=commands.every(c=>['managed','external'].includes(c.status))
   const view={commands,registered,bin,target:path.join(root,'fomp.cjs'),previous:migrate?owner.root:null,
-    canRegister:!registered&&!conflict,canUnregister:!!owner&&!migrate}
-  return {owner,files,onPath,view}
+    canRegister:!registered&&!conflict,canUnregister:!!owner&&!migrate,canForce:!blocked,blocked,
+    legacy:legacy.map(({file,target})=>({file,target})),others:others.map(h=>h.file),backup:owner?.backup}
+  return {owner,files,onPath,location,legacy,legacyDir,aliases,needsPriority:others.some(ahead),view}
 }
 
-function plan(root,bin,{view,owner,onPath},user,install){
+function plan(root,bin,{view,owner,onPath,location,needsPriority},user,install,force){
   let after=user
   const files=new Map()
   if(install){
     if(!stat(path.join(root,'runtime/node/node.exe'))?.isFile()||!stat(view.target)?.isFile())throw Error('当前程序包缺少 Node 或 fomp.cjs，无法注册。')
-    const managed=view.commands.filter(c=>c.status!=='external').map(c=>c.name)
-    let ownership=owner?.path||'existing'
-    if(!onPath){
+    const managed=force?names:view.commands.filter(c=>c.status!=='external').map(c=>c.name)
+    let ownership=owner?.path||'existing',moved=owner?.moved
+    if(force&&needsPriority&&onPath&&location.index!==null){
+      const parts=user.value.split(';'),[entry]=parts.splice(location.index,1)
+      parts.unshift(entry)
+      after={kind:user.kind,value:parts.join(';')}
+      if(ownership==='existing')moved=location.index
+    }else if(!onPath||force&&needsPriority){
       if(/[;"\r\n]/.test(bin)||user.kind==='ExpandString'&&/%[^%]+%/.test(bin))throw Error('命令目录包含无法写入用户 PATH 的字符。')
-      const value=user.value?user.value+';'+bin:bin
-      if(value.length>=32767)throw Error('用户 PATH 过长，无法追加命令目录。')
+      const value=user.value?(force?bin+';'+user.value:user.value+';'+bin):bin
+      if(value.length>=32767)throw Error('用户 PATH 过长，无法添加命令目录。')
       after={kind:user.kind||'String',value}
       ownership=user.kind?'added':'created'
+      moved=undefined
     }
     files.set(link,root)
     for(const name of managed)files.set(name+'.cmd',launcher)
-    files.set(marker,JSON.stringify({format,root,names:managed,path:ownership}))
+    return {files,after,registration:{format,root,names:managed,path:ownership,moved,backup:owner?.backup}}
+  }else if(owner.path==='existing'&&owner.moved>0&&location?.source==='user'&&location.index===0){
+    const parts=user.value.split(';'),entry=parts.shift()
+    parts.splice(owner.moved,0,entry)
+    after={kind:user.kind,value:parts.join(';')}
   }else if(owner.path!=='existing'&&user.kind){
     // An equivalent path with different spelling may have been added manually.
     const parts=user.value.split(';'),index=parts.lastIndexOf(bin)
@@ -192,6 +234,23 @@ function plan(root,bin,{view,owner,onPath},user,install){
     }
   }
   return {files,after}
+}
+
+// Keep the backup on the same volume and outside command search. A successful
+// unregister leaves it there, so an obsolete package cannot silently take over.
+function retire(legacy,undo){
+  const dir=fs.mkdtempSync(path.join(path.dirname(legacy[0].file),'revar-forge-backup-'))
+  undo.push(()=>fs.rmdirSync(dir))
+  for(const {file,original} of legacy){
+    const backup=path.join(dir,path.basename(file))
+    if(!stat(file)?.isFile()||fs.readFileSync(file,'utf8')!==original)throw occupied(file)
+    fs.renameSync(file,backup)
+    undo.push(()=>{
+      if(stat(file))throw Error('原位置已占用，请手动恢复备份：'+backup)
+      fs.renameSync(backup,file)
+    })
+  }
+  return dir
 }
 
 function applyFiles(bin,previous,next,undo){
@@ -227,15 +286,25 @@ async function perform(root,action,system){
   if(!path.isAbsolute(local)||!path.isAbsolute(root))throw Error('无法定位用户目录或程序包。')
   const bin=path.join(local,'revar_forge','commands')
   const snapshot=await system.read(),current=await inspect(root,bin,env,snapshot)
-  const {view}=current,install=action==='register'
-  if(action==='status'||(install?view.registered:!view.canUnregister))return view
-  if(install&&!view.canRegister)throw occupied(view.commands.find(c=>c.status==='conflict').file)
-  const {user}=snapshot,{files,after}=plan(root,bin,current,user,install)
+  const {view}=current,force=action==='force',install=force||action==='register'
+  if(action==='status'||(!force&&(install?view.registered:!view.canUnregister)))return view
+  if(force&&view.blocked)throw Error(view.blocked)
+  if(action==='register'&&!view.canRegister)throw occupied(view.commands.find(c=>c.status==='conflict').file)
+  const {user}=snapshot,{files,after,registration}=plan(root,bin,current,user,install,force)
   const undo=[]
   let result
   try{
+    const aliases=install?new Map(current.aliases):new Map()
+    if(force&&current.legacy.length){
+      registration.backup=retire(current.legacy,undo)
+      for(const {file} of current.legacy)aliases.set(path.basename(file),forward)
+    }
+    if(aliases.size)registration.aliases=[...aliases.keys()]
+    if(install)files.set(marker,JSON.stringify(registration))
     applyFiles(bin,current.files,files,undo)
+    if(aliases.size||current.aliases.size)applyFiles(current.legacyDir,current.aliases,aliases,undo)
     result=(await inspect(root,bin,env,{...snapshot,user:after})).view
+    if(!install&&view.backup)result.backup=view.backup
     if(install&&!result.registered)throw Error('注册期间检测到命令冲突，请刷新后重试。')
     if(after!==user){
       // A helper can exit after SetValue but before acknowledging it. Restore
@@ -261,7 +330,7 @@ async function perform(root,action,system){
 // Serialize the welcome panel and preferences, which can be open together.
 let pending=Promise.resolve()
 module.exports=function commandRegistration({root,action},system){
-  if(!['status','register','unregister'].includes(action))return Promise.reject(Error('不支持的命令注册操作'))
+  if(!['status','register','force','unregister'].includes(action))return Promise.reject(Error('不支持的命令注册操作'))
   const run=()=>perform(root,action,system||windows())
   const result=pending.then(run,run)
   pending=result

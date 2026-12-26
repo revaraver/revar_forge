@@ -94,6 +94,86 @@ test('识别 .local/bin 中两个已有入口并保留，混合注册只管理�
   assert.equal(fs.readFileSync(fomp,'utf8'),legacy(path.join(home,'other')))
 })
 
+function oldCommands(home){
+  const dir=path.join(home,'.local/bin'),old=path.join(home,'.forge-runtime-standalone')
+  const script=legacy(old),files=['rf.cmd','fomp.cmd'].map(name=>path.join(dir,name))
+  for(const file of files)put(file,script)
+  return {dir,old,script,files}
+}
+
+test('强制迁移原位转发两个旧入口，备份可恢复，不动开发包和当前包，注销不恢复旧版',async t=>{
+  const {home,root,env,registry,bin,events,run}=fixture(t)
+  const {dir,old,files,script}=oldCommands(home)
+  const relative='@echo off\r\nsetlocal\r\n"%~dp0runtime\\node\\node.exe" "%~dp0fomp.cjs" %*\r\nexit /b %errorlevel%\r\n'
+  const packages=[old,root].flatMap(base=>files.map(file=>path.join(base,path.basename(file))))
+  for(const file of packages)put(file,relative)
+  env.Path=[dir,old,root].join(';')
+  registry.user=variable(dir)
+  const initial=await run('status')
+  assert(initial.canForce&&!initial.canRegister)
+  assert.deepEqual(initial.legacy.map(item=>item.target),[old,old])
+  const result=await run('force')
+  assert(result.registered&&result.canUnregister)
+  assert.deepEqual(registry.user,variable(bin+';'+dir))
+  assert.equal(fs.realpathSync(path.join(bin,'package')),fs.realpathSync(root))
+  assert.equal(path.dirname(result.backup),dir)
+  for(const file of files){
+    assert.match(fs.readFileSync(file,'utf8'),/%LOCALAPPDATA%\\revar_forge\\commands\\package\\fomp\.cjs/)
+    assert.equal(fs.readFileSync(path.join(result.backup,path.basename(file)),'utf8'),script)
+  }
+  assert.equal((await run('status')).backup,result.backup)
+  assert.equal((await run('force')).backup,result.backup)
+  assert.deepEqual(events,['user','notify'])
+  assert.equal((await run('unregister')).backup,result.backup)
+  assert.deepEqual(registry.user,variable(dir));assert.deepEqual(fs.readdirSync(bin),[])
+  for(const file of files){
+    assert(!fs.existsSync(file))
+    assert.equal(fs.readFileSync(path.join(result.backup,path.basename(file)),'utf8'),script)
+  }
+  for(const file of packages)assert.equal(fs.readFileSync(file,'utf8'),relative)
+})
+
+test('优先使用用户 PATH，保留自定义脚本和变量路径；注销时还原顺序并保留用户新增项',async t=>{
+  const {home,env,registry,run,events}=fixture(t)
+  const {dir,files,script}=oldCommands(home),custom=script+'echo private\r\n'
+  put(files[0],custom)
+  const tools=path.join(home,'tools'),extra=path.join(home,'extra')
+  const alias='"'+path.join('%LOCALAPPDATA%','revar_forge','commands')+'"'
+  const original=[dir,tools,alias].join(';')
+  registry.user=variable(original);env.Path=dir
+  put(path.join(tools,'fomp.exe'),'private')
+  const result=await run('force')
+  assert(result.registered);assert.deepEqual(registry.user,variable([alias,dir,tools].join(';')))
+  assert.deepEqual(fs.readdirSync(result.backup),['fomp.cmd'])
+  assert.equal(fs.readFileSync(files[0],'utf8'),custom)
+  assert((await run('status')).registered)
+  assert.deepEqual(events,['user','notify'])
+  put(files[1],'changed by user')
+  registry.user.value+=';'+extra
+  await run('unregister')
+  assert.deepEqual(registry.user,variable(original+';'+extra))
+  assert.equal(fs.readFileSync(files[0],'utf8'),custom)
+  assert.equal(fs.readFileSync(files[1],'utf8'),'changed by user')
+  assert.equal(fs.readFileSync(path.join(tools,'fomp.exe'),'utf8'),'private')
+})
+
+test('强制注册时 PATH 写入失败，两个原脚本及旧注册完整回滚',async t=>{
+  const {home,root,registry,system,bin,run}=fixture(t)
+  await run('register')
+  const {dir,files,script}=oldCommands(home),next=path.join(home,'新版')
+  put(path.join(next,'runtime/node/node.exe'),'fixture');put(path.join(next,'fomp.cjs'),'fixture')
+  const tools=path.join(home,'tools')
+  put(path.join(tools,'rf.exe'),'private')
+  const original=[dir,tools,bin].join(';')
+  registry.user=variable(original)
+  system.write=async()=>{throw Error('denied')}
+  await assert.rejects(run('force',next),/denied/)
+  assert.deepEqual(registry.user,variable(original));assert.deepEqual(fs.readdirSync(dir).sort(),['fomp.cmd','rf.cmd'])
+  for(const file of files)assert.equal(fs.readFileSync(file,'utf8'),script)
+  assert.equal(fs.realpathSync(path.join(bin,'package')),fs.realpathSync(root))
+  assert.equal((await run('status',next)).previous,root)
+})
+
 for(const [source,filename] of [['machine','rf.EXE'],['process','fomp.PS1'],['user','rf.xyz'],['user','fomp.cmd'],['apps','rf.exe']]){
   test(`拒绝覆盖来自 ${source} 的 ${filename}，两个名字一起检查`,async t=>{
     const {home,root,env,registry,events,bin,run}=fixture(t)
@@ -109,8 +189,17 @@ for(const [source,filename] of [['machine','rf.EXE'],['process','fomp.PS1'],['us
     const state=await run('status')
     assert.equal(state.canRegister,false);assert(state.commands.some(c=>c.status==='conflict'))
     await assert.rejects(run('register'),/已保留/)
-    await run('unregister')
-    assert(!fs.existsSync(bin));assert.deepEqual(events,[])
+    if(source==='machine'||source==='apps'){
+      assert.equal(state.canForce,false)
+      assert(state.blocked.includes(filename))
+      await assert.rejects(run('force'),source==='apps'?/App Paths/:/系统 PATH/)
+      assert(!fs.existsSync(bin));assert.deepEqual(events,[])
+    }else{
+      const original=structuredClone(registry.user)
+      assert((await run('force')).registered);assert((await run('status')).registered)
+      assert.equal(registry.user.value.split(';')[0],bin)
+      await run('unregister');assert.deepEqual(registry.user,original)
+    }
     if(source!=='apps')assert.equal(fs.readFileSync(file,'utf8'),original)
   })
 }
@@ -138,8 +227,11 @@ test('注册后出现外部冲突时仍可注销自有命令，保留其他目�
   await run('register')
   const dir=path.join(home,'额外目录'),other=path.join(dir,'fomp.exe')
   put(other,'private');registry.user.value+=';'+dir
+  assert((await run('status')).registered)
+  registry.user.value=dir+';'+bin
   const state=await run('status')
   assert(!state.registered&&!state.canRegister&&state.canUnregister)
+  assert((await run('force')).registered);assert.equal(registry.user.value,bin+';'+dir)
   await run('unregister')
   assert.deepEqual(fs.readdirSync(bin),[])
   assert.equal(fs.readFileSync(other,'utf8'),'private');assert.equal(registry.user.value,dir)
@@ -150,9 +242,11 @@ test('拒绝接管专用目录内的原有文件或修改过的脚本',async t=>
   const file=path.join(bin,'rf.cmd')
   put(file,'custom')
   await assert.rejects(run('register'),/已保留/)
+  await assert.rejects(run('force'),/已保留/)
   assert.equal(fs.readFileSync(file,'utf8'),'custom')
   fs.unlinkSync(file)
   await run('register');put(file,'private')
+  await assert.rejects(run('force'),/已保留/)
   await assert.rejects(run('unregister'),/已保留/)
   assert.equal(fs.readFileSync(file,'utf8'),'private');assert.equal(registry.user.value,bin)
 })
@@ -201,7 +295,7 @@ test('通知超时不重复写 PATH，返回需要重新登录的提示',async t
 })
 
 test('Windows 隐藏命令行从其他目录执行两个入口，保持工作目录、参数、退出码', {skip:process.platform!=='win32'},async t=>{
-  const {home,root,node,entry,registry,run}=fixture(t)
+  const {home,root,node,entry,registry,run,env:systemEnv}=fixture(t)
   fs.unlinkSync(node)
   try{fs.linkSync(process.execPath,node)}catch(error){
     if(!['EXDEV','EACCES','EPERM'].includes(error.code))throw error
@@ -209,9 +303,11 @@ test('Windows 隐藏命令行从其他目录执行两个入口，保持工作目
   }
   put(entry,`console.log(JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),root:__dirname}));process.exitCode=23`)
   const cwd=path.join(home,'工作 区'),{SystemRoot,ComSpec}=process.env
-  fs.mkdirSync(cwd);await run('register')
-  const env={SystemRoot,ComSpec,Path:registry.user.value,PATHEXT:'.EXE;.CMD'}
-  for(const name of ['rf','fomp']){
+  const {dir}=oldCommands(home)
+  systemEnv.Path=dir
+  fs.mkdirSync(cwd);await run('force')
+  for(const Path of [dir,registry.user.value])for(const name of ['rf','fomp']){
+    const env={SystemRoot,ComSpec,LOCALAPPDATA:systemEnv.LOCALAPPDATA,Path,PATHEXT:'.EXE;.CMD'}
     const result=spawnSync(ComSpec,['/d','/v:off','/c',`${name} --label "两个 字 & !" --folder "relative path" ""`],
       {cwd,env,encoding:'utf8',windowsVerbatimArguments:true,windowsHide:true})
     assert.equal(result.status,23,result.stderr)

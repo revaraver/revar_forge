@@ -9,6 +9,9 @@
 .command-registration ul{list-style:none;padding:0;margin:8px 0 0}
 .command-registration li{gap:1px 10px;margin-top:5px}
 .command-registration code{user-select:text;color:var(--text);min-width:0}
+.command-registration .command-path{display:block}
+.command-registration .command-confirm,.command-registration .command-backup{padding:8px 10px;margin-top:9px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.command-registration .command-confirm p:first-child{margin-top:0}
 .command-registration [role=alert],.command-registration li[data-conflict=true] span{color:var(--bad)}
 .command-actions:not(:empty){margin-top:11px}
 .command-actions button{padding:5px 9px}
