@@ -165,7 +165,37 @@ async function exercise(page, cwd, files, loopback, projectId) {
     await checkPathCards(paths)
     assert.equal(await cards.count(), paths.length)
     assert.equal(await cards.locator('img').count(), 0)
+    assert.equal(await cards.getByRole('button', { name: /放大查看/ }).count(), 0)
     assert.equal(await editor.inputValue(), '', 'Media paths leaked into the text draft')
+  }
+  const lightbox = page.getByRole('dialog', { name: '图片预览', exact: true })
+  async function checkLightbox(item, close, { name, keyboard, capture } = {}) {
+    const before = turns.length, text = await editor.inputValue()
+    const thumbnail = item.locator('img')
+    const measure = async img => {
+      await img.decode()
+      return { src: img.src, width: img.width, height: img.height }
+    }
+    const small = await thumbnail.evaluate(measure)
+    if (keyboard) await item.getByRole('button', { name: /放大查看/ }).press('Enter')
+    else if (name) await item.getByText(name, { exact: true }).click()
+    else await thumbnail.click()
+    const full = lightbox.locator('img')
+    const large = await full.evaluate(measure)
+    assert.equal(large.src, small.src, 'Preview opened a different attachment')
+    assert(large.width > small.width && large.height > small.height, 'Draft image did not enlarge')
+    if (capture && captureDir) {
+      fs.mkdirSync(captureDir, { recursive: true })
+      await page.screenshot({ path: path.join(captureDir, 'draft-preview.png') })
+    }
+    await full.click()
+    assert(await lightbox.isVisible(), 'Clicking the image dismissed the preview')
+    if (close === 'Escape') await page.keyboard.press('Escape')
+    else if (close === 'backdrop') await lightbox.click({ position: { x: 8, y: 80 } })
+    else await lightbox.getByRole('button', { name: '关闭图片预览' }).click()
+    await lightbox.waitFor({ state: 'detached' })
+    assert.equal(await editor.inputValue(), text, 'Preview changed the draft text')
+    assert.equal(turns.length, before, 'Preview sent a prompt')
   }
   const stop = page.locator('.primary-view .oc-compose .oc-stop')
   async function completed(n) {
@@ -188,7 +218,7 @@ async function exercise(page, cwd, files, loopback, projectId) {
     await pastedCard.locator('button[title="作为媒体附件发送"]').click()
     await pastedCard.locator('button[title="仅发送路径"]').waitFor()
   }
-  await card(image).locator('img').evaluate(img => img.decode())
+  await checkLightbox(card(image), 'button')
 
   await editor.fill('请检查附件 @说明')
   await page.getByRole('listbox', { name: '插入引用' }).getByRole('option').filter({ hasText: path.basename(note) }).click()
@@ -285,12 +315,26 @@ async function exercise(page, cwd, files, loopback, projectId) {
   await sendPaths(5, jpg, [], [jpg])
   await sendPaths(6, '', [video, audio], [video, audio])
 
-  await paste('', [bitmap])
-  const preview = card(bitmap.name).locator('img')
-  await preview.evaluate(img => img.decode())
-  assert.equal(await preview.getAttribute('src'), `data:image/png;base64,${Buffer.from(bitmap.bytes).toString('base64')}`)
+  // Screenshots commonly share one synthetic filename, without any on-disk path.
+  const sameName = { ...bitmap, bytes: Array.from(fs.readFileSync(second)) }
+  const draftText = '预览两张同名截图'
+  await editor.fill(draftText)
+  await paste('', [sameName, bitmap])
+  const previews = card(bitmap.name).locator('img')
+  await previews.nth(1).waitFor()
+  await checkLightbox(cards.first(), 'backdrop', { name: bitmap.name })
+  await page.reload()
+  await editor.waitFor()
+  await previews.nth(1).waitFor()
+  assert.equal(await editor.inputValue(), draftText)
+  assert.deepEqual(await previews.evaluateAll(images => images.map(img => img.src)),
+    [sameName, bitmap].map(item => `data:image/png;base64,${Buffer.from(item.bytes).toString('base64')}`))
+  await checkLightbox(cards.nth(1), 'button', { capture: true })
+  await cards.first().getByTitle('移除附件', { exact: true }).click()
   assert.equal(await cards.count(), 1)
-  assert.equal(await editor.inputValue(), '')
+  assert.equal(await previews.getAttribute('src'), `data:image/png;base64,${Buffer.from(bitmap.bytes).toString('base64')}`)
+  await checkLightbox(cards, 'Escape', { keyboard: true })
+  await editor.fill('')
 
   // Distinct aspect ratios survive OMP resampling and catch duplicate payloads.
   const ratios = new Map([[jpg, 2], [image, 2 / 3], [second, 1], [bitmap, 2 / 3]])
@@ -408,13 +452,20 @@ async function exercise(page, cwd, files, loopback, projectId) {
   const caption = '请查看排队的方图', edited = '请检查方图的颜色'
   const queued = await whileBusy('图片排队', async () => {
     await pasteImages([second], caption)
-    const row = await enqueueImage('Enter', caption)
+    await transfer('drop', '', [image])
+    await checkPreview(card(image), image)
+    const row = await enqueueImage('Enter', `${caption}\n\n@"${image}"`)
     await row.getByTitle('从队列撤回并编辑', { exact: true }).click()
     await row.waitFor({ state: 'detached' })
     await page.locator('.primary-view .oc-edit-banner').waitFor()
     assert.equal(await editor.inputValue(), caption)
-    assert.equal(await cards.count(), 1)
+    assert.equal(await cards.count(), 2)
+    await checkPreview(card(image), image)
+    await checkLightbox(card(image), 'button')
+    await card(image).getByTitle('移除附件', { exact: true }).click()
     await checkPreview(cards, second)
+    await checkLightbox(cards, 'Escape')
+    assert(await stop.isVisible(), 'Closing the preview interrupted the held turn')
     await editor.fill(edited)
     await enqueueImage('Enter', edited)
   })
@@ -563,6 +614,6 @@ if (process.versions.electron) {
   const releaseRoot = process.env.FORGE_UPDATE_SMOKE_ROOT
   require('./smoke-host.cjs').start(releaseRoot ? { release: true, releaseRoot } : {})
 } else test().then(() => {
-  console.log(`Attachment UI OK: mixed video/image drop, restored thumbnails without the source, no original in runtime${installed ? ' or SQLite' : ''}, clipboard, queue, @ file, WAV, picker and path-only conversion`)
+  console.log(`Attachment UI OK: draft previews, same-name screenshots, mixed video/image drop, restored thumbnails without the source, no original in runtime${installed ? ' or SQLite' : ''}, clipboard, queue, @ file, WAV, picker and path-only conversion`)
   process.exit(0)
 }, error => { console.error(String(error.stack || error).slice(0, 1800)); process.exit(1) })

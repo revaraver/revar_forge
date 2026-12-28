@@ -1,6 +1,8 @@
 import {confirmAction} from './confirmAction.js'
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, ArrowUpRight, Bot, Brain, ChevronUp, Circle, CircleAlert, CircleCheck, CircleSlash, LoaderCircle, MessageSquarePlus, Square, Terminal, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Bot, Brain, ChevronUp, Circle, CircleAlert, CircleCheck, CircleSlash, MessageSquarePlus, Square, Terminal, X } from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
+import { useElapsedClock } from './chatPaint.js'
 import { useResource } from './PanelTools.jsx'
 import { running, agentKey as keyOf, agentList, agentRuntime, effortLabels } from './agentStatus.mjs'
 export { running } from './agentStatus.mjs'
@@ -15,15 +17,7 @@ const labels = {
   error: '出错', failed: '失败', aborted: '已停止', stopped: '已停止', cancelled: '已取消',
   abandoned: '已放弃', idle: '空闲', parked: '已挂起', paused: '已暂停', success: '成功', finished: '已完成'
 }
-function InProgressDots({ 'aria-label': label }) {
-  return <svg className="ps-dots" viewBox="0 0 14 14" role="img" aria-label={label}>
-    <circle cx="4.5" cy="4.5" r="1.6"/>
-    <circle cx="9.5" cy="4.5" r="1.6"/>
-    <circle cx="4.5" cy="9.5" r="1.6"/>
-    <circle cx="9.5" cy="9.5" r="1.6"/>
-  </svg>
-}
-const taskIcons = { completed: CircleCheck, in_progress: InProgressDots, abandoned: CircleSlash }
+const taskIcons = { completed: CircleCheck, abandoned: CircleSlash }
 
 // Each successful todo result carries its own snapshot. Older records can
 // also contain only the Markdown checklist.
@@ -124,14 +118,15 @@ function liveDetail(frame) {
   return detail
 }
 
-export function useAgents(id, rpc) {
+export function useAgents(id, rpc, visible = true) {
   const snapshots = useResource(id, async () => {
     const result = await rpc('get_subagents')
     return agentList(result) || []
-  }, e => e.id === id && e.type === 'rpc' && ['subagent_lifecycle', 'session_settled'].includes(e.frame.type))
-  const [updates, setUpdates] = useState(new Map())
+  }, e => e.id === id && e.type === 'rpc' && ['subagent_lifecycle', 'session_settled'].includes(e.frame.type), visible)
+  // Keep event-only details while covered. Publish the accumulated map on return.
+  const changes = useMemo(() => new Map(), [id])
+  const [revision, setRevision] = useState(0)
   useEffect(() => {
-    const changes = new Map()
     let timer
     const off = window.forge.on(e => {
       if (e.type !== 'rpc' || e.id !== id || !e.frame.type.startsWith('subagent_')) return
@@ -142,26 +137,26 @@ export function useAgents(id, rpc) {
       const previous = changes.get(key)
       if (f.type === 'subagent_lifecycle' && previous?.started && detail.status !== 'running') detail.duration ??= Date.now() - new Date(previous.started).getTime()
       changes.set(key, mergeDetail(previous, detail))
-      timer ??= setTimeout(() => { timer = null; setUpdates(new Map(changes)) }, 100)
+      if (visible) timer ??= setTimeout(() => { timer = null; setRevision(n => n + 1) }, 100)
     })
     return () => { off(); clearTimeout(timer) }
-  }, [id])
+  }, [id, changes, visible])
   const agents = useMemo(() => {
     const result = new Map()
     for (const item of snapshots.data || []) {
       const key = keyOf(item)
       if (!key) continue
-      const value = mergeDetail(describe(item), updates.get(key) || {})
+      const value = mergeDetail(describe(item), changes.get(key) || {})
       if (item.status && !running(item) && value.status === 'running') value.status = item.status
       result.set(key, { ...value, id: key })
     }
-    for (const [key, item] of updates) if (!result.has(key)) result.set(key, { ...item, id: key })
+    for (const [key, item] of changes) if (!result.has(key)) result.set(key, { ...item, id: key })
     return [...result.values()].sort((a, b) => Number(running(b)) - Number(running(a)))
-  }, [snapshots.data, updates])
+  }, [snapshots.data, changes, revision, visible])
   return { agents, error: snapshots.error, refresh: snapshots.refresh }
 }
-export function useJobs(id) {
-  return useResource(id, () => window.forge.call('jobs', { id, summary: true }), e => e.type === 'jobs' && e.id === id)
+export function useJobs(id, visible = true) {
+  return useResource(id, () => window.forge.call('jobs', { id, summary: true }), e => e.type === 'jobs' && e.id === id, visible)
 }
 
 function duration(ms) {
@@ -169,14 +164,9 @@ function duration(ms) {
   return seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`
 }
 function Elapsed({ agent }) {
-  const [now, setNow] = useState(Date.now)
   const start = new Date(agent.started).getTime()
   const ticking = running(agent) && Number.isFinite(start)
-  useEffect(() => {
-    if (!ticking) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [ticking])
+  const now = useElapsedClock(ticking)
   const ms = ticking ? now - start : agent.duration
   return Number.isFinite(ms) && <span>{duration(ms)}</span>
 }
@@ -216,7 +206,7 @@ const AgentCard = memo(function AgentCard({ agent, openTab, rpc, toast, refresh 
   return <section className="ps-card" data-status={agent.status}>
     <button className="ps-main" title={[id, agent.task, agent.model, effortLabels[agent.level] || agent.level, agent.action, status].filter(Boolean).join('\n')}
       onClick={() => openTab({ kind: 'agent', agentId: id, title: id })}>
-      {live ? <LoaderCircle className="oc-spin"/> : <Bot/>}<strong>{id}</strong>
+      {live ? <BusyDots/> : <Bot/>}<strong>{id}</strong>
       <span className="ps-task">{agent.task || agent.action}</span>
       <AgentRuntime compact model={agent.model} level={agent.level}/><Elapsed agent={agent}/>
       <span className="ps-state">{live && agent.percent!=null ? agent.percent+'%' : status}</span>
@@ -280,7 +270,8 @@ const Checklist = memo(function Checklist({ phases }) {
       {tasks.map(({ content, status }, j) => {
         const Icon = taskIcons[status] || Circle
         return <div title={content} className="ps-item" key={j} data-status={status} aria-current={status === 'in_progress' ? 'step' : undefined}>
-          <Icon aria-label={labels[status]}/><span>{content}</span>
+          {status === 'in_progress' ? <BusyDots variant="dots" aria-label={labels[status]}/> : <Icon aria-label={labels[status]}/>}
+          <span>{content}</span>
         </div>
       })}
     </section>)}
@@ -323,10 +314,10 @@ function useRecentlyFinished(active) {
   return recent
 }
 
-export default function ProgressShelf({ session: { id }, sid, rpc, openTab, toast, store }) {
+export default function ProgressShelf({ session: { id }, sid, rpc, openTab, toast, store, visible }) {
   const [history] = useState(() => restore(store.messages))
-  const { agents, refresh, error } = useAgents(id, rpc)
-  const jobs = useJobs(id)
+  const { agents, refresh, error } = useAgents(id, rpc, visible)
+  const jobs = useJobs(id, visible)
   const [revision, setRevision] = useState(0)
   const prefKey='forge.runningExpanded.'+(sid||id)
   const [expanded, setExpanded] = useState(()=>localStorage.getItem(prefKey)==='true')
@@ -338,10 +329,10 @@ export default function ProgressShelf({ session: { id }, sid, rpc, openTab, toas
       const tool = store.tools.get(f.toolCallId), name = f.toolName || tool?.toolName
       if (isTask(name)) {
         recordTasks(history.tasks, f.args || tool?.args, f.result || f.partialResult, tool?.started ?? Date.now())
-        setRevision(n => n + 1)
+        if (visible) setRevision(n => n + 1)
       }
     })
-  }, [id, sid, history, store])
+  }, [id, sid, history, store, visible])
   const work = useMemo(() => {
     const records = new Map(history.tasks)
     const outputs = []

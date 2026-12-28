@@ -213,11 +213,22 @@ a { color: var(--accent); }
 .rec:is(:hover,:focus-visible) { color: var(--text); background: var(--surface); }
 .rec:is(:hover,:focus-visible) svg:last-child { opacity: 1; }
 .center { flex-direction: column; gap: 10px; color: var(--muted); padding: 24px; overflow-wrap: anywhere; }
-.spin { animation: forgespin 1s linear infinite; }
-@keyframes forgespin { to { transform: rotate(360deg); } }
+.busy-dots {
+  flex: none;
+  vertical-align: middle;
+  width: var(--busy-size);
+  height: var(--busy-size);
+}
 @keyframes forge-appear { from { opacity: .55; } to { opacity: 1; } }
-:root:not([data-motion=reduce]) :is(.rail, .dock-body:not([hidden]), .tab-menu, .welcome, .on-menu, .on-dialog[open], .oc-pop, .oc-dialog) { animation: forge-appear .13s ease-out; }
-@keyframes forge-reveal { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:translateY(0); } }
-:root:not([data-motion=reduce]) :is(.oc-tool-detail,.oc-tool-links,.oc-thinking>div,.ps-list,.ps-agents,.ot-work:not(.ot-total),.ot-child,.agent-conversation,.op-plugin[data-open=true] > .op-details,.ot-directory,.ot-find) { animation:forge-reveal 150ms ease-out 16ms backwards; }
+/* Only animate newly displayed content, never replay every mounted pane
+   when changing motion preferences. */
+:root:not([data-motion=reduce]) :is(.rail, .dock-body:not([hidden]), .tab-menu, .welcome, .on-menu, .on-dialog[open], .oc-pop, .oc-dialog) {
+  transition: opacity .13s ease-out;
+  @starting-style { opacity: .55; }
+}
+:root:not([data-motion=reduce]) :is(.oc-tool-detail,.oc-tool-links,.oc-thinking>div,.ps-list,.ps-agents,.ot-work:not(.ot-total),.ot-child,.agent-conversation,.op-plugin[data-open=true] > .op-details,.ot-directory,.ot-find) {
+  transition: opacity 150ms ease-out 16ms, translate 150ms ease-out 16ms;
+  @starting-style { opacity: 0; translate: 0 -6px; }
+}
 :root[data-motion=reduce] *, :root[data-motion=reduce] *::before, :root[data-motion=reduce] *::after { transition-duration: 0s !important; animation: none !important; }
 .notice{position:fixed;z-index:200;bottom:28px;left:50%;transform:translateX(-50%);padding:10px 17px;border-radius:10px;box-shadow:var(--shadow);border:1px solid var(--line);background:var(--panel);font-size:var(--ui-size);max-width:80vw;overflow-wrap:anywhere;max-height:45vh;overflow:auto;display:block;text-align:left}

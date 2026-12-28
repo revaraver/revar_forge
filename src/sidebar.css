@@ -161,7 +161,7 @@
 .forge-nav .on-section button:is(:hover, [aria-expanded=true]) { background: var(--hover); color: var(--text); }
 .forge-nav .on-section button.on-view.filtered { color: var(--accent); position: relative; }
 .on-view.filtered::after { content: ''; position: absolute; top: 3px; right: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
-.on-section .on-spin { margin-right: 3px; }
+.on-section > .busy-dots { margin-right: 3px; }
 @container (max-width: 245px) {
   .on-search kbd { display: none; }
   .on-project-bar { padding-right: 5px; }
@@ -170,6 +170,7 @@
   .forge-nav .on-section button.os-next { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
 }
 .on-scroll {
+  --shortcut-inset: 14px;
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -180,7 +181,33 @@
   padding-inline: 7px 2px;
 }
 .on-scroll:hover { scrollbar-color: var(--edge) transparent; }
-.on-row { position: absolute; top: 0; left: 0; width: 100%; padding-block: 1px; box-sizing: border-box; }
+.on-pin-divider { position: absolute; inset: 0 7px auto 5px; height: 1px; background: color-mix(in srgb, var(--muted) 44%, transparent); pointer-events: none; }
+.on-row[data-boundary=folder] .on-pin-divider { margin-left: calc(var(--tree-indent) + 9px); background: color-mix(in srgb, var(--muted) 34%, transparent); }
+.on-row[data-end] :is(.on-session.nested:not(.active),button.on-more)::before { bottom: 5px; }
+.forge-nav .on-section .on-search-space { color: var(--accent); font-size: var(--small-size); white-space: nowrap; padding: 3px 4px; }
+.on-dialog label.on-folder-link { display: flex; align-items: center; gap: 8px; padding: 7px; overflow-wrap: anywhere; cursor: pointer; border-radius: 6px; }
+.on-dialog .on-folder-link:hover { background: var(--hover); }
+.on-row {
+  --tree-step: 12px;
+  --tree-axis: 10px;
+  --tree-indent: calc(var(--tree-depth, 0) * var(--tree-step));
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  padding-block: 1px;
+  padding-inline-start: var(--tree-indent);
+  box-sizing: border-box;
+}
+/* Virtual rows are siblings. Repeat the ancestor guides in each row's indent. */
+.on-row::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--tree-indent);
+  background: linear-gradient(to right, transparent var(--tree-axis), var(--line) var(--tree-axis) calc(var(--tree-axis) + 1px), transparent 0) 0 0 / var(--tree-step) 100%;
+  pointer-events: none;
+}
 .on-group, .on-session, .on-row button.on-more {
   display: flex;
   align-items: center;
@@ -206,6 +233,7 @@
 .on-group > button.on-icon svg { width: 15px; height: 15px; }
 .on-group > button.on-icon { width: 21px; height: 24px; }
 .on-group > svg { margin-inline: 3px 2px; }
+.on-row.on-located > :is(.on-group, .on-session) { background: color-mix(in srgb, var(--accent) 18%, var(--selected)); outline: 1px solid var(--accent); outline-offset: -1px; }
 .on-group button.on-name, .on-open span, .on-dialog .on-sub, .on-choice small {
   white-space: nowrap;
   overflow: hidden;
@@ -226,11 +254,13 @@
 :is(.on-session, .on-group):is(:hover, :focus-within) .on-actions { display: flex; }
 .on-group:has(.on-actions):is(:hover, :focus-within) .on-count, .on-session:is(:hover, :focus-within) time { display: none; }
 .on-session button.on-open { padding: 0 10px; flex: 1; height: 100%; gap: 6px; }
+[data-shortcut=session] button.on-open { padding-left: var(--shortcut-inset); }
 .on-session.nested button.on-open { padding-left: 33px; }
-.on-session.nested::before, .on-row button.on-more::before {
+.on-session.nested::before, .on-row button.on-more::before,
+.on-session.active.nested:not([data-fuse], :has(.on-fuse-toggle)) .on-open::before {
   content: '';
   position: absolute;
-  left: 19px;
+  left: var(--tree-axis);
   top: -1px;
   bottom: -1px;
   width: 1px;
@@ -274,7 +304,6 @@
 .on-session[data-fuse=last] .on-fuse-line { bottom: 50%; border-bottom: 1.5px solid; border-bottom-left-radius: 5px; }
 .on-session[data-fuse=middle] .on-fuse-line::after { content:''; position:absolute; top:50%; left:0; width:5px; border-top:1.5px solid; }
 .on-busy { display: inline-block; width: 7px; height: 7px; flex: none; background: var(--good); border-radius: 50%; }
-.on-session .on-open:has(.on-busy) time { color: var(--good); }
 .on-row button.on-more { color: var(--muted); font-size: var(--compact-size); padding: 0 4px 0 32px; }
 .on-empty { display: grid; justify-items: center; color: var(--muted); font-size: var(--compact-size); gap: 6px; padding: 32px 4px; }
 .on-empty button { padding: 6px 9px; color: var(--accent); }
@@ -282,8 +311,6 @@
 .on-footer > button:first-child:not(.on-icon) { margin-right: auto; height: 30px; padding: 0 7px; }
 .on-footer > .on-icon:first-child { margin-left: auto; }
 .on-footer button.on-icon { width: 30px; height: 30px; }
-.on-footer button:disabled svg, .on-spin { animation: on-spin 1.2s linear infinite; }
-@keyframes on-spin { to { transform: rotate(360deg); } }
 @container (max-width: 225px) {
   .on-project-bar { font-size: var(--compact-size); }
   .forge-nav .on-project-bar button { padding-inline: 5px; gap: 3px; }
@@ -327,7 +354,12 @@
 .on-view-menu button[aria-checked=false] svg { visibility: hidden; }
 .on-view-menu button[aria-checked=true] svg { color: var(--accent); }
 .on-view-menu button:disabled { opacity: .5; cursor: default; background: transparent; }
-.on-view-menu button .on-more-arrow { margin-left: auto; }
+.on-view-menu button.on-more-arrow { margin-left: auto; }
+.on-pin-range { margin-inline: -5px; padding-inline: 5px; }
+.on-pin-range > button[aria-expanded=true] { background: var(--hover); }
+.on-pin-range .on-more-arrow { margin-left: auto; }
+.on-menu.on-pin-options { position: fixed; inset: auto; margin: 0; width: min(235px, calc(100vw - 12px)); }
+.on-view-menu.on-pin-options button span { margin: 0; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .on-view-menu button span { color: var(--accent); font-variant-numeric: tabular-nums; }
 .on-dialog { box-sizing: border-box; width: min(408px, 94vw); padding: 18px; margin: auto; }
 .on-dialog::backdrop { background: light-dark(#151b2633, #0008); }

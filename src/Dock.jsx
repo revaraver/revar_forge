@@ -2,6 +2,7 @@ import {confirmAction} from './confirmAction.js'
 import React,{forwardRef,useCallback,useEffect,useImperativeHandle,useRef,useState} from 'react'
 import {Activity,AppWindow,ArrowUpRight,Bot,ChevronRight,Compass,FileCode2,FolderTree,GitBranch,GitCompareArrows,Globe2,Layers,Maximize2,Minimize2,NotebookPen,PanelRightClose,Plus,Puzzle,SquareTerminal,ChartPie,X} from 'lucide-react'
 import Panel from './Panel.jsx'
+import {useResource, useViewVisible} from './PanelTools.jsx'
 import {PluginMenu, usePluginPanels, useToolPanel} from './PluginPanels.jsx'
 import {closeDockTab, hydrateDock, monitorTab, openDockTab, overview, serializeDock, setDockVisibility, withoutConversation} from './dockState.js'
 const map={sidecar:[Puzzle,'插件'],monitor:[Activity,'ComfyUI Monitor'],changes:[GitCompareArrows,'修改时间线'],artifacts:[Layers,'会话产物'],service:[Activity,'项目服务'],overview:[Layers,'概览'],diff:[GitCompareArrows,'修改审阅'],files:[FolderTree,'文件'],terminal:[SquareTerminal,'终端'],browser:[Globe2,'浏览器'],memo:[NotebookPen,'会话备忘'],context:[ChartPie,'上下文'],tree:[GitBranch,'对话分支'],agent:[Bot,'子代理'],job:[Activity,'任务输出'],file:[FileCode2,'文件'],plugin:[Puzzle,'插件'],chat:[AppWindow,'会话']}
@@ -10,21 +11,25 @@ const noPanels={config:null}
 function Entry({kind,label,action,extra,subtitle}){
   const Icon=map[kind][0];return <button className="entry" title={subtitle||label} onClick={action}><Icon/><span>{label||map[kind][1]}</span>{extra||<ChevronRight/>}</button>
 }
-function Overview({session,connected,readonly,openTab,plugins,panels,archive,settings,toast}){
-  const [jobs,setJobs]=useState([]),[agents,setAgents]=useState([])
-  const id=session.id
+function useOverviewRows(id,load,matches,enabled,toast){
+  const {data,error}=useResource(id,load,matches,enabled)
+  // Keep the last successful rows when a refresh fails and report the error via toast.
+  const last=useRef()
   useEffect(()=>{
-    if(!connected||readonly)return
-    let alive=true,timer
-    const sync=()=>{
-      timer=null
-      api.call('jobs',{id,summary:true}).then(j=>alive&&setJobs(j)).catch(toast)
-      api.call('rpc',{id,cmd:{type:'get_subagents'}}).then(r=>alive&&setAgents(Array.isArray(r)?r:r?.subagents||[])).catch(e=>alive&&toast(e))
-    }
-    sync()
-    const off=api.on(e=>{if(e.id===id&&!timer&&(e.type==='jobs'||e.frame?.type?.startsWith('subagent_')))timer=setTimeout(sync,240)})
-    return ()=>{alive=false;off();clearTimeout(timer)}
-  },[id,connected,readonly])
+    if(data)last.current={id,data}
+    if(error)toast(error)
+  },[id,data,error,toast])
+  return data??(last.current?.id===id?last.current.data:[])
+}
+function Overview({session,connected,readonly,visible,openTab,plugins,panels,archive,settings,toast}){
+  const id=session.id
+  const enabled=useViewVisible(visible&&!!connected&&!readonly)
+  const jobs=useOverviewRows(id,()=>api.call('jobs',{id,summary:true}),
+    e=>e.id===id&&e.type==='jobs',enabled,toast)
+  const agents=useOverviewRows(id,async()=>{
+    const result=await api.call('rpc',{id,cmd:{type:'get_subagents'}})
+    return Array.isArray(result)?result:result?.subagents||[]
+  },e=>e.id===id&&e.type==='rpc'&&e.frame.type==='subagent_lifecycle',enabled,toast)
   const row=k=><Entry key={k} kind={k} action={()=>openTab({kind:k})}/>
   return <section className="overview">
     {session.cwd&&['diff','files'].map(row)}
@@ -150,6 +155,6 @@ export default forwardRef(function Dock(props,ref){
         .filter(k=>!(hermes&&k==='terminal')&&!(!session.cwd&&['files','terminal','diff'].includes(k))&&!(props.readonly&&['tree','context','agent','job','changes','artifacts'].includes(k)))
         .map(kind=><Entry key={kind} kind={kind} action={()=>open({kind})}/>)}<PluginMenu panels={panels} plugins={props.plugins} settings={()=>{choose(false);props.settings()}} open={open}/></div>}
     </div>
-    {tabs.map(t=><div key={t.key} className="dock-body" hidden={active!==t}>{t.kind==='overview'?<Overview {...props} panels={panels} openTab={open}/>:<Panel {...props} tab={t} visible={active===t&&shown} openTab={open} rememberURL={rememberURL}/>}</div>)}
+    {tabs.map(t=><div key={t.key} className="dock-body" hidden={active!==t}>{t.kind==='overview'?<Overview {...props} visible={active===t&&shown} panels={panels} openTab={open}/>:<Panel {...props} tab={t} visible={active===t&&shown} openTab={open} rememberURL={rememberURL}/>}</div>)}
   </aside>
 })

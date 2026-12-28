@@ -1,7 +1,8 @@
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
 import {useVirtualizer} from '@tanstack/react-virtual'
-import {Check, ChevronDown, Clock3, Layers, LoaderCircle, RefreshCw, Search, X} from 'lucide-react'
+import {Check, ChevronDown, Clock3, Layers, RefreshCw, Search, X} from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import './model-picker.css'
 
 import {combine, loadCatalog, getCachedCatalog, setCachedCatalog, thinkingEfforts, keyOf, normalize} from './modelCatalog.mjs'
@@ -114,7 +115,7 @@ export default function ModelPicker({id,current,onSelect,onClose,onRefreshed,res
   return createPortal(<dialog className="model-picker" ref={dialog} aria-label="选择模型" onKeyDown={keys} onCancel={e=>{e.preventDefault();if(!saving)onClose()}} onPointerDown={e=>{if(e.target===dialog.current&&!saving)onClose()}}>
     <section>
       <header><strong>选择{settingName||'模型'}</strong><label><Search/><input ref={search} placeholder="全局搜索模型、提供商或路由组" aria-label="全局搜索模型" value={query} onChange={e=>{setQuery(e.target.value);scope('')}}/>{query&&<button className="icon" title="清空搜索" onClick={()=>{setQuery('');search.current.focus()}}><X/></button>}</label>
-        <button type="button" className="mp-refresh" title={filter&&filter!=='@recent'?'刷新 OMP 提供商 · '+filter:'刷新 OMP 模型目录'} disabled={loading||saving} onClick={()=>requestCatalog({action:'refresh',provider:filter==='@recent'?'':filter})}>{loading?<LoaderCircle className="spin"/>:<RefreshCw/>}刷新</button>
+        <button type="button" className="mp-refresh" title={filter&&filter!=='@recent'?'刷新 OMP 提供商 · '+filter:'刷新 OMP 模型目录'} disabled={loading||saving} onClick={()=>requestCatalog({action:'refresh',provider:filter==='@recent'?'':filter})}>{loading?<BusyDots/>:<RefreshCw/>}刷新</button>
         <button className="icon" title="关闭模型选择" disabled={saving} onClick={onClose}><X/></button>
       </header>
       <div className="mp-body"><nav aria-label="模型提供商">

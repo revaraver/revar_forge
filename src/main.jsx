@@ -1,7 +1,9 @@
 import {confirmAction} from './confirmAction.js'
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Anvil,PanelLeft,PanelRight,FolderOpen,ArrowUpRight,SquarePen,Clock3,Archive,LoaderCircle,RotateCw,Unplug,LockKeyhole} from 'lucide-react'
+import {Anvil,PanelLeft,PanelRight,FolderOpen,ArrowUpRight,SquarePen,Clock3,Archive,RotateCw,Unplug,LockKeyhole} from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
+import {MotionCovered} from './chatPaint.js'
 import Preferences from './Preferences.jsx'
 import {initUiFont} from './uiFont.js'
 import CommandRegistration from './CommandRegistration.jsx'
@@ -12,6 +14,7 @@ import FuseSettings from './FuseSettings.jsx'
 import WindowBar,{HistoryBar} from './WindowBar.jsx'
 import {TimelineToolbar} from './ChatTimeline.jsx'
 import TaskCenter,{useActivity} from './TaskCenter.jsx'
+import {forgetReadingMark,useReadingVisit} from './readingMarks.js'
 const Shell=React.lazy(()=>import('./PanelSurface.jsx').then(module=>({default:module.Shell})))
 import {useNavigator,useScope,typography,CommandPanel} from './WorkspaceActions.jsx'
 import {playTone} from './NotificationSounds.jsx'
@@ -67,7 +70,7 @@ function Welcome({sourceLabel,sessions,onNew,select,toast,info,settings,sources}
     {recent.length>0&&<><div className="rec-title"><Clock3/>最近对话</div>{recent.map(s=><button className="rec" key={s.id} onClick={()=>select(s)}><span>{s.title||s.preview||'未命名对话'}</span>{s.held&&<LockKeyhole size={13}/>}<small>{base(s.cwd)}</small><ArrowUpRight/></button>)}</>}
     </div></section>
 }
-function ChatHost({session,onVisit,onLocateSession,onFork,toast,openTab,inherit,loaded,refresh,children}){
+function ChatHost({session,onVisit,onLocateSession,onFork,toast,openTab,inherit,loaded,refresh,children,primary,visible=true}){
   const config=useScope(session.source==='hermes'?undefined:session,toast)
   const {id,cwd,source,file}=session
   const [pending,pendingSet]=useState([])
@@ -166,18 +169,18 @@ function ChatHost({session,onVisit,onLocateSession,onFork,toast,openTab,inherit,
   }
   const reconnect=error&&<button className="minor" onClick={retry}><RotateCw/>重新连接</button>
   const dialog=pending.length>0&&!error&&<ChatDialog key={pending[0].id} request={pending[0]} count={pending.length} toast={toast} respond={async(rid,payload)=>{await call('ui',{id,response:{type:'extension_ui_response',id:rid,...payload}});pendingSet(ls=>ls.filter(x=>x.id!==rid))}}/>
-  if(!view)return error?<div className="center" role="alert"><p>{error}</p>{reconnect}</div>:<div className="center oc-chat"><LoaderCircle className="spin"/><p>{readonly||file?'正在读取历史':session.sid?'正在读取会话记录':'正在连接本机 OMP'}</p>{dialog}</div>
+  if(!view)return error?<div className="center" role="alert"><p>{error}</p>{reconnect}</div>:<div className="center oc-chat"><BusyDots/><p>{readonly||file?'正在读取历史':session.sid?'正在读取会话记录':'正在连接本机 OMP'}</p>{dialog}</div>
   function branch(data){
     const chat=pane.current?.firstElementChild
     const visible=chat?.checkVisibility()&&(document.activeElement===document.body||chat.contains(document.activeElement))
     onFork(session,data,visible)
   }
   return <div ref={pane} className="chat-scope" style={{...typography(config),position:'relative'}} data-showing-agent={children ? true : undefined}>
-    <Chat key={version} refreshing={!!refreshing} focusOnOpen={!!loaded&&!children&&!refreshing} onLocateSession={onLocateSession} {...{session:{...session,config},sid:view.sid||id,readonly,archive:view.archive,connected:view,openTab,toast}} activate={activate} startupDialogs={pending} onFork={branch} onInherit={text=>inherit(session,text,view.archive)}/>
+    <Chat key={version} primary={primary} visible={visible&&!children} refreshing={!!refreshing} focusOnOpen={!!loaded&&!children&&!refreshing} onLocateSession={onLocateSession} {...{session:{...session,config},sid:view.sid||id,readonly,archive:view.archive,connected:view,openTab,toast}} activate={activate} startupDialogs={pending} onFork={branch} onInherit={text=>inherit(session,text,view.archive)}/>
     {!children&&(refreshing||error)&&<div style={{position:'absolute',bottom:12,left:12,right:12,margin:'auto',width:'fit-content',maxWidth:'calc(100% - 24px)'}}>
       {dialog}
       <div className="oc-notice" role={error?'alert':'status'} style={{background:'var(--panel)',border:'1px solid var(--line)',borderRadius:10,boxShadow:'var(--shadow)',padding:'8px 12px',overflowWrap:'anywhere'}}>
-        {error?<><span>对话同步失败 · {error}</span>{reconnect}</>:<><LoaderCircle className="spin" size={16}/>{refreshing==='rewind'?'正在同步回退后的对话':'正在重新连接会话'}</>}
+        {error?<><span>对话同步失败 · {error}</span>{reconnect}</>:<><BusyDots/>{refreshing==='rewind'?'正在同步回退后的对话':'正在重新连接会话'}</>}
       </div>
     </div>}
     {children}
@@ -304,11 +307,11 @@ function App(){
   },[ready,info.standalone,locals,workers,native,names,refresh,toast,restoreErrors])
   useEffect(()=>{
     const media=matchMedia('(prefers-reduced-motion: reduce)')
+    const dataset=document.documentElement.dataset
     let mode='full'
-    const update=()=>document.documentElement.dataset.motion=mode==='system'?(media.matches?'reduce':'full'):mode
-    function apply(options){
-      document.documentElement.toggleAttribute('data-software-rendering',options.enabled === false)
-      mode=options.motion
+    const update=()=>dataset.motion=mode==='system'?(media.matches?'reduce':'full'):mode
+    function apply({motion=mode}){
+      mode=motion
       update()
     }
     call('desktopOptions').then(apply).catch(toast)
@@ -344,6 +347,7 @@ function App(){
       if(e.type==='reloadList')refresh()
       if(e.type==='sessionDeleted'){
         ++generation.current
+        if(!pop)forgetReadingMark(e.id)
         const omit=rows=>rows.filter(row=>row.id!==e.id)
         setHistory(omit);setLocals(omit);setWorkers(omit)
         setNames(old=>{const next={...old};delete next[e.id];return next})
@@ -437,6 +441,8 @@ function App(){
   const visibleChat=selectedAgent ? null : focus?.group.id||active
   const [visit,markVisit]=useState(null)
   const activity=useActivity({sessions,workers,active:visibleChat,visit,loaded})
+  const readingId=pop?null:focus?.group.id||active
+  useReadingVisit(readingId,activity[readingId]?.unread,toast)
   const navigation=useNavigator(active,id=>{markVisit({id});backToParent();setLoaded(null);activate(id)},sessions,dock,!pop,toast)
   const nav=focus?{...navigation,canBack:true,back:backFromFuse}:childConversationId?{...navigation,canBack:true,back:backToParent}:navigation
   const select=(s,tab)=>{
@@ -570,12 +576,12 @@ function App(){
     const s={id:group.id,cwd:group.cwd,title:group.name,source:'omp',...sessions.find(row=>row.id===group.id),sid:group.sid}
     const open=tab=>tab.kind==='agent'&&tab.agentId?inspect({parent:active,group,agentId:tab.agentId}):openTab(tab)
     return <section className="fuse-conversation" key={group.id}>
-      <ChatHost session={s} {...{toast,refresh,inherit}} openTab={open} onLocateSession={locate} onFork={fork}>
+      <ChatHost session={s} primary {...{toast,refresh,inherit}} openTab={open} onLocateSession={locate} onFork={fork}>
         {agentId&&<AgentConversation key={agentId} session={s} sid={s.sid} childConversationId={agentId} {...{openTab:open,toast}} onLocateSession={locate} onInherit={text=>inherit(s,text)} onBack={backFromFuse} backLabel="返回二级指挥官"/>}
       </ChatHost>
     </section>
   }
-  function renderChat(id,primary=false){
+  function renderChat(id,primary=false,visible=true){
     const s=id===active?session:sessions.find(x=>x.id===id)
     if(!s)return <div className="center">找不到该会话</div>
     const mode=native[id]
@@ -590,7 +596,7 @@ function App(){
     }
     // A transcript has no live worker subscriptions. Discard it before the first
     // writable render, since Chat attaches in a layout effect before ChatHost loads.
-    return <ChatHost key={`${id}/${s.held===true}/${s.cwd}`} session={s} {...{toast,refresh,inherit}} openTab={open} onLocateSession={locate} onVisit={primary?markVisit:undefined} loaded={primary?setLoaded:undefined} onFork={fork}>
+    return <ChatHost key={`${id}/${s.held===true}/${s.cwd}`} session={s} {...{toast,refresh,inherit,primary,visible}} openTab={open} onLocateSession={locate} onVisit={primary?markVisit:undefined} loaded={primary?setLoaded:undefined} onFork={fork}>
       {primary&&(focus?renderCaptain(focus):childConversationId&&renderAgent(childConversationId))}
     </ChatHost>
   }
@@ -682,6 +688,7 @@ function App(){
       <button onClick={()=>setInfo(old=>({...old,shellFallback:null}))}>知道了</button>
     </aside>}
     <main className="layout">
+    <MotionCovered.Provider value={!!(preferences||tasks||fuseEditor||continuation||commands)}>
     {!pop&&left&&<div className="rail" style={{width}}><HistoryBar {...nav} onSearch={historySearch} onToggle={()=>showLeft(false)} onHome={()=>select({id:''})}/>
       <Sidebar {...{tree,setTree,resolveProject,readArchiveList,agySidebar,hermesSidebar,sessions,workers,native,toast,activity,sourceLabel}}
         standalone={info.standalone} catalog={projects} saved={sidebar} setLayout={setSidebar} sources={visibleSources}
@@ -697,8 +704,9 @@ function App(){
       <div className="title-tools" ref={setToolsHost}/>
       {!focus&&!selectedAgent&&current&&!current.busy&&<button className="icon" title="释放当前会话给 CLI" onClick={()=>runWorkerAction(current,'close',toast)}><Unplug/></button>}
       {session&&<><button className="icon" onClick={()=>newSibling(session)} title="新建对话 Ctrl+N"><SquarePen/></button><button className="icon" onClick={()=>dock.current?.toggle()} title="切换工作面板 Ctrl+Shift+B"><PanelRight/></button></>}
-    </header>{session?<TimelineToolbar value={{host:toolsHost,sid:selectedAgent?agentPrefix(focus?.group.id||active)+selectedAgent:focus?.group.sid||loaded?.sid||session.sid||active}}>{renderChat(active,true)}</TimelineToolbar>:ready?<Welcome sourceLabel={sourceLabel} sessions={listed} select={select} toast={toast} onNew={newSession} info={info} settings={settings} sources={visibleSources}/>:<div className="center"><LoaderCircle className="spin"/>读取本机会话…</div>}</section>}
+    </header>{session?<TimelineToolbar value={{host:toolsHost,sid:selectedAgent?agentPrefix(focus?.group.id||active)+selectedAgent:focus?.group.sid||loaded?.sid||session.sid||active}}>{renderChat(active,true)}</TimelineToolbar>:ready?<Welcome sourceLabel={sourceLabel} sessions={listed} select={select} toast={toast} onNew={newSession} info={info} settings={settings} sources={visibleSources}/>:<div className="center"><BusyDots/>读取本机会话…</div>}</section>}
     {session&&<Dock key={active} ref={dock} {...dockProps}/>}
+    </MotionCovered.Provider>
     {preferences&&<Preferences tree={settingsTree} {...{sources,visibleSources,setSourcePrefs}} initialSection={preferences.initialSection} initialSearch={preferences.initialSearch} {...{info,theme,setTheme,plugins,toast}} session={preferences.session||session} initialPage={preferences.initialPage} initialScope={preferences.initialScope||'global'} openTab={tab=>{settings(false);openTab(tab)}} close={()=>settings(false)}/>}
     {fuseEditor&&<FuseSettings session={fuseEditor} toast={toast} onClose={()=>editFuse(null)}/>}
     {tasks&&<TaskCenter {...{sessions,workers,select,toast,openTab,activity}} close={()=>center(false)}/>}

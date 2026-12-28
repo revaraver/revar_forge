@@ -71,6 +71,7 @@ async function run() {
   const cwd = path.join(base,'project'), dataDir = path.join(base,'data'), id = randomUUID()
   let bridge, round, failure
   const auxiliary = []
+  let labels = 0
   const rejection = {prompt:'PARENT_Rejected',attempts:[],settled:Promise.withResolvers()}
   function broadcast(event) {
     if(round!==rejection || !rejection.attempts.length || event.id!==id || event.type!=='rpc') return
@@ -110,14 +111,26 @@ async function run() {
       // Native auto-effort classification can retry with a single structured
       // output tool. Its own request is independent of the task it classifies.
       if(!body.tools?.length) {
-        auxiliary.push({effort:body.reasoning?.effort,max:body.max_output_tokens})
+        // Native task labels are generated independently of the effort judge.
+        if((body.instructions ?? JSON.stringify(body.input[0])).includes('Label the delegated work')) labels++
+        else auxiliary.push({effort:body.reasoning?.effort,max:body.max_output_tokens})
         return respond(res)
       }
-      if(body.tools.length===1 && JSON.stringify(body.input).includes('judge it only')) return respond(res)
+      if(body.tools.length===1 && JSON.stringify(body.input).includes('judge it only')) {
+        auxiliary.push({judge:true})
+        return respond(res)
+      }
       assert.equal(body.stream,true)
       // A parent's function_call contains the assignment too. Only inspect user content.
       const users = JSON.stringify(body.input.filter(m=>m.role==='user').map(m=>m.content))
       const {name,marker,level,direct} = round
+      if(round.captain){
+        if(users.includes(marker)){
+          assert.equal(body.reasoning?.effort,level,`${name} captain POST`)
+          assert.equal(++round.posts,1,`${name} duplicate captain POST`)
+        }
+        return respond(res)
+      }
       if(users.includes(marker) && !users.includes(round.prompt)) {
         assert.equal(body.reasoning?.effort,level==='off'?'none':level,`${name} child POST`)
         assert(!round.child,`${name} duplicate child POST`)
@@ -132,7 +145,7 @@ async function run() {
       assert(names.has('task'))
       assert.equal(names.has('fuse_control'),direct)
       assert(!names.has('fuse_dispatch'))
-      return respond(res,{name,task:direct?`[fuse-level:persistent] ${marker}`:marker,solutionSpace:'Answer only.'})
+      return respond(res,{name,task:round.prefix+marker,solutionSpace:'Answer only.'})
     } catch(error) {
       failure ??= error
       if(!res.headersSent) res.writeHead(400)
@@ -150,8 +163,8 @@ async function run() {
     assert.equal(session.state.model.provider,'magpie')
     assert.equal(session.state.model.id,model)
     const rpc = (type,params)=>bridge.rpc({id,cmd:{type,...params}})
-    async function probe(name,level,direct) {
-      round = {name,level,direct,prompt:`PARENT_${name}`,marker:`CHILD_${name}`,parents:0}
+    async function probe(name,level,direct,prefix='') {
+      round = {name,level,direct,prefix,prompt:`PARENT_${name}`,marker:`CHILD_${name}`,parents:0}
       const deadline = Date.now()+20000
       await rpc('prompt',{message:round.prompt})
       let checked = false
@@ -194,7 +207,33 @@ async function run() {
     const {config} = await bridge.fuseSettings(scope)
     await bridge.fuseSettings({...scope,save:{...config,enabled:true,strategy:'direct',
       worker:{model:{provider:'magpie',id:model},level:'delegate'}}})
-    await probe('Direct','persistent',true)
+    auxiliary.length=labels=0
+    await probe('Direct','persistent',true,'[fuse-level:persistent] ')
+    await probe('Omitted','medium',true)
+    await probe('LegacyAuto','medium',true,'[fuse-level:auto] ')
+    await probe('Explicit','high',true,'[fuse-level:high] ')
+    assert.deepEqual(auxiliary,[],'Unexpected Fuse worker requests besides task labels')
+    console.log(`Fuse worker: persistent, omitted, legacy auto, explicit high, zero effort judgments, ${labels} task labels`)
+    await bridge.fuseSettings({...scope,save:{...config,enabled:true,strategy:'single',
+      captain:{model:{provider:'magpie',id:model},level:'delegate'}}})
+    for(const [name,requested,level] of [['DefaultCaptain',undefined,'medium'],['OldCaptain','auto','medium'],['ManagedCaptain','ultra','ultra']]) {
+      round={name,marker:`CAPTAIN_${name}`,level,captain:true,posts:0}
+      const receipt=await bridge.fuseControl({id,action:'dispatch',name,task:round.marker,delivery:'report',level:requested})
+      const deadline=Date.now()+10000
+      for(;;){
+        if(failure)throw failure
+        const group=(await bridge.fuseState({id})).groups.find(g=>g.ticket===receipt.ticket)
+        if(group?.status==='completed'){
+          assert.equal(group.effectiveLevel,level)
+          assert.equal(round.posts,1)
+          break
+        }
+        if(group?.status==='failed'||Date.now()>deadline)throw Error(`${name} ${group?.error||'timeout'}`)
+        await delay(50)
+      }
+    }
+    assert.deepEqual(auxiliary,[],'Fuse delegated captain made auxiliary model requests')
+    console.log('Fuse captain: omitted, legacy auto, explicit ultra, zero effort judgments')
 
     // FOMP only attempts a fallback for native values. A rejected max would retry as xhigh.
     round = rejection

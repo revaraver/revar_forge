@@ -58,7 +58,7 @@ function joinAnswer(previous, part, turn, messages, byIndex) {
 function groupPictures(owner, part, files, byIndex) {
   const pictures = [], rest = []
   for (const file of files) {
-    if (file?.path && (file.video?.preview?.data || file.image?.data) && !file.audio && !file.skippedReason) pictures.push(file)
+    if (file?.path && (file.video || file.image?.data) && !file.audio && !file.skippedReason) pictures.push(file)
     else rest.push(file)
   }
   if (!pictures.length) return false

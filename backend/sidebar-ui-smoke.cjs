@@ -79,8 +79,11 @@ async function exercise(page, conversations) {
   const sorting = section.locator('.on-sort'), view = section.locator('.on-view')
   const pins = nav.getByRole('button', { name: /^置顶排序方式/ })
   const archive = nav.getByRole('button', { name: /^已归档/ })
-  const row = name => nav.locator('.on-session').filter({ has: page.getByText(`Sidebar ${name}`, { exact: true }) })
-  const folder = name => nav.locator('.on-group').filter({ has: page.getByText(name, { exact: true }) })
+  const original = nav.locator('.on-row:not([data-shortcut])')
+  const shortcuts = nav.locator('.on-row[data-shortcut="session"]')
+  const pinnedProject = nav.locator('.on-row[data-shortcut="project"] .on-group')
+  const row = (name, scope = nav) => scope.locator('.on-session').filter({ has: page.getByText(`Sidebar ${name}`, { exact: true }) })
+  const folder = name => original.locator('.on-group').filter({ has: page.getByText(name, { exact: true }) })
   const radio = name => menu.getByRole('menuitemradio', { name, exact: true })
   const check = name => menu.getByRole('menuitemcheckbox', { name, exact: true })
   const item = name => menu.getByRole('menuitem', { name, exact: true })
@@ -96,9 +99,9 @@ async function exercise(page, conversations) {
   async function expectModeChoices() {
     await mode.click()
     await menu.waitFor({ state: 'visible' })
-    for (const name of ['默认模式', '项目模式', '对话模式']) await radio(name).waitFor()
+    for (const name of ['固定项目', '动态项目', '对话模式']) await radio(name).waitFor()
     assert.equal(await menu.getByRole('menuitemradio').count(), 3)
-    assert.equal(await radio('默认模式').getAttribute('aria-checked'), 'true')
+    assert.equal(await radio('固定项目').getAttribute('aria-checked'), 'true')
     await close()
   }
   async function switchMode(name) {
@@ -139,8 +142,8 @@ async function exercise(page, conversations) {
     await dateInput(name).fill(dateValue(value))
     await expectMenuOpen()
   }
-  async function action(name, command) {
-    await row(name).locator('.on-open').click({ button: 'right' })
+  async function action(name, command, scope = nav) {
+    await row(name, scope).locator('.on-open').click({ button: 'right' })
     await item(command).click()
     await close()
   }
@@ -161,7 +164,7 @@ async function exercise(page, conversations) {
   const expectRows = (...names) => expectOrder('.forge-nav .on-session .on-open > span', names.map(name => `Sidebar ${name}`))
   const expectGroups = (...names) => expectOrder('.forge-nav .on-group .on-name', names)
 
-  await expectMode('默认模式')
+  await expectMode('固定项目')
   await expectModeChoices()
   for (const [button, label] of [[sorting, /^排序方式/], [view, /^筛选器/]]) {
     assert.match(await button.getAttribute('aria-label'), label)
@@ -171,8 +174,9 @@ async function exercise(page, conversations) {
   await sorting.click()
   await menu.waitFor()
   assert.ok(await menu.getByRole('group', { name: '排序方式' }).count() || await menu.getByText('排序方式', { exact: true }).count(), 'sort menu must expose 排序方式 title/group')
-  for (const name of ['默认排序', '按时间排序', '最新排序', '手动排序', '最新提示词']) await radio(name).waitFor()
-  assert.equal(await menu.getByRole('menuitemradio').count(), 5)
+  const sortChoices = ['默认排序', '按时间排序', '最新排序', '手动排序', '最新提示词']
+  for (const name of sortChoices) await radio(name).waitFor()
+  assert.equal(await menu.getByRole('menuitemradio').count(), sortChoices.length)
   assert.equal(await radio('默认排序').getAttribute('aria-checked'), 'true')
   await close()
   await filters()
@@ -191,11 +195,34 @@ async function exercise(page, conversations) {
   await before(first, second, folder)
   await expectGroups(first, second)
 
-  await switchMode('项目模式')
+  await switchMode('动态项目')
   await expectGroups('project', 'older-project')
   await sort('最新排序')
   await expectGroups('project', 'older-project')
   await expectRows('A', 'F', 'B', 'C', 'D', 'E')
+  await sort('按时间排序')
+  await expectGroups('older-project', 'project')
+  await sort('手动排序')
+  await expectGroups('older-project', 'project')
+  await expectRows('D', 'B', 'C', 'E', 'A', 'F')
+  await before('F', 'A')
+  await expectRows('D', 'B', 'C', 'E', 'F', 'A')
+  await expectSort('手动排序')
+  await sort('最新排序')
+  await expectGroups('project', 'older-project')
+  await sort('手动排序')
+  await expectGroups('older-project', 'project')
+  await expectRows('D', 'B', 'C', 'E', 'F', 'A')
+  await folder('project').click({ button: 'right' })
+  await item('置顶项目').click()
+  await expectGroups('已置顶', 'project', 'older-project', 'project')
+  assert.equal(await pinnedProject.locator('.on-toggle').getAttribute('aria-expanded'), 'false')
+  assert.equal(await nav.locator('.on-row [aria-label="项目已置顶"]').count(), 0)
+  await expectRows('D', 'B', 'C', 'E', 'F', 'A')
+  await pinnedProject.click({ button: 'right' })
+  await item('取消置顶项目').click()
+  await expectGroups('older-project', 'project')
+  await sort('最新排序')
   await switchMode('对话模式')
   await expectRows('A', 'B', 'C', 'D', 'E', 'F')
   await expectGroups()
@@ -222,7 +249,7 @@ async function exercise(page, conversations) {
   await sort('最新提示词')
   await expectRows('D', 'B', 'C', 'A', 'E', 'F')
   await sort('手动排序')
-  await expectRows('D', 'B', 'C', 'A', 'E', 'F')
+  await expectRows('D', 'B', 'C', 'F', 'E', 'A')
   await sort('最新排序')
   await expectRows('A', 'B', 'C', 'D', 'E', 'F')
   await before('C', 'A')
@@ -315,7 +342,7 @@ async function exercise(page, conversations) {
 
   // The first source is omp (Forge in standalone builds, OMP otherwise).
   await nav.locator('.on-source button').first().click()
-  await switchMode('默认模式')
+  await switchMode('固定项目')
   await filters()
   if (await item('重置筛选器').isEnabled()) await reset()
   assert.equal(await radio('全部时间').getAttribute('aria-checked'), 'true')
@@ -348,8 +375,8 @@ async function exercise(page, conversations) {
       const owner = byName.get(path.basename(cwd))
       assert.equal(owner.cwd, cwd)
       assert.equal(members[`sid:${id}`], owner.id, `Sidebar ${name} project`)
-      await row(name).waitFor()
-      assert.equal(await row(name).count(), 1)
+      await row(name, original).waitFor()
+      assert.equal(await row(name, original).count(), 1)
     }
     return root.id
   }
@@ -384,15 +411,60 @@ async function exercise(page, conversations) {
   const parentMenu = await folderMenu(parent)
   await close()
   assert.deepEqual(await folderMenu(child), parentMenu)
-  await close()
+  await item('置顶项目').click()
+  await sort('手动排序')
+  await expectGroups('已置顶', child, parent, child)
+  assert.equal(await pinnedProject.getAttribute('data-project-id'), await folder(child).getAttribute('data-project-id'))
+  await expectRows('D', 'B', 'C', 'B', 'D', 'E', 'A', 'F')
+  await expectOrder('.forge-nav .on-row[data-shortcut] :is(.on-name, .on-open > span)', [child, 'Sidebar D', 'Sidebar B'])
+
+  const toggleParent = folder(parent).locator('.on-toggle')
+  await toggleParent.click()
+  await expectRows('D', 'B', 'A', 'F')
+  const current = row('D', shortcuts).locator('.on-open')
+  await current.click()
+  await row('D', shortcuts).locator('[aria-current="page"]').waitFor()
+  assert.equal(await toggleParent.getAttribute('aria-expanded'), 'false')
+  assert.equal(await row('D', original).count(), 0)
+
+  // Keep the shortcuts visible but force the original B below the viewport.
+  const compact = await page.addStyleTag({ content: '.forge-nav .on-scroll { max-height: 140px }' })
+  await action('B', '定位到原位置', shortcuts)
+  await page.waitForFunction(() => {
+    const scroll = document.querySelector('.forge-nav .on-scroll')
+    const located = scroll.querySelector('.on-row.on-located:not([data-shortcut])')
+    if (!scroll.scrollTop || located?.querySelector('.on-open > span')?.textContent !== 'Sidebar B') return false
+    const viewport = scroll.getBoundingClientRect(), bounds = located.getBoundingClientRect()
+    return bounds.top >= viewport.top - 1 && bounds.bottom <= viewport.bottom + 1
+  })
+  assert.equal(await toggleParent.getAttribute('aria-expanded'), 'true')
+  assert.equal(await current.getAttribute('aria-current'), 'page')
+  await compact.evaluate(style => style.remove())
+  await row('B', shortcuts).locator('.on-open').click({ button: 'right' })
+  await item('置顶范围').click()
+  const pinMenu = page.getByRole('menu', { name: '置顶范围', exact: true })
+  await pinMenu.getByRole('menuitem', { name: '取消全局置顶', exact: true }).click()
+  await menu.waitFor({ state: 'hidden' })
+  await expectRows('D', 'C', 'B', 'D', 'E', 'A', 'F')
+  assert.equal(await row('B', original).count(), 1)
+  assert.equal(await row('B', shortcuts).count(), 0)
 }
 
 async function test() {
   const original = process.cwd(), base = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-sidebar-'))
   const cwd = path.join(base, 'project'), dataDir = path.join(base, 'data')
   const errors = []
-  let app, page, isolated = false, requests = 0
-  const server = http.createServer((_req, res) => { requests++; res.writeHead(403); res.end() })
+  let app, page, isolated = false
+  const requests = []
+  const server = http.createServer((req, res) => {
+    const route = `${req.method} ${req.url}`
+    requests.push(route)
+    if (route === 'GET /v1/models') {
+      res.writeHead(200, {'Content-Type':'application/json'})
+      return res.end(JSON.stringify({data:[{id:'demo-root',context_window:128000}]}))
+    }
+    res.writeHead(403).end()
+  })
   try {
     server.listen(0, '127.0.0.1'); await once(server, 'listening')
     for (const key of Object.keys(process.env)) if (key.startsWith('FORGE_')) delete process.env[key]
@@ -400,15 +472,32 @@ async function test() {
     const conversations = histories(base, cwd)
     fs.writeFileSync(path.join(dataDir, 'desktop-options.json'), JSON.stringify({ acceleration: false, tray: false, bell: 'off' }))
     const userData = path.join(dataDir, 'desktop')
-    app = await launchDesktop({env:{...process.env,APPDATA:base,LOCALAPPDATA:base}})
-    assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), userData)
-    page = await app.firstWindow()
-    page.setDefaultTimeout(12000)
-    page.on('pageerror', error => errors.push(error.message))
-    assert.equal(await page.evaluate(async () => (await window.forge.call('info')).dataDir), dataDir)
-    isolated = true
+    async function launch() {
+      isolated = false
+      app = await launchDesktop({env:{...process.env,APPDATA:base,LOCALAPPDATA:base}})
+      assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), userData)
+      page = await app.firstWindow()
+      page.setDefaultTimeout(12000)
+      page.on('pageerror', error => errors.push(error.message))
+      assert.equal(await page.evaluate(async () => (await window.forge.call('info')).dataDir), dataDir)
+      isolated = true
+    }
+    await launch()
     await exercise(page, conversations)
-    assert.equal(requests, 0, 'sidebar actions must not send model requests')
+    await page.evaluate(() => window.forge.call('shutdown'))
+    await app.close()
+    await launch()
+    await page.locator('.on-sort[title="排序方式 · 手动排序"]').waitFor()
+    const nav = page.locator('.forge-nav')
+    await nav.getByText('Sidebar A', { exact: true }).waitFor()
+    await nav.locator('.on-row[data-shortcut="project"] .on-toggle[aria-expanded="false"]').waitFor()
+    assert.deepEqual(await nav.locator('.on-group .on-name').allTextContents(), ['已置顶', 'project', 'older-project', 'project'])
+    assert.deepEqual(await nav.locator('.on-row[data-shortcut] :is(.on-name, .on-open > span)').allTextContents(), ['project', 'Sidebar D'])
+    assert.deepEqual(await nav.locator('.on-row:not([data-shortcut]) .on-open > span').allTextContents(), ['C', 'B', 'D', 'E', 'A', 'F'].map(name => `Sidebar ${name}`))
+    // Opening an actual history tab initializes model discovery and local service probes.
+    const discovery = new Set(['GET /v1/models','GET /','GET /.well-known/serviceinfo','GET /live',
+      'GET /v1/cluster/auth','GET /v1/system/info','GET /version'])
+    assert.deepEqual(requests.filter(route => !discovery.has(route)), [], 'sidebar actions must not send model requests')
     assert.deepEqual(errors, [])
   } finally {
     if (isolated && !page.isClosed()) await page.evaluate(() => window.forge.call('shutdown')).catch(() => {})

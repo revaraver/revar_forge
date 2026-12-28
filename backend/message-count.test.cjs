@@ -14,7 +14,7 @@ const { outputFiles } = buildSync({
                export { displayed, project } from './timelineModel.js'`,
     resolveDir: resolve(__dirname, '../src')
   },
-  platform: 'node', format: 'cjs', packages: 'external', loader: { '.css': 'empty' },
+  platform: 'node', format: 'cjs', packages: 'external', loader: { '.css': 'empty', '.png': 'dataurl' },
   bundle: true, write: false
 })
 const ui = {}

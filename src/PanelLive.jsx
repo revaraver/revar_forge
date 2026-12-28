@@ -5,7 +5,7 @@ import {
   Activity, Bot, Check, ChevronRight, ChevronsDownUp, GitBranch,
   GitFork, List, Square, Terminal, User, Wrench, X
 } from 'lucide-react'
-import { Empty, Icon, Pending, Refresh, useFollow, useResource, ContextBreakdown } from './PanelTools.jsx'
+import { Empty, Icon, Pending, Refresh, useFollow, useResource, useViewVisible, ContextBreakdown } from './PanelTools.jsx'
 
 function rpc(id, type, params) {
   return window.forge.call('rpc', { id, cmd: { type, ...params } })
@@ -134,11 +134,12 @@ export function Tree({ session: { id }, toast }) {
 
 function agentKey(agent) { return agent.subagentId ?? agent.id }
 
-export function Agent({ session: { id }, openTab, childConversationId }) {
+export function Agent({ session: { id }, visible, openTab, childConversationId }) {
+  const enabled = useViewVisible(visible)
   const resource = useResource(id, async () => {
     const data = await rpc(id, 'get_subagents')
     return Array.isArray(data) ? data : data.subagents
-  }, event => sessionUpdate(event, id) || (event.id === id && event.type === 'rpc' && event.frame.type === 'subagent_lifecycle'))
+  }, event => sessionUpdate(event, id) || (event.id === id && event.type === 'rpc' && event.frame.type === 'subagent_lifecycle'), enabled)
   if (!resource.data) return <Pending resource={resource} />
   return <><div className="op-bar"><strong className="op-grow">子代理 · {resource.data.length}</strong><Refresh resource={resource} /></div>
     <div className="op-scroll">{resource.data.map(item => {
@@ -151,28 +152,113 @@ export function Agent({ session: { id }, openTab, childConversationId }) {
   </>
 }
 
-export function Jobs({ session: { id }, tab, openTab, toast }) {
-  async function cancel(jobId) {
-    if (!await confirmAction('停止任务','停止这项 OMP 后台任务？')) return
-    try { await window.forge.call('cancelJob', {id,jobId}) } catch(e) { toast(e.message) }
-  }
-  const resource = useResource(id, () => window.forge.call('jobs', { id, summary: !tab.jobId }), event => event.type === 'jobs' && event.id === id)
-  const job = resource.data?.find(item => item.jobId === tab.jobId)
-  const follow = useFollow(job?.text)
+export function Jobs({ session: { id }, visible, tab, openTab, toast }) {
+  const enabled = useViewVisible(visible)
+  return tab.jobId ? <JobOutput id={id} jobId={tab.jobId} enabled={enabled} toast={toast} />
+    : <JobList id={id} enabled={enabled} openTab={openTab} />
+}
+
+function JobList({ id, enabled, openTab }) {
+  const resource = useResource(id, () => window.forge.call('jobs', { id, summary: true }), event => event.type === 'jobs' && event.id === id, enabled)
   if (!resource.data) return <Pending resource={resource} />
   return <>
-    <div className="op-bar"><strong className="op-grow op-cut" title={job?.title}>{job?.title || '后台任务'}</strong>
-      {job?.native && job.status==='running' && <Icon icon={Square} title="停止后台任务" onClick={()=>cancel(job.jobId)}/>}
-      {job?.percent!=null && <small>{job.percent}%</small>}<Badge status={job?.status} /><Refresh resource={resource} />
-    </div>
-    {tab.jobId ? <div className="op-scroll" {...follow}>
-      {job?.text ? <pre className="op-code op-wrap">{job.text}</pre> : <Empty icon={Terminal}>{job ? '暂无输出' : '找不到该任务的实时记录'}</Empty>}
-    </div> : <div className="op-scroll">
+    <div className="op-bar"><strong className="op-grow op-cut">后台任务</strong><Refresh resource={resource} /></div>
+    <div className="op-scroll">
       {resource.data.map(item => <button key={item.jobId} className="op-item op-task" onClick={() => openTab({ kind: 'job', jobId: item.jobId, title: item.title })}>
         <Activity size={16} /><div className="op-grow"><strong className="op-cut">{item.title}</strong><span className="op-cut op-dim">{item.jobId}</span></div>
         <Badge status={item.status} /><ChevronRight size={14} />
       </button>)}
       {!resource.data.length && <Empty icon={Check}>本次会话暂无后台任务</Empty>}
-    </div>}
+    </div>
+  </>
+}
+
+function useJobOutput(id, jobId, enabled) {
+  const [state, setState] = useState({})
+  // Panel keys the view by session and job. Keep the read lock across visibility changes.
+  const reader = useRef({}).current
+  useEffect(() => {
+    if (!enabled) return
+    let disposed = false, queued = false, timer
+    async function read() {
+      clearTimeout(timer)
+      timer = undefined
+      if (reader.busy) { queued = true; return }
+      reader.busy = true
+      queued = false
+      try {
+        const result = await window.forge.call('jobOutput', { id, jobId, revision: reader.job?.revision })
+        if (disposed) return
+        if (!result?.unchanged) reader.job = result
+        if (!result?.unchanged || reader.error) {
+          reader.error = ''
+          setState({ data: reader.job })
+        }
+      } catch (error) {
+        if (!disposed && reader.error !== error.message) {
+          reader.error = error.message
+          setState({ data: reader.job, error: reader.error })
+        }
+      } finally {
+        reader.busy = false
+        if (disposed) reader.refresh?.()
+        else if (reader.job?.status === 'running' || (queued && !reader.job?.native)) timer = setTimeout(read, queued ? 125 : 500)
+      }
+    }
+    reader.refresh = read
+    const off = window.forge.on(event => {
+      if (event.type !== 'jobs' || event.id !== id) return
+      const job = reader.job
+      // Polling covers progress bursts. Expedite the final snapshot even for a mapped tool call.
+      const finishing = job?.status === 'running' && event.changed?.some(item => item.jobId === job.jobId && item.status !== 'running')
+      if (job && !finishing && (job.native || !event.changed?.some(item => item.status === 'running'))) return
+      if (reader.busy) queued = true
+      else if (!timer || finishing) {
+        clearTimeout(timer)
+        timer = setTimeout(read, 125)
+      }
+    })
+    read()
+    return () => { disposed = true; clearTimeout(timer); off(); reader.refresh = null }
+  }, [id, jobId, enabled, reader])
+  return { ...state, refresh: () => reader.refresh?.() }
+}
+
+function JobOutput({ id, jobId, enabled, toast }) {
+  const resource = useJobOutput(id, jobId, enabled)
+  const job = resource.data
+  const follow = useFollow(job)
+  async function cancel() {
+    if (!await confirmAction('停止任务','停止这项 OMP 后台任务？')) return
+    try { await window.forge.call('cancelJob', { id, jobId: job.jobId }) } catch(e) { toast(e.message) }
+  }
+  if (job === undefined || (!job && resource.error)) return <Pending resource={resource} />
+  const running = job?.status === 'running'
+  return <>
+    <div className="op-bar"><strong className="op-grow op-cut" title={job?.title}>{job?.title || '后台任务'}</strong>
+      {job?.native && running && <Icon icon={Square} title="停止后台任务" onClick={cancel} />}
+      {job?.percent != null && <small>{job.percent}%</small>}
+      <Badge status={job?.status} />
+      {job?.exitCode != null && <span className="op-status">退出码 {job.exitCode}</span>}
+      <Refresh resource={resource} />
+    </div>
+    {job?.command && <details className="op-job-command"><summary className="op-inset op-dim">执行命令</summary>
+      <pre className="op-code op-wrap">{job.command}</pre>
+    </details>}
+    {resource.error && <div className="op-inset op-danger">读取输出失败 · {resource.error}</div>}
+    {job?.truncated && <div className="op-inset op-dim">输出已截断</div>}
+    <div className="op-scroll" {...follow}>
+      {!job ? <Empty icon={Terminal}>找不到该任务的实时记录</Empty> : <>
+        {!!job.streams?.length && <div className="op-job-stream op-inset op-dim">标准输出和错误{!job.text && !job.unavailable && ' · 暂无输出'}</div>}
+        {job.text && <pre className="op-code op-wrap">{job.text}</pre>}
+        {job.unavailable ? <Empty icon={Terminal}>实时输出不可用 · {job.unavailable}</Empty>
+          : !job.text && !job.streams?.length && <Empty icon={Terminal}>{running ? '运行中，暂无输出' : '任务已结束，无输出'}</Empty>}
+        {job.streams?.map(stream => <section key={stream.id}>
+          <div className="op-job-stream op-inset op-dim">流 {stream.id} · {stream.label}{stream.truncated && ' · 已截断'}
+            {stream.binary ? ' · 二进制内容' : !stream.text && ' · 暂无输出'}</div>
+          {!stream.binary && stream.text && <pre className="op-code op-wrap">{stream.text}</pre>}
+        </section>)}
+      </>}
+    </div>
   </>
 }

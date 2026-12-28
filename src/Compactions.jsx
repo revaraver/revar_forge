@@ -1,5 +1,7 @@
 import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react'
-import { AlertCircle, Ban, CheckCircle2, ChevronRight, ChevronsDownUp, LoaderCircle } from 'lucide-react'
+import { AlertCircle, Ban, CheckCircle2, ChevronRight, ChevronsDownUp } from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
+import { useElapsedClock } from './chatPaint.js'
 import CompactionContext from './CompactionContext.jsx'
 import './compactions.css'
 
@@ -184,13 +186,8 @@ function elapsed(ms) {
   return `${Math.floor(s/60)} 分 ${Math.floor(s%60)} 秒`
 }
 function Duration({record:r}) {
-  const [now,setNow] = useState(Date.now)
   const ticking = r.status === 'running' && !!r.started
-  useLayoutEffect(() => {
-    if (!ticking) return
-    const timer = setInterval(() => setNow(Date.now()),250)
-    return () => clearInterval(timer)
-  },[ticking])
+  const now = useElapsedClock(ticking)
   const ms = r.durationMs ?? ((ticking ? now : r.ended) - r.started)
   if (Number.isFinite(ms)) return <span>{elapsed(ms)}</span>
   if (!r.ended) return null
@@ -208,7 +205,7 @@ export function CompactionCard({record:r,id,sid,forcedOpen = false,onToggle,onLo
   const running = r.status === 'running'
   const [expanded,setExpanded] = useState(false)
   const open = expanded || forcedOpen || running
-  const Glyph = running ? LoaderCircle : r.status === 'done' ? CheckCircle2 : r.status === 'failed' ? AlertCircle : Ban
+  const Glyph = running ? BusyDots : r.status === 'done' ? CheckCircle2 : r.status === 'failed' ? AlertCircle : Ban
   const before = r.tokensBefore, after = r.tokensAfter
   const reason = r.reason && (reasons[r.reason] || r.reason)
   const method = r.method && (r.method === 'compact' ? '摘要压缩' : r.method)

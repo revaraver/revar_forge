@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useMemo, useRef } from 'react'
+import { revealAfter } from './chatPaint.js'
 
 // Antigravity smooth streaming stagger scheduler (HBb / JBb / KBb / PBb).
 // Spreads newly arrived words/CJK segments and block elements across an adaptive
@@ -62,10 +63,6 @@ export function claimStaggerDelays(state, count) {
   return delays
 }
 
-function fadeStyle(delay) {
-  return { animation: `oc-fade-in 0.2s ease-out ${delay}ms backwards` }
-}
-
 function segmentWord(token) {
   if (wordSegmenter && CJK_RE.test(token)) {
     return Array.from(wordSegmenter.segment(token), ({ segment }) => segment)
@@ -110,10 +107,10 @@ export function StreamRevealProvider({ animate, children }) {
 
 export function useBlockReveal() {
   const { state, reduced } = useContext(StreamRevealContext)
-  const delayRef = useRef(undefined)
-  if (reduced) delayRef.current = null
-  else if (delayRef.current === undefined) delayRef.current = state ? claimStaggerDelays(state, 1)[0] : null
-  return delayRef.current === null ? undefined : fadeStyle(delayRef.current)
+  const reveal = useRef(undefined)
+  if (reduced) reveal.current = null
+  else if (reveal.current === undefined) reveal.current = state ? revealAfter(claimStaggerDelays(state, 1)[0]) : null
+  return reveal.current
 }
 
 export function StaggerText({ children }) {
@@ -142,9 +139,8 @@ export function StaggerText({ children }) {
     let cursor = 0
     return tokens.map(({ key, content, block }) => {
       if (block) return React.cloneElement(content, { key })
-      if (!seen.has(key)) seen.set(key, delays ? delays[cursor++] : null)
-      const delay = seen.get(key)
-      return <span key={key} style={delay === null ? undefined : fadeStyle(delay)}>{content}</span>
+      if (!seen.has(key)) seen.set(key, delays ? revealAfter(delays[cursor++]) : null)
+      return <span key={key} ref={seen.get(key)}>{content}</span>
     })
   }, [children, state, reduced])
 }

@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {createPortal} from 'react-dom'
 import TurnRail from './TurnRail.jsx'
 export const TimelineToolbar=React.createContext(null)
-import { Bookmark, ChevronRight, CircleAlert, Clock3, FileDiff, ListTree, LoaderCircle, Search, Undo2 } from 'lucide-react'
+import { Bookmark, ChevronRight, CircleAlert, Clock3, FileDiff, ListTree, Search, Undo2 } from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
+import { useElapsedClock } from './chatPaint.js'
 import { ChatMessage, fileBadge } from './ChatMessage.jsx'
 import { collectTurnFileChanges, describeTurnFocus, formatWorkedFor } from './toolSummary.js'
 import { Plan, PlanChip, resultPlan } from './ProgressShelf.jsx'
@@ -25,13 +27,19 @@ const complete = () => 'complete'
 const nestedScrollers = '.ot-tray, .oc-thinking > div, .oc-tool-detail pre, .oc-agent-prompt, .oc-tool-links[data-agents], .oc-job-notice + .oc-plain, .oc-code pre'
 function useNestedTail(view, trayKey, replyKey) {
   const [above, setAbove] = useState(false)
+  const lastAbove = useRef(false)
+  const updateAbove = useCallback(value => {
+    if (lastAbove.current === value) return
+    lastAbove.current = value
+    setAbove(value)
+  }, [])
   const pending = useRef(false)
   const boxes = useRef([])
   const { list, start, end, jump } = view
   useLayoutEffect(() => {
     const roots = [trayKey, replyKey].filter(Boolean).map(key =>
       list.current.querySelector(`:scope > [data-unit="${CSS.escape(key)}"]`)).filter(Boolean)
-    const sync = () => setAbove(boxes.current.some(el => el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop > 2))
+    const sync = () => updateAbove(boxes.current.some(el => el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop > 2))
     const resize = new ResizeObserver(sync)
     const collect = () => {
       resize.disconnect()
@@ -39,7 +47,18 @@ function useNestedTail(view, trayKey, replyKey) {
       for (const box of boxes.current) resize.observe(box)
       sync()
     }
-    const changes = new MutationObserver(collect)
+    // New words are plain text spans. Only structural edits can add or
+    // remove scroll containers. Existing containers can still gain content.
+    const changes = new MutationObserver(records => {
+      for (const record of records) {
+        for (const nodes of [record.addedNodes, record.removedNodes]) {
+          for (const node of nodes) {
+            if (node.nodeType === 1 && (node.localName !== 'span' || node.childElementCount)) return collect()
+          }
+        }
+      }
+      if (boxes.current.length) sync()
+    })
     for (const root of roots) {
       root.addEventListener('scroll', sync, true)
       changes.observe(root, { childList: true, subtree: true })
@@ -50,19 +69,19 @@ function useNestedTail(view, trayKey, replyKey) {
       resize.disconnect()
       for (const root of roots) root.removeEventListener('scroll', sync, true)
     }
-  }, [list, start, end, trayKey, replyKey])
+  }, [list, start, end, trayKey, replyKey, updateAbove])
   // The outer jump may first need to mount the last virtual page.
   useLayoutEffect(() => {
     if (!pending.current) return
     pending.current = false
     for (const el of boxes.current) el.scrollTop = el.scrollHeight
-    setAbove(false)
+    updateAbove(false)
   })
   const jumpToBottom = useCallback(() => {
     pending.current = true
     jump()
-    setAbove(false)
-  }, [jump])
+    updateAbove(false)
+  }, [jump, updateAbove])
   return { above: view.above || above, jumpToBottom, pending, trayKey }
 }
 export function useTimeline(props) {
@@ -331,12 +350,7 @@ export function useTimeline(props) {
 }
 
 function TurnTime({ turn, compact = false }) {
-  const [now, tick] = useState(Date.now)
-  useEffect(() => {
-    if (!turn.live || !Number.isFinite(turn.started)) return
-    const timer = setInterval(() => tick(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [turn.live, turn.started])
+  const now = useElapsedClock(turn.live && Number.isFinite(turn.started))
   const ms = turn.live ? Math.max(0, now - turn.started) : turn.elapsed
   const time = compact ? formatWorkedFor(ms) : elapsed(ms)
   if (!time) return null
@@ -483,7 +497,8 @@ function Execution({ row, timeline }) {
     {livePhases && <Plan phases={livePhases}/>}
     <div className="ot-focus-row">
       <button type="button" className="ot-process ot-focus-bar" aria-expanded={open} title={focus} onClick={event => toggle(row, event.currentTarget)}>
-        <span className={'ot-focus-title' + (row.live ? ' ot-shimmer' : '')}>{headerLabel}</span>
+        {row.live && <BusyDots/>}
+        <span className="ot-focus-title">{headerLabel}</span>
         <span className="ot-focus-meta">
           {row.live && <TurnTime turn={row} compact/>}
           {!!row.replies && <span>{row.replies} 封回信</span>}

@@ -166,7 +166,7 @@ function Models({ session, config, change, scope, supportsDelivery }) {
     </section>}
     <section className="fs-models">
       <h3><Bot/>分层模型与思考强度</h3>
-      <p>一级沿用输入栏设置。选择「上级指定」后，上级可为单次任务选择思考强度，未指定时使用自动。切换模型或高低智档位会保留原强度，请核对新模型的可用选项。</p>
+      <p>一级沿用输入栏设置。选择「上级指定」后，上级只能选择固定思考强度。漏填时优先用中等，模型不支持时改用可用档位，无需额外调用模型判断。切换模型或高低智档位会保留原强度，请核对新模型的可用选项。</p>
       {!catalog && catalogError && <p role="alert">读取模型目录失败，暂时无法核对思考强度。请在选择模型时刷新目录。</p>}
       {['captain', 'worker'].map(key => {
         const { model, level, tier } = config[key], name = roles[key]
@@ -328,6 +328,8 @@ export default function FuseSettings({ session: context, toast, onClose }) {
             <div className="fs-strategies">{strategies.map(([value, text, hint, Icon]) => <button type="button" key={value} aria-pressed={draft.strategy === value} onClick={() => change({ strategy: value })}>
               <strong><Icon/>{text}</strong><small>{hint}</small>
             </button>)}</div>
+            {draft.strategy === 'auto' && <p>简单任务由一级处理，一次性工作直接派给 Worker。只有需要持续规划、协调和验收的大型任务才交给固定二级，后续按职责复用原会话。</p>}
+            <p>二级完成或停止本单后保留待用。明确要求杀掉二级会停止并归档，从左栏移除。可在「已归档」中右键取消归档。</p>
           </section>
           {partial && overrides.length > 0 && <details className="fs-overrides">
             <summary>本层单独设置 · {overrides.length} 项</summary>

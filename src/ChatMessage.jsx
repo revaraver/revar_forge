@@ -1,5 +1,7 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import Image, { scrollMedia } from './ChatImage.jsx'
+import BusyDots from './BusyDots.jsx'
+import { scheduleTimeLabel, useElapsedClock } from './chatPaint.js'
 import { countMessageText, markdownBody } from './messageCount.mjs'
 import { mentionFiles } from './attachmentPaths.mjs'
 import Markdown from 'react-markdown'
@@ -41,7 +43,7 @@ function CodeBlock({ node }) {
   const follow = React.useContext(StreamingCode)
   const viewport = useTailScroll(text, follow)
   const reveal = useBlockReveal()
-  return <div className="oc-code" style={reveal}><div>{language || '代码'}<CopyButton text={text}/></div><pre {...viewport}><code><ReferenceText text={text}/></code></pre></div>
+  return <div className="oc-code" ref={reveal}><div>{language || '代码'}<CopyButton text={text}/></div><pre {...viewport}><code><ReferenceText text={text}/></code></pre></div>
 }
 function RevealParagraph({ node, children, ...props }) {
   return <p {...props}><StaggerText>{children}</StaggerText></p>
@@ -53,19 +55,19 @@ function revealHeading(Tag) {
 }
 function RevealListItem({ node, children, style, ...props }) {
   const reveal = useBlockReveal()
-  return <li {...props} style={reveal ? { ...style, ...reveal } : style}><StaggerText>{children}</StaggerText></li>
+  return <li {...props} style={style} ref={reveal}><StaggerText>{children}</StaggerText></li>
 }
 function RevealBlockquote({ node, children, style, ...props }) {
   const reveal = useBlockReveal()
-  return <blockquote {...props} style={reveal ? { ...style, ...reveal } : style}>{children}</blockquote>
+  return <blockquote {...props} style={style} ref={reveal}>{children}</blockquote>
 }
 function RevealHr({ node, style, ...props }) {
   const reveal = useBlockReveal()
-  return <hr {...props} style={reveal ? { ...style, ...reveal } : style}/>
+  return <hr {...props} style={style} ref={reveal}/>
 }
 function RevealTable({ children }) {
   const reveal = useBlockReveal()
-  return <div className="oc-table" style={reveal}><table>{children}</table></div>
+  return <div className="oc-table" ref={reveal}><table>{children}</table></div>
 }
 const components = {
   a: Link, pre: CodeBlock, code: Code,
@@ -112,57 +114,6 @@ function prepareText(m, user) {
 }
 function PlainText({ text }) {
   return <div className="oc-plain"><ReferenceText text={text}/></div>
-}
-function imageError(path) {
-  return <span className="oc-error">图片无法加载{path && ` · ${path}`}</span>
-}
-
-function Image({ block, path }) {
-  if (typeof block.data !== 'string' || !block.data || !/^image\/(png|jpeg|jpg|webp|gif|avif)$/i.test(block.mimeType)) return imageError(path)
-  const data = block.data.replace(/^data:[^;,]+;base64,/, '')
-  if (data.startsWith('blob:')) {
-    const hash = /^blob:sha256:([a-f0-9]{64})$/.exec(data)?.[1]
-    return hash ? <BlobImage key={hash} hash={hash} mimeType={block.mimeType} path={path}/> : imageError(path)
-  }
-  return <ImagePreview source={`data:${block.mimeType};base64,${data}`} path={path}/>
-}
-
-// Resolve live references only while the image is visible in an expanded card.
-// A new digest remounts this component, so late reads cannot replace a newer image.
-function BlobImage({ hash, mimeType, path }) {
-  const [data, setData] = useState(null)
-  useEffect(() => {
-    let active = true
-    window.forge.call('readImageBlob', { hash }).then(value => {
-      if (active) setData(value || '')
-    }, () => { if (active) setData('') })
-    return () => { active = false }
-  }, [hash])
-  if (data === null) return <small>正在加载图片…</small>
-  return data ? <ImagePreview source={`data:${mimeType};base64,${data}`} path={path}/> : imageError(path)
-}
-
-function ImagePreview({ source, path }) {
-  const [failed, setFailed] = useState(null)
-  const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!open) return
-    const close = event => { if (event.key === 'Escape') setOpen(false) }
-    document.addEventListener('keydown', close)
-    return () => document.removeEventListener('keydown', close)
-  }, [open])
-  if (failed === source) return imageError(path)
-  const preview = open && typeof document !== 'undefined' ? createPortal(
-    <div className="oc-image-lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onClick={event => { if (event.target === event.currentTarget) setOpen(false) }}>
-      <button type="button" className="oc-image-lightbox-close" aria-label="关闭图片预览" title="关闭图片预览" onClick={() => setOpen(false)}>×</button>
-      <img className="oc-image-lightbox-image" src={source} alt="图片附件大图"/>
-    </div>, document.body) : null
-  return <>
-    <button type="button" className="oc-image" onClick={() => setOpen(true)} title={path || '在页面内放大查看'}>
-      <img loading="lazy" src={source} alt="图片附件" onError={() => { setOpen(false); setFailed(source) }}/>
-    </button>
-    {preview}
-  </>
 }
 
 function chatSessionId(args, result) {
@@ -263,13 +214,9 @@ function Thinking({ message, block, process, reveal, onExpand }) {
   const content = thinkingText(message, block)
   const text = /\S/.test(content) ? content : ''
   const ms = Number(block.duration)
-  const [seconds,setSeconds] = useState(0)
-  useEffect(()=>{
-    if(!process?.live)return
-    const since = Date.now()
-    const timer = setInterval(()=>setSeconds(Math.floor((Date.now()-since)/1000)),1000)
-    return ()=>clearInterval(timer)
-  },[process?.live])
+  const now = useElapsedClock(!!process?.live)
+  const [since] = useState(Date.now)
+  const seconds = Math.max(0, Math.floor((now - since) / 1000))
   const compactTime = ms > 0 ? (ms < 1000 ? Math.round(ms)+'ms' : Math.max(1, Math.round(ms/1000))+'s') : ''
   const label = block.summary === true ? '思考摘要' : '思考过程'
   const title = process?.inTray
@@ -277,13 +224,13 @@ function Thinking({ message, block, process, reveal, onExpand }) {
     : (text ? label + (process?.live ? ' · 生成中' : compactTime ? ` · ${compactTime}` : '')
       : process?.live ? '思考中'+(seconds ? ` ${seconds}s` : '') : compactTime ? '思考了 '+compactTime : '已思考')
   if(!text)return <section className="oc-thinking oc-thinking-status" role="status">
-    <span className={process?.live ? 'ot-shimmer' : undefined}>{title}</span>
+    {process?.live && <BusyDots/>}<span>{title}</span>
   </section>
   return <section className={'oc-thinking' + (process?.inTray ? ' oc-thinking-tray' : '')}
     onPointerEnter={() => setHovered(true)}
     onPointerLeave={() => setHovered(false)}>
     <button type="button" aria-expanded={open} onClick={() => {onExpand?.(!open);setManual(!open)}}>
-      <span className={process?.live ? 'ot-shimmer' : undefined}>{title}</span><ChevronRight className="oc-chevron"/>
+      {process?.live && <BusyDots/>}<span>{title}</span><ChevronRight className="oc-chevron"/>
     </button>
     {open && <StreamText as="div" text={text} follow={reveal ? null : !!process?.live} fadeMask/>}
   </section>
@@ -414,8 +361,8 @@ const ToolCard = memo(function ToolCard({ call, execution, result, openTab, reve
   return <section className={'oc-tool' + (agentCall ? ' oc-tool-agent' : '')}>
     <div className={'oc-tool-line' + (expanded ? ' oc-tool-open' : '')} onClick={e => { if (!e.target.closest('a,button')) toggle() }}>
       <button type="button" onClick={toggle} aria-expanded={expanded} title={[name,inlineSummary || brief,files.join('; ')].filter(Boolean).join(' · ')}>
-        {error && <CircleAlert className="oc-error"/>}<b className={running ? 'ot-shimmer' : undefined}>{title}</b>
-        {inlineSummary && <span className={running ? 'ot-shimmer' : undefined}>{inlineSummary}</span>}
+        {error && <CircleAlert className="oc-error"/>}{running && <BusyDots/>}<b>{title}</b>
+        {inlineSummary && <span>{inlineSummary}</span>}
         {!!images && <span>{images} 张图片</span>}
         {!files.length && matches === 0 && <ChevronRight className="oc-chevron"/>}
       </button>
@@ -445,7 +392,7 @@ const ToolCard = memo(function ToolCard({ call, execution, result, openTab, reve
     {expanded && !agentCall && jobId && <div className="oc-tool-links">
       <button onClick={() => openTab({ kind: 'job', jobId, title: brief?.slice(0, 48) || name })}><Terminal/>{running ? '实时输出' : '查看输出'}<ArrowUpRight/></button>
     </div>}
-    {expanded && (!agentCall || (!dispatch?.items.length && !dispatch?.sharedContext) || error || reveal) && <div className="oc-tool-detail">
+    {expanded && (!agentCall || (!dispatch?.items.length && !dispatch?.sharedContext) || error || reveal) && <div className="oc-tool-detail" data-media-group="">
       {(!agentCall || (!dispatch?.items.length && !dispatch?.sharedContext)) && argumentText && <StreamText as="pre" plain text={argumentText} follow={reveal ? null : !!running}/>}
       {text && <div><CopyButton text={text}/><StreamText as="pre" text={text} error={error} follow={reveal ? null : !!running}/></div>}
       {Array.isArray(response?.content) && response.content.map((block, i) => block.type === 'image' && <Image key={i} block={block}/>)}
@@ -472,8 +419,7 @@ function RelativeTime({ stamp, title }) {
     const age = Math.max(0, Date.now() - timestamp)
     if (age >= 30 * 86400000) return
     const unit = age < 3600000 ? 60000 : age < 86400000 ? 3600000 : 86400000
-    const id = setTimeout(() => setNow(Date.now()), unit - age % unit)
-    return () => clearTimeout(id)
+    return scheduleTimeLabel(setNow, unit - age % unit)
   }, [timestamp, now])
   return <time title={title} dateTime={stamp.toISOString()}>{formatRelativeTime(stamp, now)} · {stamp.toTimeString().slice(0,8)}</time>
 }
@@ -557,7 +503,7 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
   const compactActions = () => actions && <div className="oc-message-actions">{actions}{duration}</div>
   if (m.role === 'toolResult') return <><ToolCard result={m} openTab={openTab} selectedDiffKey={selectedDiffKey} onOpenDiffReview={onOpenDiffReview} reveal={revealMatch === 0} process={process} onExpand={onExpand}/>{compactActions()}</>
   const mentions = mentionFiles(m)
-  if (Array.isArray(mentions)) return <><div className="oc-mention-files">{mentions.filter(f => typeof f?.path === 'string').map((file, index) => {
+  if (Array.isArray(mentions)) return <><div className="oc-mention-files" data-media-group="">{mentions.filter(f => typeof f?.path === 'string').map((file, index) => {
     const image = file.video?.preview || file.image
     const kind = file.video ? (image?.data ? '视频预览' : '视频') : file.audio ? '音频' : file.image ? '图片' : '文件'
     const meta = file.video?.metadata || file.video || file.audio
@@ -567,7 +513,7 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
       <span>{kind}{resolution}{Number.isFinite(seconds) ? ` · ${Math.round(seconds * 10) / 10} 秒` : ''}</span>
       <ToolFiles files={[file.path]}/>
       {file.skippedReason && <span className="oc-error">{file.skippedReason === 'tooLarge' ? '文件过大，OMP 已跳过' : 'OMP 未能读取此附件'} {file.content?.slice(0, 160)}</span>}
-      {typeof image?.data === 'string' && <Image block={image} path={file.path}/>}
+      {(typeof image?.data === 'string' || (file.video && !file.skippedReason)) && <Image block={image} path={file.path} video={file.video}/>}
     </div>
   })}</div>{compactActions()}</>
   const text = messageText(m)
@@ -609,14 +555,14 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
       {m.stopReason === 'aborted' && <small>已停止</small>}
   </>
   return <article className={'oc-message' + (user ? ' oc-user' : m.role === 'assistant' ? ' oc-assistant' : ' oc-system')}>
-    {imageCount > 0 && <div className={'oc-user-media' + (imageCount > 1 ? ' oc-user-media-scroll' : '')}>
+    {imageCount > 0 && <div data-media-group="" ref={imageCount > 1 ? scrollMedia : undefined} className={'oc-user-media' + (imageCount > 1 ? ' oc-user-media-scroll' : '')}>
       {userImages.map((block, i) => <Image key={i} block={block}/>)}
       {m.mentionImages?.map((file, i) => file.video ? <div className="oc-user-video" key={i}>
-        <Image block={file.video.preview || file.image} path={file.path}/>
+        <Image block={file.video.preview || file.image} path={file.path} video={file.video}/>
         <span>视频{Number.isFinite(file.video.metadata?.durationSeconds) && ` · ${file.video.metadata.durationSeconds.toFixed(1)} 秒`} <ToolFiles files={[file.path]}/></span>
       </div> : <Image key={i} block={file.image} path={file.path}/>)}
     </div>}
-    {user ? <UserBubbleBody text={text}>{innerBody}</UserBubbleBody> : <div className="oc-body">{innerBody}</div>}
+    {user ? <UserBubbleBody text={text}>{innerBody}</UserBubbleBody> : <div className="oc-body" data-media-group="">{innerBody}</div>}
     {footerSlot}
     {hasText && (!notice || noticeOpen) ? <div className="oc-message-actions">
       <span className="oc-message-buttons">
@@ -625,7 +571,7 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
         {readonly && onInherit && text && <button className="icon" title="从此消息继续" onClick={() => onInherit(text)}><CornerUpRight/></button>}
         {actions}
       </span>
-      {liveReply && inlineProgress && <span className="oc-reply-progress ot-shimmer" role="status">{streaming ? '正在回复' : '正在处理'}</span>}
+      {liveReply && inlineProgress && <span className="oc-reply-progress" role="status"><BusyDots/>{streaming ? '正在回复' : '正在处理'}</span>}
       <span className="oc-message-meta">
         {title && <RelativeTime stamp={stamp} title={title}/>}
         {body?.count != null && <span className="oc-message-count" title="统计正文中的非空白字符，含标点。不计思考、工具和附件内容。">{body.count} 字</span>}

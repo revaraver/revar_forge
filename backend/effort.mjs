@@ -2,7 +2,8 @@
 // Keep the gateway's additional wire values out of both native parsers.
 export const nativeDepths = ['minimal','low','medium','high','xhigh','max']
 export const managedDepths = ['ultra','persistent']
-export const selectors = ['auto','off',...nativeDepths,...managedDepths]
+export const fixedLevels = ['off',...nativeDepths,...managedDepths]
+export const selectors = ['auto',...fixedLevels]
 export const routeOf = model => model && `${model.provider}/${model.id}`
 
 export function gatewayDepths(row, api) {
@@ -30,6 +31,13 @@ export function withDepths(model, row) {
   if (!efforts) return model
   const thinking = Array.isArray(model.thinking) ? efforts : {...model.thinking,efforts}
   return {...model, reasoning:efforts.length > 0 || !!row.reasoning, thinking}
+}
+
+// Resolve an omitted Fuse choice locally, after the actual target is known.
+const fallbackOrder = ['medium','low','high','minimal','xhigh','max',...managedDepths]
+export function delegatedLevel(model) {
+  const efforts = Array.isArray(model?.thinking) ? model.thinking : model?.thinking?.efforts
+  return model?.reasoning && efforts?.length ? fallbackOrder.find(level=>efforts.includes(level)) ?? 'off' : 'off'
 }
 
 export function checkLevel(model, level) {

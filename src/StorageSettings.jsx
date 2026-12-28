@@ -1,6 +1,7 @@
 import React,{useEffect,useState} from 'react'
 import {ChevronDown,ChevronRight,Database as DatabaseIcon,FolderOpen,RefreshCw,ShieldCheck,Trash2} from 'lucide-react'
 import {confirmAction} from './confirmAction.js'
+import BusyDots from './BusyDots.jsx'
 import './storage-settings.css'
 
 const {call,on}=window.forge
@@ -134,7 +135,7 @@ function IndexSource({item,label,pretty,refresh}){
     finally{wait('')}
   }
   const button=(action,text)=><button className="minor" data-action={action} disabled={!!busy} onClick={()=>act(action)}>
-    {busy===action?<RefreshCw className="spin"/>:action==='clear'&&<Trash2/>}{text}
+    {busy===action?<BusyDots/>:action==='clear'&&<Trash2/>}{text}
   </button>
   return <div className="st-index-source" role="group" aria-label={label} data-source={source} data-phase={phase} data-retryable={retryable||undefined} aria-busy={running||!!busy}>
     <div className="st-copy">
@@ -257,7 +258,7 @@ export default function StorageSettings({StorageRow,pretty,toast,visibleSources}
       <div className="st-copy"><strong>{data?`目录占用 ${storageSize(data.totalBytes)}`:'数据目录'}</strong>
         {data&&<p className="st-root" title={data.root}>{data.root}</p>}
       </div>
-      <button className="minor" disabled={!!busy} onClick={()=>scan()}><RefreshCw className={busy==='scan'?'spin':''}/>重新扫描</button>
+      <button className="minor" disabled={!!busy} onClick={()=>scan()}>{busy==='scan'?<BusyDots/>:<RefreshCw/>}重新扫描</button>
     </div>
     {busy==='scan'&&<p role="status">正在扫描数据目录和数据库…</p>}
     {error&&<p role="alert">扫描失败。{error}</p>}
@@ -273,7 +274,7 @@ export default function StorageSettings({StorageRow,pretty,toast,visibleSources}
     <section className="st-optimize" aria-label="对话数据库">
       <div className="st-heading"><h3>对话数据库</h3>
         <button className="primary" disabled={!!busy} onClick={optimize}>
-          {busy==='optimize'?<RefreshCw className="spin"/>:<DatabaseIcon/>}优化对话数据库
+          {busy==='optimize'?<BusyDots/>:<DatabaseIcon/>}优化对话数据库
         </button>
       </div>
       <p>无损合并重复数据并回收空闲空间，保留全部对话、工具结果、备忘和文件。</p>

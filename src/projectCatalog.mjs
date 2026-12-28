@@ -1,12 +1,14 @@
 import { sidebarLayout } from './sidebarSort.mjs'
+import { normalizePins, remapSpaces } from './sidebarSpaces.mjs'
 
 export const storageKey = 'forge.sidebar.v1'
 export const projectKey = cwd => 'dir:' + (cwd || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
 export const folderName = path => path?.split(/[\\/]/).filter(Boolean).at(-1) || path || '未关联目录'
 
 export function loadLayout() {
-  const defaults = { source:'omp', projects:[], hiddenProjects:{}, closed:{}, expanded:{}, meta:{} }
-  try { return sidebarLayout({ ...defaults, ...JSON.parse(localStorage.getItem(storageKey)) }) }
+  const defaults = { source:'omp', projects:[], hiddenProjects:{}, closed:{}, expanded:{}, meta:{},
+    spaceId:'all', spaces:[], spaceViews:{} }
+  try { return normalizePins(sidebarLayout({ ...defaults, ...JSON.parse(localStorage.getItem(storageKey)) })) }
   catch { return sidebarLayout(defaults) }
 }
 
@@ -33,7 +35,7 @@ export function projectCatalog(tree, sessions, layout, defaultWork) {
     if (tree.members['sid:'+id] || s.projectId) continue
     const meta = layout.meta['session:'+id] || layout.meta['session:'+s.id]
     const item = directory(meta?.cwd || s.cwd)
-    if (!meta?.archived && !meta?.pinned) item.listed = true
+    if (!meta?.archived) item.listed = true
     item.ids.push(id)
   }
   const names = new Set(), duplicates = new Set()
@@ -56,17 +58,18 @@ export function projectChoices(projects, hidden) {
 // Keep the user's position, fold state and all per-chat metadata when the
 // first committed edit supplies a durable ID for a pre-tree sidebar entry.
 export function bindProjectKeys(layout, replacements, members, order = layout.projectOrder.omp || []) {
-  const remap = k => replacements.get(k) || k
-  const transfer = values => Object.fromEntries(Object.entries(values).map(([k,v]) => [remap(k),v]))
-  const meta = {...layout.meta}, hiddenProjects = {...layout.hiddenProjects}
+  let meta = layout.meta
+  const hiddenProjects = {...layout.hiddenProjects}
   for (const key of replacements.keys()) delete hiddenProjects[key]
   for (const [key,value] of Object.entries(meta)) {
     if (!value.cwd || !key.startsWith('session:') || !replacements.has(projectKey(value.cwd))) continue
     if (replacements.get(projectKey(value.cwd)) !== 'project:' + members['sid:' + key.slice(8)]) continue
     const {cwd,...rest} = value
+    if (meta === layout.meta) meta = {...meta}
     meta[key] = rest
   }
-  return {...layout, meta, hiddenProjects, closed:transfer(layout.closed), expanded:transfer(layout.expanded),
-    projectOrder:{...layout.projectOrder,omp:[...new Set(order.map(remap))]},
-    projects:layout.projects.filter(p => !replacements.has(projectKey(p.cwd)))}
+  // The caller opens ancestor folders on the returned layout after placement.
+  return remapSpaces({...layout, meta, hiddenProjects, closed:{...layout.closed},
+    projectOrder:{...layout.projectOrder, omp:order},
+    projects:layout.projects.filter(p => !replacements.has(projectKey(p.cwd)))}, replacements)
 }

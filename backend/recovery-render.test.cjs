@@ -13,7 +13,7 @@ const bundle = buildSync({
     export { ChatMessage, messageText } from '../src/ChatMessage.jsx'
   ` },
   platform: 'node', format: 'cjs', bundle: true, write: false,
-  loader: { '.css': 'empty' }, external: ['react', 'react-dom']
+  loader: { '.css': 'empty', '.png': 'dataurl' }, external: ['react', 'react-dom']
 })
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(loaded, loaded.exports, require)

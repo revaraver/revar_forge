@@ -61,7 +61,5 @@
 .tc-error { padding: 7px 10px; overflow-wrap: anywhere; }
 .tc-error, .tc-center [data-failed=true] { color: var(--bad); }
 .tc-blank { display: flex; flex-direction: column; justify-content: center; align-items: center; color: var(--muted); height: 80%; gap: 9px; }
-.tc-blank svg { width: 27px; height: 27px; }
-.tc-spin { animation: tc-spin 1.25s linear infinite; }
-@keyframes tc-spin { to { transform: rotate(360deg); } }
+.tc-blank :is(svg,.busy-dots) { width: 27px; height: 27px; }
 @media (max-width: 520px) { .tc-scroll { padding: 8px; } .tc-link { gap: 7px; } .tc-tasks { margin-left: 9px; } }

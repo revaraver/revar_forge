@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react'
 import {RefreshCw,SquareTerminal} from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import './command-registration.css'
 
 const labels={managed:'已注册',external:'已注册 · 已有脚本',missing:'未注册',conflict:'同名冲突',repair:'需要修复',migrate:'其他安装'}
@@ -39,7 +40,7 @@ export default function CommandRegistration({toast,welcome=false}){
     <div className="command-heading">
       <SquareTerminal size={16}/><strong>命令行 · <code>rf</code> / <code>fomp</code></strong>
       <span role="status" data-ready={state?.registered}>{summary}</span>
-      <button type="button" className="icon" aria-label="刷新命令状态" title="刷新命令状态" disabled={!!busy} onClick={()=>request('status')}><RefreshCw className={busy==='status'?'spin':''}/></button>
+      <button type="button" className="icon" aria-label="刷新命令状态" title="刷新命令状态" disabled={!!busy} onClick={()=>request('status')}>{busy==='status'?<BusyDots/>:<RefreshCw/>}</button>
     </div>
     <p>在终端或 Win+R 中启动当前包的 FOMP。注册时按需调整用户 PATH，请完全退出终端后重新打开。</p>
     {state?.blocked?<p role="alert">{state.blocked}</p>:conflict&&<p role="alert">已有同名命令。可强制重新注册，让当前包优先。</p>}

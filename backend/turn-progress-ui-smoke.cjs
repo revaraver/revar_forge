@@ -62,6 +62,62 @@ async function test(){
       const expected=[4,done,done<4?done+1:0,'本轮任务1']
       assert.deepEqual(beforeEcho,expected)
       assert.deepEqual(afterEcho,expected)
+      if(done<4){
+        const icon=chat.locator('.ps-live .ps-item[aria-current=step] .busy-dots')
+        // The list translates during entry. Sample its final untransformed bounds.
+        await icon.evaluate(el=>Promise.all(el.closest('.ps-list').getAnimations().map(a=>a.finished)))
+        const box=await icon.boundingBox()
+        assert.equal(box.width,14)
+        assert.equal(box.height,box.width)
+        assert.equal(await icon.evaluate(el=>getComputedStyle(el).color===getComputedStyle(el.closest('.ps-plan')).color),true)
+      }
+    }
+    async function checkIndicators(motion){
+      await emit({type:'desktopOptions',value:{motion}})
+      await page.waitForFunction(mode=>document.documentElement.dataset.motion===mode,motion)
+      await frame()
+      const panel=chat.locator('.ot-total').filter({has:page.locator('.ps-live')})
+      const icons=panel.locator('.ps-item[aria-current=step] .busy-dots,.ot-focus-bar > .busy-dots')
+      assert.equal(await icons.count(),2)
+      assert.equal(await panel.locator('.ps-item:not([aria-current]) .busy-dots').count(),0)
+      const samples=await icons.evaluateAll(async icons=>{
+        const pairs=[]
+        const sample=()=>icons.map(el=>el.toDataURL())
+        let previous=sample()
+        const end=performance.now()+1100
+        while(performance.now()<end){
+          await new Promise(resolve=>requestAnimationFrame(resolve))
+          const pair=sample()
+          if(pair.some((image,i)=>image!==previous[i]))pairs.push(pair)
+          previous=pair
+        }
+        return pairs
+      })
+      if(motion==='reduce')assert.equal(samples.length,0,'Both indicators must stay still')
+      else {
+        assert(samples.length>=8 && samples.length<=13,`Observed ${samples.length} updates`)
+        for(let i=0;i<2;i++)assert.equal(new Set(samples.map(pair=>pair[i])).size,samples.length,'Both indicators must animate on the same clock')
+      }
+      const image=await panel.screenshot()
+      if(process.env.FORGE_PROGRESS_SCREENSHOT && motion==='full')fs.writeFileSync(process.env.FORGE_PROGRESS_SCREENSHOT,image)
+      const panelBox=await panel.boundingBox(),boxes=await icons.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect().toJSON()))
+      const pixels=await app.evaluate(({nativeImage},{png,panelBox,boxes})=>{
+        const bitmap=nativeImage.createFromBuffer(Buffer.from(png,'base64')),data=bitmap.toBitmap()
+        const {width,height}=bitmap.getSize()
+        return boxes.map(box=>{
+          const at=(x,y)=>{
+            const col=Math.floor((box.left-panelBox.x+box.width*x/14)*width/panelBox.width)
+            const row=Math.floor((box.top-panelBox.y+box.height*y/14)*height/panelBox.height)
+            return data[4*(row*width+col)+1]
+          }
+          const ink=(x,y)=>Math.abs(at(x,y)-at(0,0))
+          return {dots:[ink(4.5,4.5),ink(9.5,4.5),ink(4.5,9.5),ink(9.5,9.5)],rim:[ink(1.75,7),ink(7,1.75),ink(12.25,7),ink(7,12.25)]}
+        })
+      },{png:image.toString('base64'),panelBox,boxes})
+      const [todo,summary]=pixels
+      assert(Math.min(...todo.dots)>5 && Math.max(...todo.rim)<15,JSON.stringify(pixels))
+      assert(Math.max(...summary.dots)<20 && summary.rim.filter(v=>v>20).length>=2,JSON.stringify(pixels))
+      console.log('Todo four dots + progress ring',motion,samples.length,pixels)
     }
     const progress=()=>chat.locator('.ps-live .ps-item').evaluateAll(rows=>[rows.length,rows.filter(el=>el.dataset.status==='completed').length,rows.findIndex(el=>el.getAttribute('aria-current')==='step')+1,rows[0]?.innerText])
     for(let i=0;i<=4;i++){
@@ -76,6 +132,8 @@ async function test(){
         assert.equal(await chat.locator('.ps-chip').count(),0)
       }
       await todo(i)
+      if(i===0)await checkIndicators('reduce')
+      if(i===1)await checkIndicators('full')
     }
     await message({role:'assistant',stopReason:'stop',content:[{type:'text',text:'待办结束'}]})
     await rpc({type:'session_settled'})
@@ -163,10 +221,24 @@ async function test(){
     if(await down.isVisible())await backToEnd(tray)
     assert(await gap(outer)<=2 && await gap(tray)<=2)
     assert(await gap(old)>20,'不能滚动前一轮')
-    await tray.hover()
+    // Locator.hover() scrolls ancestors to center a clipped tray. Put the
+    // pointer in its visible portion without changing the reading position.
+    const point=await tray.evaluate(el=>{
+      const box=el.getBoundingClientRect(),view=el.closest('.ot-scroll').getBoundingClientRect()
+      const x=box.left+box.width/2,y=(Math.max(view.top,box.top)+Math.min(view.bottom,box.bottom))/2
+      if(!el.contains(document.elementFromPoint(x,y)))throw Error('未命中末轮过程列表')
+      return {x,y}
+    })
+    await page.mouse.move(point.x,point.y)
+    await frame()
+    assert(await gap(outer)<=2,'悬停不应改变外层位置')
     await page.mouse.wheel(0,-180)
+    // Chromium can deliver the wheel in several increments. The jump button
+    // appears at 2px, before the requested wheel movement has finished.
+    await page.waitForFunction(el=>el.scrollHeight-el.clientHeight-el.scrollTop>20,await tray.elementHandle())
     await down.waitFor()
-    assert(await gap(outer)<=2 && await gap(tray)>20,'只滚动内层时也要显示回底按钮')
+    const outerGap=await gap(outer),trayGap=await gap(tray)
+    assert(outerGap<=2 && trayGap>20,`只滚动内层时也要显示回底按钮，外层 ${outerGap}px，内层 ${trayGap}px`)
     if(process.env.FORGE_TRAY_SCREENSHOT)await chat.screenshot({path:process.env.FORGE_TRAY_SCREENSHOT,animations:'disabled'})
     await backToEnd(tray)
     await message({role:'assistant',stopReason:'toolUse',content:[call('after-jump','read',{path:'follow.txt'})]})

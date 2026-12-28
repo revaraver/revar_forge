@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react'
 import {RefreshCw} from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import './magpie-settings.css'
 
 const labels={missing:'未登记',disabled:'已停用',current:'已启用',conflict:'登记冲突',broken:'文件异常'}
@@ -48,7 +49,7 @@ export default function MagpieSettings({pretty}){
     <header>
       <strong>本机 Magpie</strong>
       <span role="status">{status}</span>
-      <button type="button" className="minor" disabled={!!busy} onClick={()=>setup('status')}><RefreshCw size={14} className={busy==='status'?'spin':''}/>刷新状态</button>
+      <button type="button" className="minor" disabled={!!busy} onClick={()=>setup('status')}>{busy==='status'?<BusyDots size={14}/>:<RefreshCw size={14}/>}刷新状态</button>
     </header>
     {error&&<p role="alert">{error} 处理后请刷新状态。</p>}
     {state&&<>

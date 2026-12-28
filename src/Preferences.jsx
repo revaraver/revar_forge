@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react'
-import {X,Settings2,SlidersHorizontal,MousePointer2,Monitor,Moon,Sun,Check,RotateCcw,RefreshCw,Search,LoaderCircle,Plus,Trash2,Blocks,FolderOpen,Activity,ChevronRight,SquareTerminal,MessageSquareText} from 'lucide-react'
+import {X,Settings2,SlidersHorizontal,MousePointer2,Monitor,Moon,Sun,Check,RotateCcw,RefreshCw,Search,Plus,Trash2,Blocks,FolderOpen,Activity,ChevronRight,SquareTerminal,MessageSquareText} from 'lucide-react'
 import ModelPicker,{ModelSettingButton} from './ModelPicker.jsx'
 import {keyOf} from './modelCatalog.mjs'
 import {modelEffort,useSettingsCatalog} from './ModelEffort.jsx'
@@ -15,6 +15,7 @@ import StorageSettings,{storageSize} from './StorageSettings.jsx'
 import NotificationSounds from './NotificationSounds.jsx'
 import {runWorkerAction,DesktopControls} from './ProcessControls.jsx'
 import {localFonts,readUiFont,saveUiFont,subscribeUiFont} from './uiFont.js'
+import BusyDots from './BusyDots.jsx'
 import './preferences.css'
 
 const {call,on}=window.forge
@@ -152,11 +153,11 @@ const OmpPreferences=React.memo(function OmpPreferences({initialSearch=''}){
   },[items,tabs,tab,query,changed])
   return <div className="pf-native">
     <div className="pf-search"><Search size={15}/><input spellCheck={false} placeholder="搜索中文名称、说明或配置键" aria-label="搜索 OMP 设置" value={filter} onChange={e=>{search(e.target.value);top.current.scrollTop=0}}/>
-      <button aria-pressed={changed} onClick={()=>onlyChanged(!changed)}>已配置</button><button className="icon" title="重新读取 OMP 设置" onClick={()=>load()} disabled={busy}><RefreshCw className={busy?'spin':''}/></button></div>
+      <button aria-pressed={changed} onClick={()=>onlyChanged(!changed)}>已配置</button><button className="icon" title="重新读取 OMP 设置" onClick={()=>load()} disabled={busy}>{busy?<BusyDots/>:<RefreshCw/>}</button></div>
     {!query&&tabs.length>0&&<nav>{tabs.map(([key,label])=><button key={key} aria-pressed={(tab||tabs[0][0])===key} onClick={()=>{choose(key);top.current.scrollTop=0}}>{label}</button>)}</nav>}
     {error&&<div role="alert">{error}</div>}
     <div className="pf-scroll" ref={top}>
-      {!catalog&&busy&&<p><LoaderCircle size={15} className="spin"/> 正在读取本机 OMP…</p>}
+      {!catalog&&busy&&<p><BusyDots size={15}/> 正在读取本机 OMP…</p>}
       {catalog&&!groups.size&&<p>没有匹配的桌面相关设置</p>}
       {[...groups].map(([group,rows])=><section key={group}><h3>{group}</h3>{rows.map(i=><Row key={i.key} name={i.label} desc={<>{i.description}<code>{i.key}</code></>}><NativeValue key={i.key+':'+i.value} item={i} busy={busy} save={load}/></Row>)}</section>)}
     </div>
@@ -278,7 +279,7 @@ function Health({session,info,toast}){
     return ()=>{active=false}
   },[session?.id,request])
   const model=data?.state?.model
-  return <><h3>本机运行环境</h3><Row name="桌面端" desc={info.dataDir}>revar Forge {info.version}</Row><Row name="OMP" desc={info.ompPath}><button className="icon" title="刷新连接状态" onClick={()=>update({details:true})} disabled={busy}><RefreshCw className={busy?'spin':''}/></button></Row>
+  return <><h3>本机运行环境</h3><Row name="桌面端" desc={info.dataDir}>revar Forge {info.version}</Row><Row name="OMP" desc={info.ompPath}><button className="icon" title="刷新连接状态" onClick={()=>update({details:true})} disabled={busy}>{busy?<BusyDots/>:<RefreshCw/>}</button></Row>
     <ProcessPermissions status={permissions}/>
     {data&&<><Row name="工作进程" desc="仅查询已建立的本地连接，不向模型发送请求。">{data.workers.length} 个 · {data.workers.filter(w=>w.busy).length} 个运行中</Row>
     <Row name="活动终端" desc={data.legacy?'上一版后台不支持单独管理会话。可在下方选择「完整重启」加载新版后台。':undefined}>{data.terminals} 个{data.native>0&&` · 原生模式 ${data.native} 个`}</Row>

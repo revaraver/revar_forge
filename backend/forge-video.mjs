@@ -38,13 +38,13 @@ export function registerVideo(pi,discover) {
   const text = text => ({type:'text',text})
   pi.registerTool({
     name:tool, label:'读取视频片段', approval:'read', defaultInactive:true, loadMode:'essential', strict:false,
-    description:'按当前会话的 video_id 读取原视频。metadata 查时长、尺寸、帧率和音轨。read 指定起止秒数和 modalities，可同时取时间戳画面 frames 和原声 audio。画面要指定 frames.fps，可按原图像素 crop 后缩放到 size。长视频分段看，需要时回看。',
+    description:'让模型直接看视频、听对话。使用当前会话的 video_id，只有路径时先用文件工具 read 打开视频取得 ID。所选片段会发给模型，仅本地处理时勿用。metadata 查时长、尺寸、帧率和音轨。动作 read 指定起止秒数和 modalities，听原声选 audio，看画面选 frames，可同时选。预览图无声。画面要指定 frames.fps，可按原图像素 crop 后缩放到 size。长视频分段看，需要时回看。',
     parameters:z.object({action:z.enum(['metadata','read']),video_id:z.string(),start_seconds:z.number().optional(),end_seconds:z.number().optional(),
       modalities:z.array(z.enum(['frames','audio'])).optional(),frames:z.object({fps:z.number().positive(),
         crop:z.object({x:z.number().int().nonnegative(),y:z.number().int().nonnegative(),...dimensions}).optional(),size:z.object(dimensions).optional()}).optional()}),
     async execute(_call, args, signal, _update, ctx) {
       const path = astraVideo(ctx.model) && sources.get(ctx.sessionManager)?.get(args.video_id)
-      if (!path) throw Error('未知 video_id。只能读取当前会话中已附加或用 read 打开的视频。')
+      if (!path) throw Error('未知 video_id。请使用当前会话中视频附件的 ID，只有路径时先用文件工具 read 打开视频取得 ID。')
       if (!existsSync(path)) throw Error('原视频已移动或删除，请重新拖入视频以更新路径。')
       const {probeVideoReadMetadata,executeVideoRead} = await import('@oh-my-pi/pi-coding-agent/utils/video-read')
       const details = {videoId:args.video_id,action:args.action}

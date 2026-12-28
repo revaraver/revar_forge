@@ -1,6 +1,10 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { trackStep, finishSteps } from './stepTiming.js'
-import { ArrowDown, ArrowUp, ArrowUpRight, CornerUpRight, FolderOpen, LoaderCircle, NotebookText, Paperclip } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpRight, Bookmark, CornerUpRight, FolderOpen, NotebookText, Paperclip } from 'lucide-react'
+import { toggleReadLater, useReadingPosition } from './readingMarks.js'
+import BusyDots from './BusyDots.jsx'
+import { ChatVisible, useChatRepaint } from './chatPaint.js'
+import { useViewVisible } from './PanelTools.jsx'
 import ChatComposer from './ChatComposer.jsx'
 import ChatDialog from './ChatDialog.jsx'
 import { ChatMessage, useChatLinks } from './ChatMessage.jsx'
@@ -64,7 +68,7 @@ function ArchiveBar({ source, archive, openTab, onInherit, scroll }) {
 function receive(entry, event) {
   const { store, views } = entry
   const view = views.values().next().value
-  const repaint = () => { for (const target of views) target.repaint() }
+  const repaint = type => { for (const target of views) target.repaint(type) }
   const notify = error => view?.notify(error)
   const refresh = () => view ? view.refresh() : Promise.resolve()
   const rpc = type => view.rpc(type)
@@ -188,11 +192,11 @@ function receive(entry, event) {
     finishSteps(store)
     store.finished.set(store.messages.length - 1, Date.now())
   }
-  repaint()
+  repaint(f.type)
 }
 export const chats = createChatCache(window.forge, initial, receive)
 
-function Conversation({ session, sid, readonly, archive, connected, openTab, toast, onFork, initialDraft, onDraftUsed, onInherit, onLocateSession, activate, startupDialogs, refreshing, focusOnOpen }) {
+function Conversation({ session, sid, readonly, archive, connected, openTab, toast, onFork, initialDraft, onDraftUsed, onInherit, onLocateSession, activate, startupDialogs, refreshing, focusOnOpen, primary, visible }) {
   const { id, cwd } = session
   const identity = sid || id
   const [snapshot] = useState(() => connected.store ? null : initial(connected))
@@ -200,7 +204,7 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
   const offline = connected.offline
   const [version, setVersion] = useState(0)
   const transition = store.moving
-  const frameId = useRef(0)
+  const { repaint, cancel } = useChatRepaint(setVersion, visible)
   const callbacks = useRef(null)
   callbacks.current = { toast, openTab, onFork, onInherit, refreshing }
   const current = useCallback(entry => !callbacks.current.refreshing && chats.peek({ id, cwd, sid: identity }) === entry, [id, cwd, identity])
@@ -232,9 +236,6 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
     }
     return window.forge.call('rpc', { id, cmd: { type, ...args } })
   }, [id,offline,ensure,connected,current])
-  const repaint = useCallback(() => {
-    if (!frameId.current) frameId.current = requestAnimationFrame(() => { frameId.current = 0; setVersion(n => n + 1) })
-  }, [])
   const refresh = useCallback(async () => {
     // A selection can connect an offline conversation and replace its store
     // before the RPC completes. Publish the receipt to the live views.
@@ -274,7 +275,7 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       if (!store.history) return
       const view={repaint}
       connected.views.add(view)
-      return ()=>{connected.views.delete(view);cancelAnimationFrame(frameId.current)}
+      return ()=>{connected.views.delete(view);cancel()}
     }
     let mounted = true
     const notify = error => {
@@ -312,10 +313,9 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       const first = connected.views.values().next().value === view
       off()
       if (first && restored && branchDrafts.get(identity) === restored) connected.views.values().next().value?.setEditor(restored)
-      cancelAnimationFrame(frameId.current)
-      frameId.current = 0
+      cancel()
     }
-  }, [id, identity, connected, store, readonly, offline, refreshing, rpc, refresh, repaint])
+  }, [id, identity, connected, store, readonly, offline, refreshing, rpc, refresh, repaint, cancel])
 
   const branch = useCallback((message, action, review) => {
     if (readonly || callbacks.current.refreshing) return
@@ -398,11 +398,15 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
   const waiting = store.awaiting || !!store.outgoing
   const model = !readonly && composerModel(connected, session.config)
   const empty = !readonly && !timeline.items.length && !timeline.goToReply && !busy && !pending && !waiting
+  const canMark = session.source === 'omp'
+  const showJump = above && !empty
+  const later = useReadingPosition(id, canMark && primary && visible && !refreshing && !transition, showJump)
+  const readLabel = later ? '取消待读' : '待会儿再读'
   // A live reply carries progress in its footer even when an earlier tool panel
   // is still open. Keep explicit phases and their actions in the status row.
   const status = phase || (store.compacting || timeline.liveReply || timeline.model.thinkingLive || timeline.model.rows.some(r => r.total && r.live)
     ? null : store.awaiting ? '正在等待回复' : '正在处理')
-  return <section className={'oc-chat' + (empty ? ' oc-empty' : '')} inert={refreshing} {...links} onKeyDown={timeline.keyDown}>
+  return <ChatVisible.Provider value={visible}><section className={'oc-chat' + (empty ? ' oc-empty' : '')} inert={refreshing} {...links} onKeyDown={timeline.keyDown}>
     <Timeline timeline={timeline} empty={empty} renderCompaction={(record, forcedOpen, onToggle) =>
       <CompactionCard key={record.id} record={record} id={id} sid={identity} forcedOpen={forcedOpen}
         onToggle={onToggle} onLocateTurn={locateTurn}/>} header={<>
@@ -413,14 +417,17 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       {store.outgoing && !store.outgoing.queue && <div className={'ot-unit ot-outgoing' + (timeline.items.length ? ' ot-question' : '')}>
         <div className="ot-content"><ChatMessage message={store.outgoing.bubble} disabled/></div>
       </div>}
-      {!refreshing && !transition && status && (busy || waiting || pending || store.background || store.retrying) && <div className="oc-status" role="status"><span className="ot-shimmer">{status}</span>{store.background && <button onClick={() => openTab({ kind: 'overview', title: '概览' })}>查看任务<ArrowUpRight/></button>}</div>}
+      {!refreshing && !transition && status && (busy || waiting || pending || store.background || store.retrying) && <div className="oc-status" role="status"><BusyDots/><span>{status}</span>{store.background && <button onClick={() => openTab({ kind: 'overview', title: '概览' })}>查看任务<ArrowUpRight/></button>}</div>}
     </Timeline>
     <div className="oc-footer">
-      {!refreshing && (transition || store.forking) && <div className="oc-status" role="status"><span className="ot-shimmer">{transition || store.forking}</span></div>}
-      {timeline.goToReply && <button className="oc-reply-start" title="回到最新回复开头" aria-label="回到最新回复开头" disabled={timeline.seekingReply} onClick={timeline.goToReply}>
-        {timeline.seekingReply ? <LoaderCircle className="oc-spin"/> : <ArrowUp/>}
+      {!refreshing && (transition || store.forking) && <div className="oc-status" role="status"><BusyDots/><span>{transition || store.forking}</span></div>}
+      {canMark && timeline.goToReply && <button className="oc-read-later" title={readLabel} aria-label={readLabel} aria-pressed={later} onClick={() => toggleReadLater(id)}>
+        <Bookmark fill={later ? 'currentColor' : 'none'}/>
       </button>}
-      {above && !empty && <button className="oc-jump" title="回到底部" onClick={timeline.nested.jumpToBottom}><ArrowDown/></button>}
+      {timeline.goToReply && <button className="oc-reply-start" title="回到最新回复开头" aria-label="回到最新回复开头" disabled={timeline.seekingReply} onClick={timeline.goToReply}>
+        {timeline.seekingReply ? <BusyDots/> : <ArrowUp/>}
+      </button>}
+      {showJump && <button className="oc-jump" title="回到底部" onClick={timeline.nested.jumpToBottom}><ArrowDown/></button>}
       {empty && <div className="oc-welcome"><h1>新会话</h1><a href="#" data-forge-ref={cwd} title={cwd}><FolderOpen/>{cwd}</a></div>}
       {pending && <ChatDialog key={pending.id} request={pending} count={offline ? startupDialogs.length : store.pending.length} respond={respond} toast={toast}/>}
       {!readonly && store.failed && <div className="oc-notice" role="alert">OMP 会话连接已断开，未重发消息。<button className="minor" onClick={()=>window.forge.emit({type:'reload',id})}>重新连接</button></div>}
@@ -428,18 +435,24 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
         {store.recovery.confirm && <button className="minor" disabled={busy} onClick={()=>rpc('forge_resume_interrupted',{token:store.recovery.confirm}).catch(e=>toast(e.message))}>已核对，继续</button>}
       </div>}
       {!readonly && !refreshing && <div className="oc-running">
-        {!offline && <ProgressShelf {...{session,sid,rpc,openTab,toast,store}}/>}
+        {!offline && <ProgressShelf {...{session,sid,rpc,openTab,toast,store,visible}}/>}
         <FuseShelf {...{session,sid,toast,ensure}} host={fuseHost} onInspect={(group,agentId)=>open({kind:'fuseCaptain',group,agentId})}/>
       </div>}
       {readonly ? <ArchiveBar source={session.source} archive={archive} openTab={openTab} onInherit={onInherit} scroll={scroll}/> :
         <ChatComposer ensure={ensure} isCurrent={() => current(connected)} focusOnOpen={focusOnOpen} refreshing={refreshing}
           model={model} level={composerEffort(connected, session.config)} offline={offline} setFuseHost={setFuseHost} session={session} sid={sid} state={store.state} lastAssistant={store.lastAssistant} busy={busy} queue={store.queue} rpc={rpc} refresh={refresh} initialDraft={!refreshing && (editor?.text ?? initialDraft)} initialImages={!refreshing && editor?.images} onDraftUsed={editor ? consumeEditor : onDraftUsed} toast={toast} openTab={openTab} sendPrompt={sendPrompt} submitting={store.outgoing?.queue ? store.outgoing : null} onCompact={compact} disabled={refreshing || store.draining || !!transition || store.failed} pending={!!pending}/>}
     </div>
-  </section>
+  </section></ChatVisible.Provider>
 }
 
+// Sidebar and worker updates also render the parent. While covered, keep the
+// same mounted conversation unless its connection or reload state changes.
+const ChatView = React.memo(Conversation, (prev, next) =>
+  !prev.visible && !next.visible && prev.connected === next.connected && prev.refreshing === next.refreshing)
+
 export default function Chat(props) {
+  const visible = useViewVisible(props.visible)
   return <ReferenceDirectory.Provider value={props.session.cwd}>
-    <Conversation key={`${props.session.id}/${props.sid}/${props.readonly}`} {...props}/>
+    <ChatView key={`${props.session.id}/${props.sid}/${props.readonly}`} {...props} visible={visible}/>
   </ReferenceDirectory.Provider>
 }

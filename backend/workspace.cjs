@@ -8,8 +8,15 @@ const run=require('node:util').promisify(execFile);
 const maxText=1024*1024;
 const size=(v,d)=>Math.min(600,Math.max(2,Math.floor(Number(v)||d)));
 const textOf=v=>typeof v==='string'?v:Array.isArray(v)?v.map(textOf).join('\n'):v?.text||v?.output||v?.delta||textOf(v?.content??'');
+// Only a structured launch record identifies the child. Ordinary output can
+// mention unrelated proc:// URLs, and a single command can start several jobs.
+function launch(details){
+  if(details?.backgroundJobs?.length===1)return details.backgroundJobs[0].id;
+  if(details?.async?.state==='running')return details.async.jobId;
+}
 module.exports=function({broadcast,call,ompPath,modes}){
   const logs=new Map(), terminals=new Map();
+  let revision=0;
   const keyOf=p=>JSON.stringify([p.id,p.key]);
   function observe({id,frame:f}){
     if(!f?.toolCallId || !['tool_execution_start','tool_execution_update','tool_stream_update','tool_execution_end'].includes(f.type))return;
@@ -23,7 +30,11 @@ module.exports=function({broadcast,call,ompPath,modes}){
     const job=group.get(jobId);if(!job)return;
     const output=textOf(f.result??f.partialResult??f.delta??f.chunk??f.text);
     if(output)job.text=(f.type==='tool_stream_update'?job.text+output:output).slice(-256*1024);
-    if(f.type==='tool_execution_end')job.status=f.isError?'error':'done';
+    if(f.type==='tool_execution_end'){
+      job.status=f.isError?'error':'done';
+      job.child=launch(f.result?.details);
+    }
+    job.revision=++revision;
     broadcast({type:'jobs',id});
   }
   const getTerminal=p=>{const t=terminals.get(keyOf(p));if(!t||t.exited||t.closing)throw Error('终端已关闭');return t;};
@@ -34,18 +45,23 @@ module.exports=function({broadcast,call,ompPath,modes}){
       for(let i=messages.length-1;i>=0&&group.size<100;i--){
         const m=messages[i];
         if(m.role!=='toolResult'||!m.toolCallId||group.has(m.toolCallId)||!['bash','shell','exec','eval','task','powershell','terminal'].includes(m.toolName))continue;
-        group.set(m.toolCallId,{jobId:m.toolCallId,title:m.toolName,text:textOf(m.content).slice(-256*1024),status:m.isError?'error':'done'});
+        group.set(m.toolCallId,{jobId:m.toolCallId,title:m.toolName,text:textOf(m.content).slice(-256*1024),status:m.isError?'error':'done',child:launch(m.details),revision:++revision});
       }
       if(group.size)logs.set(id,group);
     },
     async jobs({id,summary}){
       const entries=new Map(logs.get(id));
-      for(const job of await call('nativeJobs',{id})){
-        if(summary){entries.set(job.jobId,job);continue;}
-        const related=Array.from(entries.values()).find(item=>item.text?.includes('proc://'+job.jobId));
-        entries.set(job.jobId,related?{...job,text:[job.text,related.text].filter(Boolean).join('\n')}:job);
+      for(const job of await call('nativeJobs',{id}))entries.set(job.jobId,job);
+      return Array.from(entries.values(),({child,revision,text,...job})=>summary?job:{...job,text}).reverse().sort((a,b)=>Number(b.status==='running')-Number(a.status==='running'));
+    },
+    async jobOutput({id,jobId,revision}){
+      const entry=logs.get(id)?.get(jobId);
+      if(!entry || entry.child){
+        const value=await call('nativeJobOutput',{id,jobId:entry?.child||jobId,revision});
+        if(value || !entry)return value;
+        return {jobId:entry.child,title:entry.title,text:'',unavailable:'当前会话未保留此后台任务的输出'};
       }
-      return Array.from(entries.values(),j=>summary?{...j,text:undefined}:j).reverse().sort((a,b)=>Number(b.status==='running')-Number(a.status==='running'));
+      return entry.revision===revision?{unchanged:true}:entry;
     },
     async paths({cwd,path:target}){
       const dir=path.resolve(cwd,target||'.');

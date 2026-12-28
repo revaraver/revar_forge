@@ -59,6 +59,7 @@ function install({ base, cwd }) {
   const query = new URLSearchParams(location.search)
   const fuse = query.has('fuse')
   const agy = query.has('agy')
+  const recent = query.has('recent')
   localStorage.clear()
   // Exercise both the untouched defaults and the explicit latest conversation view.
   if (query.has('latest')) localStorage.setItem('forge.sidebar.v1', JSON.stringify({ groupBy: 'none', sortBy: 'last_updated' }))
@@ -66,8 +67,28 @@ function install({ base, cwd }) {
   // A Forge directory named git must not cause a suffix on the imported git project.
   const forgeCwd = agy ? `${base}/git` : cwd
   const session = (id, age) => ({ id, sid: id, title: id, source: 'omp', cwd: forgeCwd, created: now - 60 * minute, updated: now - age * minute })
-  const history = fuse ? [session('Alpha', 7), session('Zulu', 8), session('Root', 9), session('B', 10)]
+  function recentHistory() {
+    const project = 'dir:' + cwd.replaceAll('\\', '/').toLowerCase()
+    localStorage.setItem('forge.sidebar.v1', JSON.stringify({
+      spaceId: 'dev', spaces: [{ id: 'dev', name: '开发', icon: 'layers', color: '#5281d9', members: { [project]: true, 'session:其他工作区': false } }],
+      meta: { 'session:发布计划': { pinned: true } },
+      spaceViews: { dev: { expanded: { [project]: true }, projectPins: { omp: [project] } } },
+    }))
+    // A recent reply can bring a day-old prompt into the one-hour window.
+    const row = (id, age, update = age) => ({ ...session(id, update), created: now - 48 * 60 * minute, lastPrompt: now - age * minute })
+    return [row('发布计划', 2), row('其他工作区', 2), row('昨日构建', 25 * 60, 1),
+      { ...row('旧记录', 26 * 60), lastPrompt: undefined, file: `${base}/old.jsonl` },
+      row('调整侧栏图标', 8), { ...session('新建草稿', 4), created: now - 17 * minute }, row('检查搜索结果', 35, 6),
+      ...Array.from({ length: 32 }, (_, i) => row(`界面评审 ${i + 1}`, 90 + 40 * i)), row('整理项目目录', 23 * 60)]
+  }
+  const history = recent ? recentHistory() : fuse ? [session('Alpha', 7), session('Zulu', 8), session('Root', 9), session('B', 10)]
     : [session('A', 9), session('B', 10)]
+  if (query.has('locate')) {
+    for (let i=1;i<=60;i++) history.push(session(`History ${i}`, 20+i))
+    localStorage.setItem('forge.sidebar.v1', JSON.stringify({sortBy:'fullManual',meta:{
+      'session:History 60':{pinned:true,fullOrder:1}, 'session:History 59':{fullOrder:0}
+    }}))
+  }
   // First dispatch is deliberately opposite to alphabetical order and initial recency.
   const links = fuse ? [
     { sid: 'Zulu', rootSid: 'Root', name: 'Zulu', status: 'completed' },
@@ -81,7 +102,7 @@ function install({ base, cwd }) {
     emit({ type: 'worker', ...structuredClone(row) })
   }
   const owner = fuse ? 'Alpha' : 'A'
-  if (!agy) worker(owner, true) // Attach mid-turn. In the Fuse case the root itself is idle.
+  if (!agy && !recent) worker(owner, true) // Attach mid-turn. In the Fuse case the root itself is idle.
 
   function agyList() {
     const projectKey = id => `agy-project:${id}`
@@ -175,7 +196,7 @@ function install({ base, cwd }) {
         // Settlement without a new message must expose B's newer clock immediately.
         observer.disconnect()
         if (fuse) {
-          links.find(link => link.sid === id).status = 'completed'
+          links.find(link => link.sid === id).status = 'cancelled'
           emit({ type: 'fuse', id: 'Root' })
         }
         frame('session_settled')
@@ -273,6 +294,9 @@ async function exercise(page, fuse, latest) {
     const folded = ['Root', 'B'], family = ['Root', 'Zulu', 'Alpha busy']
     await check('initial', folded)
     await check('toggle', [...family, 'B'])
+    const status = name => page.locator('.forge-nav .on-session').filter({has:page.getByText(name,{exact:true})}).locator('time')
+    assert.equal(await status('Zulu').textContent(), '已完成')
+    assert.equal(await status('Alpha').textContent(), '运行中')
     await check('refresh', [...family, 'B'], 'B', 6)
     await check('refresh', [...family, 'B'], 'Zulu', 5)
     await check('refresh', [...family, 'B'], 'Alpha', 4)
@@ -282,6 +306,8 @@ async function exercise(page, fuse, latest) {
     await check('start', [...family, 'B busy'], 'B')
     await check('complete', [...family, 'B unread'], 'B')
     await check('release', ['B unread', 'Root', 'Zulu', 'Alpha'], 'Alpha')
+    assert.equal(await status('Alpha').textContent(), '已取消')
+    assert.match(await page.locator('.forge-nav .on-fuse-toggle').getAttribute('title'), /无运行中的任务/)
   }
   console.log(`${mode} passed`)
 }
@@ -316,7 +342,7 @@ async function exerciseAntigravity(page) {
     const forge = name === 'Forge'
     assert.deepEqual(state.errors, [])
     assert(state.fits, `${name} virtual list exceeds viewport`)
-    assert.equal(state.group, forge ? '默认模式' : '项目模式')
+    assert.equal(state.group, forge ? '固定项目' : '动态项目')
     assert.equal(state.sort, `排序方式 · ${forge ? '默认排序' : '最新排序'}`)
     assert.deepEqual(state.saved, { groupBy: 'default', sortBy: 'default', pinSortBy: 'default' })
     assert(state.rows.every((row, i, rows) => row.visible && (!i || row.top > rows[i - 1].top)), `${name} hidden or overlapping rows`)
@@ -329,7 +355,7 @@ async function exerciseAntigravity(page) {
   const checkForge = () => check('Forge', ['git', 'A', 'B'])
   async function checkAgy({ expanded = false, open = false } = {}) {
     await check('Antigravity', [
-      '已置顶', '置顶提示较新', '置顶更新较新', '项目', '游戏', '游戏主线', 'git',
+      '已置顶', '置顶提示较新', '置顶更新较新', '项目', '游戏', '置顶更新较新', '置顶提示较新', '游戏主线', 'git',
       ...git.slice(0, expanded ? 9 : 6), expanded ? '收起' : '显示其余 3 项',
       '折叠项目', ...(open ? ['折叠内对话'] : []),
     ])
@@ -359,8 +385,173 @@ async function exerciseAntigravity(page) {
   console.log('Antigravity · Forge 来源切换 passed')
 }
 
+async function locateOriginal(page, shortcut, name) {
+  await shortcut.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '定位到原位置', exact: true }).click()
+  await page.waitForFunction(name => {
+    const scroll = document.querySelector('.forge-nav .on-scroll')
+    const target = scroll.querySelector('.on-row.on-located:not([data-shortcut])')
+    if (target?.querySelector('.on-open > span')?.textContent !== name) return false
+    const row = target.getBoundingClientRect(), box = scroll.getBoundingClientRect()
+    return scroll.scrollTop > 0 && row.top >= box.top && row.bottom <= box.bottom
+  }, name)
+}
+
+async function exerciseLocate(page) {
+  const url = new URL(pathToFileURL(ui))
+  url.searchParams.set('locate','1')
+  await page.goto(url.href)
+  const nav = page.locator('.forge-nav')
+  const shortcut = nav.locator('.on-row[data-shortcut="session"] .on-open')
+  await shortcut.waitFor()
+  assert.equal(await nav.locator('.on-sort').getAttribute('title'),'排序方式 · 手动排序')
+  assert.deepEqual(await nav.locator('.on-row:not([data-shortcut]) .on-open > span').allTextContents(),['A','B','History 1','History 2','History 3','History 4'])
+  await nav.getByText('查看全部 62 个对话',{exact:true}).waitFor()
+  await locateOriginal(page, shortcut, 'History 60')
+  await nav.locator('.on-more').filter({hasText:'收起'}).waitFor()
+  assert.deepEqual((await nav.locator('.on-session .on-open > span').allTextContents()).slice(-2),['History 59','History 60'])
+  console.log('Migration and locate beyond the virtualized project preview passed')
+}
+
+async function exerciseRecent(page, shot) {
+  const url = new URL(pathToFileURL(ui))
+  url.searchParams.set('recent', '1')
+  await page.goto(url.href)
+  const nav = page.locator('.forge-nav'), tree = nav.locator('.on-scroll')
+  const pane = nav.locator('.on-recent-slot .on-recent'), list = pane.locator('.on-recent-scroll')
+  const hours = pane.locator('.on-recent-hours'), toggle = pane.locator('.on-recent-toggle')
+  const grip = pane.getByRole('separator', { name: '调整最近对话高度' })
+  const titles = list.locator('.on-recent-row > span')
+  const first = ['发布计划', '昨日构建', '新建草稿', '检查搜索结果', '调整侧栏图标']
+  const count = n => toggle.getByText(String(n), { exact: true }).waitFor()
+  const saved = (key, value) => page.waitForFunction(([key, value]) =>
+    JSON.parse(localStorage.getItem('forge.sidebar.v1')).recentChats?.[key] === value, [key, value])
+
+  const directPin = nav.locator('.on-row[data-shortcut="session"]').getByText('发布计划', { exact: true })
+  await directPin.waitFor()
+  await list.getByText(first[0], { exact: true }).waitFor()
+  const titleLeft = el => el.getBoundingClientRect().left
+  assert.equal(await directPin.evaluate(titleLeft), await titles.first().evaluate(titleLeft), 'Pinned and recent titles should align')
+  assert.equal(await hours.inputValue(), '24')
+  await count(38)
+  const recentRow = list.locator('.on-recent-row').filter({hasText:first[0]})
+  const originalRow = nav.locator('.on-row:not([data-shortcut]) .on-open').filter({hasText:first[0]})
+  assert.equal(await titles.first().textContent(), '昨日构建')
+  assert.equal(await recentRow.locator('time').textContent(), '2分')
+  const clock = await page.evaluate(id => window.sidebarSmoke.step('refresh',id),first[0])
+  await recentRow.getByText('刚刚',{exact:true}).waitFor()
+  assert.deepEqual((await titles.allTextContents()).slice(0, first.length), first)
+  for (const row of [recentRow, originalRow, nav.locator('[data-shortcut="session"] .on-open')]) {
+    assert.equal(await row.locator('time').textContent(),'刚刚')
+    assert.ok((await row.getAttribute('title')).includes(clock))
+  }
+  if (shot) await page.locator('.rail').screenshot({ path: shot, scale: 'css' })
+  await recentRow.hover()
+  for (const [step, label] of [['start','运行中'],['wait','待处理'],['resume','运行中'],['complete','未读']]) {
+    await page.evaluate(args => window.sidebarSmoke.step(...args), [step, first[0]])
+    await originalRow.getByText(label,{exact:true}).waitFor({state:'attached'})
+    await recentRow.getByText(label,{exact:true}).waitFor({state:'attached'})
+    const color = el => getComputedStyle(el).color
+    assert.equal(await recentRow.locator('time').evaluate(color),await originalRow.locator('time').evaluate(color))
+  }
+  await hours.selectOption('1')
+  await count(5)
+  await saved('hours', 1)
+  assert.deepEqual(await titles.allTextContents(), first, 'Include recent replies to old prompts and the direct pin, exclude nonmembers')
+  await hours.selectOption('72')
+  await count(39)
+  await hours.selectOption('24')
+  await count(38)
+
+  // Keep the pointer outside the list so hover locking cannot mask a running-row swap.
+  const pair = first.slice(0,2)
+  const recentButton = id => list.locator(`.on-recent-row[data-session-id="${id}"]`)
+  const step = (action,id,age) => page.evaluate(args => window.sidebarSmoke.step(...args),[action,id,age])
+  const expectPair = async expected => {
+    const visible = await list.locator('.on-recent-row').evaluateAll(rows => rows.slice(0,2).map(el => ({
+      id:el.dataset.sessionId, y:el.getBoundingClientRect().top,
+    })))
+    assert.deepEqual(visible.map(row => row.id),expected)
+    assert(visible[0].y < visible[1].y)
+  }
+  await hours.hover()
+  for (const id of pair) {
+    await step('start',id)
+    await recentButton(id).getByText('运行中',{exact:true}).waitFor()
+    await expectPair(pair)
+  }
+  for (let i=1;i<=5;i++) {
+    const id = pair[i%2]
+    const updated = await step('refresh',id,-i)
+    await page.waitForFunction(([id,clock]) => document.querySelector(`.on-recent-row[data-session-id="${id}"]`)?.title.includes(clock),[id,updated])
+    await expectPair(pair)
+  }
+  const switchTo = name => nav.locator(`.space-card[aria-label="${name}"]`).click()
+  await switchTo('全部')
+  await count(39)
+  await expectPair([pair[1],pair[0]])
+  await switchTo('开发')
+  await count(38)
+  await expectPair(pair)
+  await recentButton(pair[0]).hover()
+  for (const id of pair) {
+    await step('release',id)
+    await recentButton(id).locator('.os-busy').waitFor({state:'detached'})
+    await expectPair(pair)
+  }
+  await hours.hover()
+  await titles.first().filter({hasText:pair[1]}).waitFor()
+  await expectPair([pair[1],pair[0]])
+  console.log('最近对话 · 双任务交替更新、工作区独立顺序、悬停和结束重排 passed')
+
+  await toggle.click()
+  await list.waitFor({ state: 'hidden' })
+  await saved('collapsed', true)
+  await toggle.click()
+  await list.waitFor()
+  const height = async () => (await pane.boundingBox()).height
+  const initial = await height(), box = await grip.boundingBox()
+  const x = box.x + box.width / 2, y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y + 60, { steps: 4 })
+  await page.mouse.up()
+  await saved('height', Math.round(initial + 60))
+  assert.equal(await height(), initial + 60)
+  await grip.dblclick()
+  await saved('height', undefined)
+  assert.equal(await height(), initial)
+
+  await nav.locator('.on-view').click()
+  const show = page.getByRole('menuitemcheckbox', { name: '显示最近对话', exact: true })
+  assert.equal(await show.getAttribute('aria-checked'), 'true')
+  await show.click()
+  await pane.waitFor({ state: 'hidden' })
+  await saved('enabled', false)
+  if (!await show.isVisible()) await nav.locator('.on-view').click()
+  assert.equal(await show.getAttribute('aria-checked'), 'false')
+  await show.click()
+  await list.waitFor()
+  await saved('enabled', true)
+  if (await show.isVisible()) await page.keyboard.press('Escape')
+
+  assert(await tree.evaluate(el => el.scrollHeight > el.clientHeight), 'Project tree must also be scrollable')
+  const top = await tree.evaluate(el => el.scrollTop)
+  await list.hover()
+  await page.mouse.wheel(0, 2000)
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.on-recent-scroll')
+    return el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 1
+  })
+  assert.equal(await tree.evaluate(el => el.scrollTop), top, 'Recent list scrolled the project tree')
+  await locateOriginal(page, list.getByText('整理项目目录', { exact: true }), '整理项目目录')
+  assert.deepEqual(await page.evaluate(() => window.sidebarSmoke.snapshot().errors), [])
+  console.log('最近对话 · 工作区、最近更新时间、折叠、调整高度、独立滚动和定位 passed')
+}
+
 async function test() {
   assert(fs.existsSync(ui), `Missing ${ui}. Build the renderer first.`)
+  const shot = process.env.FORGE_RECENT_SHOT && path.resolve(process.env.FORGE_RECENT_SHOT)
   // Also protect module resolution in the launcher (e.g. ELECTRON_OVERRIDE_DIST_PATH).
   for (const key of Object.keys(process.env)) {
     if (/^(FORGE_|ORBIT_|OMP_|PI_|ELECTRON_|NODE_|PW_|PLAYWRIGHT_)|_PROXY$/i.test(key)) delete process.env[key]
@@ -382,6 +573,10 @@ async function test() {
         catch (error) { errors.push(error) }
       }
     }
+    try { await exerciseLocate(page) }
+    catch (error) { errors.push(error) }
+    try { await exerciseRecent(page, shot) }
+    catch (error) { errors.push(error) }
     try { await exerciseAntigravity(page) }
     catch (error) { errors.push(error) }
     if (errors.length) throw new AggregateError(errors, 'Sidebar running UI smoke failed')

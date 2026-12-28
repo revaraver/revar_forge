@@ -96,7 +96,7 @@ function searchNote(event, ctx) {
   const pipe = failedSearch(event.details?.trace) || (/2>\s*\/dev\/null|\|\s*head\b/i.test(command) ? '重定向或管道会掩盖搜索错误。' : '')
   const names = status.skills?.map(s => s.name) || []
   const facts = names.length ? `当前会话已加载并列出 ${names.slice(0, 40).join('、')}${names.length > 40 ? '等' : ''}。` : status.note
-  const hint = asr && audioTopic.test(command + event.input?.i) ? `转写前先 read skill://${asr.name}。` : ''
+  const hint = asr && audioTopic.test(command + event.input?.i) ? `选用本地转写前先 read skill://${asr.name}。` : ''
   return { additionalContext: `Forge 技能核对：${caveat}${pipe}本次文件搜索${event.isError ? '失败，' : ''}不能证明技能不存在。${facts}${hint}` }
 }
 
@@ -140,7 +140,7 @@ function registerSkillChecks(pi) {
     const { asr } = inventory(ctx, undefined, systemPrompt)
     if (!asr) return
     return { message: { customType: 'forge-skill-match', display: false,
-      content: `Forge 已核实本会话加载了 ${asr.name}。涉及音视频转写或人声分离，先 read skill://${asr.name}，核对现有本机模型。` } }
+      content: `音视频处理按用户指定的方式执行。未指定时，结合任务、隐私和当前模型能力选择原生理解或本地处理。仅在选用本地转写或人声分离时，先 read skill://${asr.name}，核对本机模型。` } }
   })
   pi.on('tool_result', (event, ctx) => {
     if (event.toolName === 'read' && !event.isError && event.content?.some(c => c.type === 'text' && c.text?.trim())) {

@@ -2,14 +2,10 @@ import {confirmAction} from './confirmAction.js'
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, Bot, ChevronDown, ChevronUp, CircleAlert, GitFork, MessageSquarePlus, Pause, Play, Plus, RefreshCw, Settings2, Square } from 'lucide-react'
-import { running as active, problem, counts, agentList, agentRuntime, effortLabels, mergeWorkers } from './agentStatus.mjs'
+import { running as active, problem, counts, agentList, agentRuntime, effortLabels, mergeWorkers, fuseStatuses } from './agentStatus.mjs'
 import './fuse-shelf.css'
 
 const strategies = { auto: '自动', solo: '独立执行', direct: '直派子代理', single: '单指挥官', multi: '多指挥官' }
-const statuses = {
-  inactive: '已结束', starting: '启动中', started: '已启动', running: '运行中', recovering: '恢复中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断',
-  pending: '等待中', in_progress: '进行中', paused: '已暂停', parked: '已挂起', idle: '空闲', error: '出错', aborted: '已停止', stopped: '已停止', done: '已完成'
-}
 const money = value => `$${value.toFixed(4)}`
 const runningCount = (count, limit) => limit == null ? String(count) : `${count}/${limit}`
 const modelName = model => typeof model === 'string' ? model : [model?.provider, model?.id].filter(Boolean).join('/')
@@ -132,7 +128,7 @@ function Assignment({ group, busy, blocked, control, close }) {
 }
 
 function Status({ item }) {
-  return <span className="fuse-status" data-active={active(item)} data-problem={problem(item)}>{statuses[item.status] || item.status || '历史记录'}</span>
+  return <span className="fuse-status" data-active={active(item)} data-problem={problem(item)}>{fuseStatuses[item.status] || item.status || '历史记录'}</span>
 }
 
 const autonomyLabel = { execute:'执行型', manage:'管理型', lead:'负责型', strict:'严格执行', implement:'自主实现', own:'独立负责' }
@@ -173,13 +169,14 @@ const Captain = memo(function Captain({ group, busy, control, blocked }) {
         <strong>{name}</strong><ArrowUpRight/>
       </button>
       <Status item={group}/>
+      {group.archived && <span className="fuse-mode">已归档</span>}
       {group.delivery && <span className={group.delivery==='failed'?'fuse-warning':'fuse-mode'}>{{queued:'待上报',accepted:'已送入一级',failed:'上报未确认'}[group.delivery]}</span>}
       {typeof group.cost === 'number' && <span className="fuse-cost">{money(group.cost)}</span>}
       {(active(group) || live.length > 0) && <>
         {active(group) && <button className="icon" title={`干预 ${name}`} aria-expanded={steering && !collapsed} disabled={busy} onClick={() => { setFolded(false); setSteering(collapsed || !steering) }}><MessageSquarePlus/></button>}
         <button className="icon fuse-stop" title={`停止 ${name}`} disabled={busy} onClick={() => control('stop', group)}><Square/></button>
       </>}
-      {['interrupted', 'failed', 'cancelled'].includes(group.status) && <button disabled={busy || !!blocked} title={blocked || `恢复 ${name}`} onClick={() => control('resume', group)}><Play/>恢复</button>}
+      {!group.archived && ['interrupted', 'failed', 'cancelled'].includes(group.status) && <button disabled={busy || !!blocked} title={blocked || `恢复 ${name}`} onClick={() => control('resume', group)}><Play/>恢复</button>}
     </div>
     {!collapsed && <div className="fuse-branch">
       {model && <div className="fuse-model" title={model}>{model}</div>}

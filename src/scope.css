@@ -86,22 +86,16 @@
 .on-dialog .os-create-template select { flex: 1; }
 .on-dialog .os-create-template + p { max-height: 15vh; overflow-y: auto; }
 .forge-nav button.os-next { padding: 2px 5px; color: var(--accent); flex: none; font-size: var(--small-size); }
-.forge-nav .os-unread { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.forge-nav .on-open:has(.os-unread) > span { font-weight: 600; }
-.forge-nav .os-failed, .forge-nav .on-open:has(.os-failed) time { color: var(--bad); }
-.forge-nav .os-waiting, .forge-nav .on-open:has(.os-waiting) time { color: light-dark(#99600d, #eca949); }
-.forge-nav .on-open:has(.os-unread):not(:has(.os-busy,.os-failed,.os-waiting)) time { color: var(--accent); }
-.forge-nav .os-busy { animation: os-pulse 1.7s ease-in-out infinite; }
-@keyframes os-pulse { 50% { opacity: .45; } }
-/* On software surfaces one dirty rectangle spans the sidebar and chat.
-   Quantize only the 7px dot's eased opacity, keeping both endpoints and
-   timing. Repeated levels skip repainting the entire space between them. */
-@property --os-pulse-step { syntax: '<integer>'; inherits: false; initial-value: 0; }
-:root[data-software-rendering] .forge-nav .os-busy {
-  animation-name: os-software-pulse;
-  opacity: calc(1 - var(--os-pulse-step) * .55 / 25);
-}
-@keyframes os-software-pulse { 50% { --os-pulse-step: 25; } }
+.forge-nav :is(.os-unread,.os-partial,.os-later) { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; }
+.forge-nav .os-unread { background: var(--accent); }
+.forge-nav .os-partial { border: 1.5px solid var(--accent); width: 8px; height: 8px; }
+.forge-nav .os-later { background: light-dark(#8040c7, #c59aff); }
+.forge-nav :is(.on-open,.on-recent-row):has(.os-unread) > span { font-weight: 600; }
+.forge-nav :is(.on-open,.on-recent-row):has(.os-later) time { color: light-dark(#8040c7, #c59aff); }
+.forge-nav :is(.on-open,.on-recent-row):has(.os-unread,.os-partial) time { color: var(--accent); }
+.forge-nav .os-failed, .forge-nav :is(.on-open,.on-recent-row):has(.os-failed) time { color: var(--bad); }
+.forge-nav :is(.on-open,.on-recent-row):has(.os-busy) time { color: var(--good); }
+.forge-nav .os-waiting, .forge-nav :is(.on-open,.on-recent-row):has(.os-waiting) time { color: light-dark(#99600d, #eca949); }
 @container (max-width: 510px) {
   .os-field { flex-direction: column; align-items: stretch; gap: 6px; }
   .os-control { flex-basis: auto; }

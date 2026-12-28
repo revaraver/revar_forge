@@ -120,8 +120,7 @@ module.exports = async function(worker, broadcast, recordContext) {
       recordsSid = msg.sid;
       records = msg.jobs.map(job => ({jobId:job.id, title:job.intent || job.label || job.id,
         status:job.status==='failed'&&worker.fuseCancelled?.has(job.id)?'aborted':job.status,
-        percent:job.completionPercent, native:true,
-        text:[job.label,job.intent,job.progress,job.output,job.result,job.error].filter(x => typeof x === 'string').join('\n')}));
+        percent:job.completionPercent, native:true}));
       const current = new Map(), changed = [];
       for (const {jobId, title, status} of records) {
         current.set(jobId, status);
@@ -140,7 +139,8 @@ module.exports = async function(worker, broadcast, recordContext) {
     if (!connection?.writable) throw Error('OMP 会话通道尚未连接');
     const pending = Promise.withResolvers(), n = ++seq, sid = worker.sid;
     waiting.set(n, {sid, ...pending});
-    const timeout = type === 'childQueue' ? '未收到子代理队列回执，请先核对队列和聊天记录，勿重复发送' :
+    const timeout = type === 'jobOutput' ? '读取后台任务输出超时' :
+      type === 'childQueue' ? '未收到子代理队列回执，请先核对队列和聊天记录，勿重复发送' :
       type === 'chatReply' ? '无法确认回送结果已送达，请凭回执查询' :
       type === 'chatMessage' ? '无法确认消息已送达，请核对目标，勿重复发送' : type === 'catalog' ? '等待 OMP 模型目录超时' : type === 'cancel' ? '等待任务停止超时' : '读取上下文统计超时';
     const timer = setTimeout(() => pending.reject(Error(type==='generateTitle'?'等待命名模型超时':timeout)), type === 'mcpSnapshot' ? 1500 : type === 'generateTitle' ? 26000 : type === 'cancel' ? 5000 : 15000);
@@ -155,6 +155,16 @@ module.exports = async function(worker, broadcast, recordContext) {
       return settlePanel({sid, requestId, error:error ? '当前面板不可用，请确认已在活动会话中启用相应界面' : undefined});
     },
     list() { return recordsSid === worker.sid ? records : []; },
+    async output(jobId,revision) {
+      const record = recordsSid === worker.sid && records.find(job=>job.jobId === jobId);
+      const value = await request('jobOutput',{jobId,revision});
+      if (!value) return record ? {...record,text:'',unavailable:'任务输出已释放'} : null;
+      if (!value.unchanged && record) {
+        value.percent = record.percent;
+        if (record.status === 'aborted') value.status = 'aborted';
+      }
+      return value;
+    },
     close() { detach(); server.close(); },
     contextBreakdown() { return request('contextBreakdown'); },
     catalog(options) { return request('catalog', options); },

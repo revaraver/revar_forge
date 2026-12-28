@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {applyAuxiliaryEffort,applyEffort,checkLevel,gatewayModels,managedDepths,routeOf,withDepths} from './effort.mjs'
+import {applyAuxiliaryEffort,applyEffort,checkLevel,delegatedLevel,gatewayModels,managedDepths,nativeDepths,routeOf,withDepths} from './effort.mjs'
 import {childEfforts} from './forge-effort-children.mjs'
 
 export function providersOf(registry) {
@@ -8,6 +8,13 @@ export function providersOf(registry) {
   if (!file || !fs.existsSync(file)) return {}
   const raw = fs.readFileSync(file,'utf8')
   return (globalThis.Bun?.YAML?.parse(raw) ?? JSON.parse(raw))?.providers ?? {}
+}
+
+// Managed depths are applied on the wire. Give FOMP a native fixed level as
+// well so its default task/agent auto selector cannot invoke a judge first.
+function nativeLevel(model) {
+  const efforts = Array.isArray(model.thinking) ? model.thinking : model.thinking?.efforts
+  return nativeDepths.findLast(level=>efforts?.includes(level)) ?? 'off'
 }
 
 export function registerEffort(pi, report) {
@@ -64,6 +71,7 @@ export function registerEffort(pi, report) {
     if (level !== undefined) {
       checkLevel(model,level)
       const managed = model?.provider === 'magpie' && managedDepths.includes(level)
+      if (managed && process.env.FORGE_FUSE_CAPTAIN === '1') pi.setThinkingLevel(nativeLevel(ctx.model),false)
       if (!managed) {
         const old = pi.getThinkingLevel()
         pi.setThinkingLevel(level,false)
@@ -101,12 +109,15 @@ export function registerEffort(pi, report) {
       children.stage(event,null)
       return route
     }
-    checkLevel(await describe(ctx,target),level)
+    const model = await describe(ctx,target)
+    if (level === 'delegate') level = delegatedLevel(model)
+    checkLevel(model,level)
     const managed = target.provider === 'magpie' && managedDepths.includes(level)
     // Native task resolution can still clamp an explicit level (including off).
     // Pass the original choice to the child for wire validation and progress.
     children.stage(event,ordinary || target.provider === 'magpie' ? {route,level,ordinary} : null)
-    return managed ? route : `${route}:${level}`
+    if (managed && ordinary) return route
+    return `${route}:${managed ? nativeLevel(target) : level}`
   }
   pi.on('before_provider_request',async({payload},ctx)=>{
     const child = ctx.agent.kind === 'sub'

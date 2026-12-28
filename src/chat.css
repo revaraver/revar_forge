@@ -50,9 +50,11 @@
 .oc-running { min-height: 0; max-height: calc(32cqh + 40px); overflow: auto; overscroll-behavior: contain; }
 .oc-running:empty { display: none; }
 .oc-footer:has(.oc-queue:not(:empty)) .oc-running { max-height: calc(32cqh + 40px - 16cqh); }
-.oc-footer :is(.oc-jump, .oc-reply-start) { position: absolute; left: 50%; transform: translateX(-50%); top: -38px; width: 28px; height: 28px; background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(8px); border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: 50%; box-shadow: 0 2px 10px #0003; color: var(--muted); opacity: .82; animation: oc-fade-in .15s ease-out; transition: opacity .15s, color .15s, background-color .15s; }
-.oc-footer :is(.oc-jump, .oc-reply-start):hover { opacity: 1; color: var(--text); }
+.oc-footer :is(.oc-jump, .oc-reply-start, .oc-read-later) { position: absolute; left: 50%; transform: translateX(-50%); top: -38px; width: 28px; height: 28px; background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(8px); border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: 50%; box-shadow: 0 2px 10px #0003; color: var(--muted); opacity: .82; animation: oc-fade-in .15s ease-out; transition: opacity .15s, color .15s, background-color .15s; }
+.oc-footer :is(.oc-jump, .oc-reply-start, .oc-read-later):hover { opacity: 1; color: var(--text); }
 .oc-footer .oc-reply-start { left: calc(50% - 36px); }
+.oc-footer .oc-read-later { left: calc(50% - 72px); }
+.oc-footer .oc-read-later[aria-pressed=true] { opacity: 1; color: light-dark(#7845ce, #c2a1ff); }
 @keyframes oc-fade-in { from { opacity: 0; } to { opacity: 1; } }
 .oc-empty { justify-content: center; }
 .oc-empty .oc-scroll { display: none; }
@@ -62,12 +64,9 @@
 .oc-welcome a { color: var(--muted); font-size: calc(var(--ui-size) - 1px); display: inline-block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: 100%; direction: rtl; unicode-bidi: plaintext; }
 .oc-welcome svg { margin-right: 6px; width: 14px; height: 14px; vertical-align: -2px; }
 .oc-notice { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: calc(var(--ui-size) - 1px); padding: 9px 0; }
-/* Match the first thinking row, including its message margins. */
 .oc-status { margin: 2px 0; color: var(--muted); font-size: var(--ui-size); }
 .oc-status button { color: var(--accent); padding: 5px 7px; }
-.oc-tool svg, .oc-message-actions svg { width: 15px; height: 15px; }
-.oc-spin { color: var(--accent); animation: oc-rotate 1.1s linear infinite; }
-@keyframes oc-rotate { to { transform: rotate(360deg); } }
+.oc-tool :is(svg,.busy-dots), .oc-message-actions :is(svg,.busy-dots) { width: 15px; height: 15px; }
 
 .oc-message { width: 100%; min-width: 0; line-height: var(--chat-line); margin: 2px 0; }
 .oc-message .oc-body:empty { display: none; }
@@ -146,7 +145,9 @@
 .oc-message-buttons { display: inline-flex; flex: none; gap: var(--action-gap); }
 .oc-message-buttons:empty { display: none; }
 .oc-message-actions button.icon { width: var(--action-size); height: var(--action-size); }
-.oc-assistant .oc-message-buttons { min-width: calc(4 * var(--action-size) + 3 * var(--action-gap)); }
+.oc-assistant .oc-message-buttons:not(:has(+ .oc-reply-progress)) { min-width: calc(4 * var(--action-size) + 3 * var(--action-gap)); }
+/* Balance the inset of the last action glyph and the leading dots. */
+.oc-reply-progress { display: inline-flex; align-items: center; gap: 3px; padding-inline-end: 8px; }
 .oc-message-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
 .oc-user .oc-message-meta { justify-content: flex-end; }
 .oc-message-actions time, .oc-reply-progress, .oc-message-count { font-size: calc(var(--ui-size) - 2px); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -154,10 +155,41 @@
 .oc-message-meta time + .oc-message-count::before { content: '·'; margin-right: 8px; }
 .oc-image { padding: 0; max-width: 100%; margin-top: 6px; cursor: zoom-in; overflow: hidden; }
 .oc-image img { display: block; max-width: 100%; max-height: 165px; }
-.oc-image-lightbox { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 32px; background: color-mix(in srgb, #000 78%, transparent); cursor: zoom-out; }
-.oc-image-lightbox-image { display: block; width: auto; height: auto; max-width: min(96vw, 1800px); max-height: 92vh; object-fit: contain; border-radius: 10px; box-shadow: 0 18px 70px rgb(0 0 0 / 55%); cursor: default; }
-.oc-image-lightbox-close { position: fixed; top: 18px; right: 22px; z-index: 1; width: 38px; height: 38px; border-radius: 50%; background: rgb(0 0 0 / 62%); color: #fff; font-size: 27px; line-height: 1; cursor: pointer; }
-.oc-image-lightbox-close:hover { background: rgb(0 0 0 / 82%); }
+.oc-image[data-video] { position: relative; cursor: pointer; }
+.oc-image[data-video] .oc-video-play { position: absolute; inset: 0; margin: auto; width: 38px; height: 38px; padding: 10px; border-radius: 50%; color: white; background: #000a; pointer-events: none; }
+.oc-image[data-video]:hover .oc-video-play { background: #000d; }
+.oc-user-video .oc-image:not(:has(img)) { width: 180px; height: 102px; color: var(--subtext); background: var(--surface); }
+.oc-user-video .oc-image > svg:only-child { width: 28px; height: 28px; }
+.oc-image-lightbox {
+  --tools-top: calc(var(--caption-height) + 16px);
+  position: fixed; inset: 0; margin: 0; border: 0; padding: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+  overflow: hidden; overscroll-behavior: none; color: #fff; background: transparent; cursor: zoom-out; user-select: none; outline: none;
+}
+.oc-image-lightbox::backdrop { background: rgb(4 5 7 / 88%); }
+.oc-media-stage { position: absolute; inset: calc(var(--tools-top) + 48px) 0 42px; display: flex; align-items: center; justify-content: center; overflow: hidden; container-type: size; }
+.oc-image-lightbox-image { display: block; flex: none; max-width: 100%; max-height: 100%; object-fit: contain; cursor: grab; touch-action: none; border-radius: 6px; box-shadow: 0 12px 48px #0006; }
+.oc-image-lightbox > button, .oc-media-count {
+  position: absolute; top: var(--tools-top); height: 40px; width: 40px; border-radius: 50%; color: #fff; background: #191b20d9;
+  border: 1px solid #ffffff26; box-shadow: 0 2px 10px #0003;
+}
+.oc-image-lightbox > button:enabled:hover { background: #41444c; }
+.oc-image-lightbox > button:focus-visible { outline-color: white; }
+.oc-image-lightbox > button svg { width: 21px; height: 21px; }
+.oc-image-lightbox-close { right: 24px; }
+.oc-media-fit { right: 74px; }
+.oc-image-lightbox > :is(.oc-media-prev,.oc-media-next) { top: 50%; transform: translateY(-50%); width: 44px; height: 44px; }
+.oc-image-lightbox > :is(.oc-media-prev,.oc-media-next) svg { width: 26px; height: 26px; }
+.oc-media-prev { left: 18px; }
+.oc-media-next { right: 18px; }
+.oc-media-count, .oc-media-help { left: 50%; transform: translateX(-50%); white-space: nowrap; pointer-events: none; }
+.oc-media-count { width: auto; height: 32px; margin-top: 4px; line-height: 30px; padding: 0 14px; border-radius: 18px; font-variant-numeric: tabular-nums; }
+.oc-media-help { position: absolute; bottom: 12px; color: #fffb; font-size: var(--compact-size); }
+.oc-media-stage:has(video) { bottom: 0; }
+.oc-media-stage video:not(:fullscreen) { width: min(86cqw, 960px, 82cqh * var(--ratio, 16 / 9)); max-height: 100%; object-fit: contain; cursor: default; background: #000; border-radius: 8px; }
+.oc-media-stage video.expanded:not(:fullscreen) { width: min(100cqw, 100cqh * var(--ratio, 16 / 9)); border-radius: 0; }
+.oc-video-error { display: flex; flex-direction: column; align-items: center; max-width: 85%; gap: 14px; cursor: default; overflow-wrap: anywhere; }
+.oc-video-error img { max-width: 100%; max-height: 75cqh; object-fit: contain; }
+.oc-media-stage:not(:has(video)) ~ .oc-media-fit { display: none; }
 .oc-mention-files { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 4px 0; color: var(--muted); font-size: var(--compact-size); }
 .oc-mention-files > div { max-width: 100%; }
 .oc-mention-files .oc-image { display: block; }
@@ -212,9 +244,11 @@
 .oc-code pre { padding: 12px 14px; overflow: auto; line-height: var(--code-line); max-height: 60cqh; }
 .oc-thinking { font-size:var(--ui-size); color:var(--muted); }
 .oc-status, .oc-thinking-status { display:flex; gap:6px; align-items:center; min-height:26px; }
-.oc-status svg, .oc-thinking-status svg { width:14px; height:14px; }
+/* Replacing the thinking placeholder with one line must not scroll the transcript. */
+.oc-assistant .oc-thinking-status { min-height: calc(var(--chat-size) * var(--chat-line)); }
+.oc-status :is(svg,.busy-dots), .oc-thinking-status :is(svg,.busy-dots) { width:14px; height:14px; }
 .oc-thinking > button { min-height:26px; max-width:100%; white-space:nowrap; padding:2px 6px; margin-left:-6px; color:var(--muted); }
-.oc-thinking > button svg { width:13px; height:13px; flex:none; }
+.oc-thinking > button :is(svg,.busy-dots) { width:13px; height:13px; flex:none; }
 .oc-thinking .oc-chevron { transition:transform .18s ease-out; }
 .oc-thinking [aria-expanded=true] .oc-chevron { transform:rotate(90deg); }
 .oc-thinking > div { max-height:200px; overflow-y:auto; overflow-wrap:anywhere; color:var(--subtext); padding:2px 4px 4px 14px; margin:3px 0 6px; border-left:1px solid var(--line); line-height:1.58; scrollbar-width:thin; }
@@ -399,6 +433,8 @@
   overflow-y: auto;
   caret-color: var(--accent);
 }
+/* While waiting with an empty draft, keep the caret visible without a separate blink timer. */
+.oc-compose:has(.oc-stop) textarea:placeholder-shown { caret-animation: manual; }
 .oc-compose .oc-attachments { padding: 4px 6px 4px; background: transparent; border-radius: 0; }
 .oc-compose .oc-attachments + textarea { border-top-left-radius: 0; border-top-right-radius: 0; }
 .oc-empty .oc-compose textarea { min-height: 68px; }
@@ -438,13 +474,14 @@
 .oc-chat .oc-send:disabled { opacity: 1; background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); }
 .oc-chat .oc-stop { background: #de5555; color: #fff; }
 .oc-chat .oc-stop svg { width: 11px; height: 11px; }
-.oc-chat .oc-send svg { width: 17px; height: 17px; stroke-width: 2.2; }
+.oc-chat .oc-send :is(svg,.busy-dots) { width: 17px; height: 17px; stroke-width: 2.2; }
 .oc-chat :is(.oc-send, .oc-stop):enabled:hover { filter: brightness(.91); }
 .oc-chat :is(.oc-send, .oc-stop):focus-visible { outline-color: var(--bg); outline-offset: -3px; }
 .oc-attachments, .oc-artifacts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 0 4px 8px; max-height: 14cqh; overflow: auto; }
 .oc-attachments > span, .oc-artifacts a { display: inline-flex; align-items: center; gap: 6px; font-size: calc(var(--ui-size) - 1px); border: 1px solid var(--line); border-radius: 7px; padding: 2px 4px 2px 7px; max-width: 100%; }
-.oc-attachments > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
-.oc-attachments img { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
+.oc-attachments .oc-image { min-width: 0; margin-top: 0; }
+.oc-attachments > span > span, .oc-attachments .oc-image > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.oc-attachments img { flex: none; width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
 .oc-attachments button.icon { width: 20px; height: 22px; color: var(--muted); }
 .oc-attachments button svg { width: 13px; }
 .oc-attachments > span > svg { width: 15px; height: 15px; flex: none; color: var(--muted); }

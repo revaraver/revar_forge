@@ -75,7 +75,7 @@ async function queueInput(agent,until){
         row.querySelector('small')?.innerText,row.querySelector('span')?.innerText
       ]))
       return JSON.stringify(actual)===JSON.stringify(expected)&&await editor.inputValue()===''&&
-        !await agent.locator('.agent-controls .oc-spin').count()
+        !await agent.locator('.agent-controls .busy-dots').count()
     })
     for(let i=0;i<expected.length;i++)assert(await rows.nth(i).isVisible(),`hidden queue row ${expected[i]}`)
     assert(await editor.isEditable(),'pending messages disabled the subagent editor')
@@ -299,6 +299,8 @@ async function test(){
     assert(await card.evaluate(el=>el.scrollWidth<=el.clientWidth && el.offsetHeight<40))
     assert.match(await card.getAttribute('title'),/demo-local\/demo-worker/)
     await narrow(false)
+    const parentDraft=page.locator('.primary-view .oc-chat .oc-compose textarea').first()
+    if(queue)await parentDraft.fill('保留父会话草稿')
     await card.click()
     const title=page.locator('.titlebar .agent-path')
     await title.getByText(agentId,{exact:true}).waitFor()
@@ -311,6 +313,8 @@ async function test(){
       try { await checkQueue(agentId) } catch(e) { console.log(JSON.stringify((await trace()).delivery)); throw e }
       await title.getByRole('button',{name:'返回主会话'}).click()
       await title.waitFor({state:'detached'})
+      await page.locator('.primary-view .oc-assistant').getByText('Parent response',{exact:true}).first().waitFor()
+      assert.equal(await parentDraft.inputValue(),'保留父会话草稿')
       await pop.close();await levels('events','progress')
       return
     }

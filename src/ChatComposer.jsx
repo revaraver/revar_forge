@@ -1,6 +1,8 @@
 import {confirmAction} from './confirmAction.js'
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Activity, ArrowUp, AudioLines, Brain, ChartNoAxesColumn, Check, ChevronDown, CircleGauge, CornerDownRight, Database, File, Film, FolderOpen, Link2, LoaderCircle, MessageSquareText, Minimize2, Paperclip, Pencil, ShieldCheck, ShieldQuestion, Square, Timer, X } from 'lucide-react'
+import { Activity, ArrowUp, AudioLines, Brain, ChartNoAxesColumn, Check, ChevronDown, CircleGauge, CornerDownRight, Database, File, FolderOpen, Link2, MessageSquareText, Minimize2, Paperclip, Pencil, ShieldCheck, ShieldQuestion, Square, Timer, X } from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
+import { AttachmentImage } from './ChatImage.jsx'
 import ModelPicker from './ModelPicker.jsx'
 import { getCachedCatalog, subscribeCatalog, effortHint, effortSelectors, loadCatalog, combine, setCachedCatalog } from './modelCatalog.mjs'
 import { pickChatModel } from './newChatModel.mjs'
@@ -58,9 +60,6 @@ async function attachment(file, folder = false, clipboard = false) {
   })
   return { name, image: imageFromURL(url), ...(path && { path, kind }) }
 }
-const AttachmentImage = React.memo(function AttachmentImage({ image }) {
-  return <img src={`data:${image.mimeType};base64,${image.data}`} alt=""/>
-})
 const measured = value => Number.isFinite(value) && value >= 0
 const percentage = value => value > 0 && value < 1 ? '<1%' : `${Math.round(value)}%`
 function usageMetrics(state, message) {
@@ -559,10 +558,11 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
       {draft.saved && <div className="oc-edit-banner"><Pencil/><span>已撤回 · 编辑后重新发送，原草稿已暂存</span>
         <button disabled={sending || !!reading} onClick={async () => { if (await confirmAction('放弃编辑','放弃这条已撤回的消息并恢复原草稿？')) { update(draft.saved); closeSuggestions() } }}>放弃编辑</button>
       </div>}
-      {draft.files.length > 0 && <div className="oc-attachments">{draft.files.map((file, i) => <span key={i} title={file.sessionId ? `${file.name}\n${file.sessionId}` : file.path || file.name}>
-        {file.sessionId ? <MessageSquareText/> : file.pathOnly ? <Link2/> : file.image ? <AttachmentImage image={file.image}/> :
-          file.kind === 'video' ? <Film/> : file.kind === 'audio' ? <AudioLines/> : file.thumbnail ? <img src={file.thumbnail} alt=""/> : <File/>}
-        <span>{file.name}</span>
+      {draft.files.length > 0 && <div className="oc-attachments" data-media-group="">{draft.files.map((file, i) => <span key={i} title={file.sessionId ? `${file.name}\n${file.sessionId}` : file.path || file.name}>
+        {!file.pathOnly && (file.image || file.thumbnail || file.kind === 'image' || file.kind === 'video') ? <AttachmentImage file={file}/> : <>
+          {file.sessionId ? <MessageSquareText/> : file.pathOnly ? <Link2/> : file.kind === 'audio' ? <AudioLines/> : <File/>}
+          <span>{file.name}</span>
+        </>}
         {file.kind && <button className="oc-attach-mode" disabled={sending} title={file.pathOnly ? '作为媒体附件发送' : '仅发送路径'} onClick={() => update({ ...draft,
           files: draft.files.map((f, index) => index === i ? { ...f, pathOnly: !f.pathOnly } : f) })}>
           {file.pathOnly ? '仅路径' : <Link2/>}</button>}
@@ -590,7 +590,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
           } else submit(e.altKey ? 'steer' : undefined)
         }}/>
       <div className="oc-controls">
-        <button className="icon" title="添加文件或文件夹" disabled={sending || !loaded} onClick={() => toggle('attach')}>{reading ? <LoaderCircle className="oc-spin"/> : <Paperclip/>}</button>
+        <button className="icon" title="添加文件或文件夹" disabled={sending || !loaded} onClick={() => toggle('attach')}>{reading ? <BusyDots/> : <Paperclip/>}</button>
         <button className="oc-model" aria-label="选择模型" aria-haspopup="dialog" title={`${model?.provider || ''}/${model?.id || '选择模型'} · Alt+M`} aria-keyshortcuts="Alt+M" disabled={switching} onClick={() => toggle('model')}><span>{model?.id || '选择模型'}</span><ChevronDown/></button>
         <button className="oc-effort" title="推理强度" aria-expanded={menu === 'effort'} aria-invalid={!!effortError} disabled={switching} onClick={() => toggle('effort')}>
           <Brain/><span title={effortError || levelHint || level}>{efforts[level] || level || '默认'}{efforts[level] && <small> · {level}</small>}{effortError && ' · 不可用'}</span><ChevronDown/>
@@ -600,7 +600,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
         <div className="oc-actions">
           <UsageButton metrics={metrics} expanded={menu === 'stats'} onClick={() => toggle('stats')}/>
           {(busy || sending) && <button className="oc-stop" disabled={stopping} onClick={stop} title="停止并撤回排队的消息"><Square fill="currentColor"/></button>}
-          {(!busy || hasDraft) && <button className="oc-send" title={waitingCommand ? '命令已提交，连接后自动执行 · Esc 取消' : busy ? (localStorage.getItem('forge.queue')==='steer'?'Enter 引导':'Enter 排队 · Alt + Enter 引导') : '发送 · Enter'} disabled={blocked || !!waitingCommand || !hasDraft} onClick={() => submit()}>{waitingCommand ? <LoaderCircle className="oc-spin"/> : <ArrowUp/>}</button>}
+          {(!busy || hasDraft) && <button className="oc-send" title={waitingCommand ? '命令已提交，连接后自动执行 · Esc 取消' : busy ? (localStorage.getItem('forge.queue')==='steer'?'Enter 引导':'Enter 排队 · Alt + Enter 引导') : '发送 · Enter'} disabled={blocked || !!waitingCommand || !hasDraft} onClick={() => submit()}>{waitingCommand ? <BusyDots/> : <ArrowUp/>}</button>}
         </div>
       </div>
     </div>

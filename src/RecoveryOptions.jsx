@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react'
-import {LoaderCircle} from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import ModelPicker from './ModelPicker.jsx'
 import './recovery-options.css'
 
@@ -20,7 +20,7 @@ export default function RecoveryOptions({session,toast,Row,Toggle,pretty}){
     }finally{wait(false)}
   }
   useEffect(()=>{request()},[])
-  if(!draft)return busy?<p role="status"><LoaderCircle className="spin"/> 正在读取断流恢复设置…</p>:<>
+  if(!draft)return busy?<p role="status"><BusyDots/> 正在读取断流恢复设置…</p>:<>
     <p role="alert">{error}</p><button className="minor" onClick={()=>request()}>重新读取</button>
   </>
 

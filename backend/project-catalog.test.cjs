@@ -32,4 +32,22 @@ test('只移除已核实落盘成员的旧分组字段，保留折叠、排序�
   assert.deepEqual(result.closed,{'project:daily':false})
   assert.deepEqual(result.expanded,{'project:daily':true})
   assert.equal(state.meta['session:old'].cwd,cwd)
+  assert.equal(Object.hasOwn(result,'projectPins'),false)
+})
+test('目录纳入项目时按首次置顶顺序合并多个目录和已有项目，不改其他来源',()=>{
+  const {state}=fixture()
+  const alias=projectKey('D:/alias'), other=projectKey('D:/other')
+  state.projectPins={omp:[key,other,alias,'project:daily','project:git'],agy:[key,alias]}
+  const initial=structuredClone(state.projectPins)
+  const replacements=new Map([[key,'project:daily'],[alias,'project:daily']])
+  const result=bindProjectKeys(state,replacements,{},['project:git',alias,key])
+  assert.deepEqual(result.projectPins,{omp:['project:daily',other,'project:git'],agy:[key,alias]})
+  assert.deepEqual(result.projectOrder.omp,['project:git','project:daily'])
+  assert.deepEqual(state.projectPins,initial)
+})
+test('只有其他来源置顶时纳入目录不新增 omp 置顶列表',()=>{
+  const {state}=fixture()
+  state.projectPins={agy:[key]}
+  const result=bindProjectKeys(state,new Map([[key,'project:daily']]),{})
+  assert.deepEqual(result.projectPins,{agy:[key]})
 })

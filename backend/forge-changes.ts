@@ -1,4 +1,6 @@
 import net from 'node:net'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { registerSkillChecks, skillRuntimeGuide, skillStatus } from './skill-inventory.cjs'
 import { environmentGuide } from './agent-environment.cjs'
@@ -6,10 +8,24 @@ import { environmentGuide } from './agent-environment.cjs'
 // This factory also runs in nested OMP agents. The daemon owns all policy and
 // snapshot state, including the mapping from a child to its current parent.
 export default function (pi) {
+  // FOMP's --append-system-prompt replaces APPEND_SYSTEM.md. Keep the
+  // personal rules before Forge's narrower instructions without putting
+  // private file contents on the worker command line.
+  const flag = process.argv.lastIndexOf('--append-system-prompt')
+  const scope = flag >= 0 && process.argv[flag + 1]?.startsWith('revar_forge 指令\n') ? process.argv[flag + 1] : ''
+  const agent = process.env.PI_CODING_AGENT_DIR
+  const file = scope && agent && join(agent, 'APPEND_SYSTEM.md')
+  const personal = file && existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
   const guide = [skillRuntimeGuide(), environmentGuide(process.env)].filter(Boolean).join('\n')
   const hasGuide = blocks => (Array.isArray(blocks) ? blocks : [blocks]).some(text => text?.includes(guide))
   pi.on('before_agent_start', ({systemPrompt}) => {
-    if (!hasGuide(systemPrompt)) return { systemPrompt:[...[systemPrompt].flat(),guide] }
+    if (hasGuide(systemPrompt)) return
+    const blocks = [systemPrompt].flat()
+    if (personal && !blocks.some(text => text.includes(personal))) {
+      const index = blocks.findIndex(text => text.includes(scope))
+      if (index >= 0) blocks[index] = blocks[index].replace(scope, () => `${personal}\n\n${scope}`)
+    }
+    return { systemPrompt:[...blocks,guide] }
   })
   // Agent-attributed contact wakes skip before_agent_start. Annotate only the
   // provider's copy, leaving the displayed message, attribution and journal intact.

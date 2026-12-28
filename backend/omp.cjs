@@ -1109,6 +1109,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       } finally {forking.delete(sid)}
     },
     nativeJobs({id}) { return (modes.get(id)?.jobs || workers.get(id)?.jobs)?.list() || [] },
+    nativeJobOutput({id,jobId,revision}) { return (modes.get(id)?.jobs || workers.get(id)?.jobs)?.output(jobId,revision) ?? null },
     cancelJob({id,jobId}) { return jobChannel(id).cancel(jobId) },
     compactionExcerpt({id,sid,entryId}) {
       const worker=modes.get(id) || workers.get(id)

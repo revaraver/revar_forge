@@ -853,7 +853,7 @@ test('orbit_chat cards link to the session and suppress job links just like forg
   const {createElement}=require('react')
   const {renderToStaticMarkup}=require('react-dom/server')
   const bundle=require('esbuild').buildSync({entryPoints:[require.resolve('../src/ChatMessage.jsx')],
-    platform:'node',format:'cjs',bundle:true,write:false,external:['react','react-dom'],loader:{'.css':'empty'}})
+    platform:'node',format:'cjs',bundle:true,write:false,external:['react','react-dom'],loader:{'.css':'empty','.png':'dataurl'}})
   const loaded={exports:{}}
   new Function('module','exports','require',bundle.outputFiles[0].text)(loaded,loaded.exports,require)
   const sessionId=randomUUID()

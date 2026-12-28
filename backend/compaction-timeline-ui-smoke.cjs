@@ -317,7 +317,7 @@ async function exerciseManualPreview(page,chat,emit,settle){
 async function test(){
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-compression-'))
   const cwd=path.join(base,'project'),id=randomUUID(),text='测试连接'
-  const dist=path.resolve(__dirname,'../.forge-runtime-standalone/dist-v2')
+  const dist=process.env.FORGE_SEND_DIST || path.resolve(__dirname,'../.forge-runtime-standalone/dist-v2')
   const env={...process.env,HOME:base,USERPROFILE:base,APPDATA:base,LOCALAPPDATA:base,XDG_CONFIG_HOME:base,
     FORGE_DATA:path.join(base,'data'),FORGE_OMP:path.join(base,'no-omp.exe'),FORGE_SEND_DIST:dist,NODE_OPTIONS:''}
   delete env.ELECTRON_RUN_AS_NODE

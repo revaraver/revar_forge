@@ -1,7 +1,8 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, File, Folder, History, LoaderCircle, MessageSquareText, Pin, PinOff, RotateCw, Search, Terminal, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, File, Folder, History, MessageSquareText, Pin, PinOff, RotateCw, Search, Terminal, X } from 'lucide-react'
 import { catalogFor, fuzzy, parseCommand, rankCommands } from './commandCatalog.js'
 import { fileMention } from './attachmentPaths.mjs'
+import BusyDots from './BusyDots.jsx'
 import './commands.css'
 
 function preference(key) {
@@ -141,7 +142,7 @@ export function SideQuestions({ id, rpc, toast, close }) {
           {j > 0 && <strong>{turn.question}</strong>}<p>{turn.answer}</p>
           {turn.status === 'error' && <div className="oc-error">{turn.error}</div>}
           {turn.status === 'cancelled' && <small>已停止</small>}
-          {turn.status === 'running' && <button onClick={() => rpc('btw_cancel', { recordId: record.id }).catch(err => toast(err.message))}><LoaderCircle className="oc-spin"/>停止回答</button>}
+          {turn.status === 'running' && <button onClick={() => rpc('btw_cancel', { recordId: record.id }).catch(err => toast(err.message))}><BusyDots/>停止回答</button>}
         </React.Fragment>)}
       </details>)}
     </div>
@@ -263,7 +264,7 @@ export const CommandMenu = forwardRef(function CommandMenu({ id, commands, value
         <button aria-pressed={mention.sessions} onClick={() => replace('@session:')}><MessageSquareText/>历史会话</button>
         <small>{references.dir}</small>
       </> : parent ? <><strong>/{parent.name}{subcommand && ` ${subcommand.name}`}</strong><small>{hint || (isTerminal ? '原生终端' : '')}</small></> : <><Terminal/><strong>命令</strong>{commands.ready && <small>{items.length}</small>}</>}
-      {loading && <><LoaderCircle className="oc-spin"/>{!mention && <small role="status">正在加载会话命令…</small>}</>}
+      {loading && <><BusyDots/>{!mention && <small role="status">正在加载会话命令…</small>}</>}
       {!mention && !commands.ready && !loading && !error && <button type="button" onClick={commands.reload}>加载全部命令</button>}
       <button className="icon oc-suggest-close" onClick={close} title="关闭 · Esc"><X/></button>
     </header>

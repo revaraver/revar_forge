@@ -37,12 +37,23 @@ async function hiddenHost() {
 // Each project has a one-letter ID and name. Only parent links live on the
 // mock server. Sibling order must come from the real sidebar's local layout.
 function install({base,cwd}) {
-  const parents = {A:null,B:'A',C:'B',D:'A',E:null,F:'E',G:'E',H:null,I:'H'}
+  // Keep the mock server across renderer reloads, separately from the real layout.
+  const treeKey = 'dragSmoke.parents'
+  let parents = JSON.parse(sessionStorage.getItem(treeKey)) || {A:null,B:'A',C:'B',D:'A',E:null,F:'E',G:'E',H:null,I:'H'}
   const key = 'forge.sidebar.v1'
   const listeners = new Set()
   const emit = event=>{for(const fn of listeners) fn(event)}
   const trace = {edits:[],reads:0,writes:[],errors:[]}
   const mock = window.dragSmoke = {trace,layout:()=>JSON.parse(localStorage.getItem(key))}
+  function publish(projectId) {
+    sessionStorage.setItem(treeKey,JSON.stringify(parents))
+    emit({type:'scopeChanged',scope:'project',tree:true,projectId})
+  }
+  mock.add = additions => {
+    // New projects arrive first from the server. Manual order must append them.
+    parents = {...additions,...parents}
+    publish()
+  }
   mock.extend = () => {
     for (let i=0;i<90;i++) parents['long'+i] = null
     emit({type:'scopeChanged',scope:'project',tree:true})
@@ -84,14 +95,13 @@ function install({base,cwd}) {
           return new Promise((_,reject)=>{mock.rejectMove = ()=>reject(Error('模拟移动保存失败'))})
         }
         parents[projectId] = parentId
-        emit({type:'scopeChanged',scope:'project',tree:true,projectId})
+        publish(projectId)
         return {...tree(),projectId}
       }
       default: unexpected(`Unexpected call ${method}`)
     }
   }
-  localStorage.clear()
-  localStorage.setItem(key,JSON.stringify({source:'omp',groupBy:'default',sortBy:'default',
+  if(localStorage.getItem(key)===null) localStorage.setItem(key,JSON.stringify({source:'omp',groupBy:'default',sortBy:'default',
     projectOrder:{omp:Object.keys(parents).map(id=>'project:'+id),agy:['dir:unrelated']},
     meta:{'session:unrelated':{order:7}}}))
   // Observe even temporary writes that a rollback could hide from a final read.
@@ -105,8 +115,9 @@ function install({base,cwd}) {
 
 // Run in Chromium. Re-resolve rows by ID and measure each event against the
 // live target, because the virtualizer can move or replace rows during preview.
-async function drag({from,to,at,finish,hover,invalid}) {
-  const group = id=>document.querySelector(`.on-group[data-project-id="${id}"]`)
+async function drag({from,to,at,finish,hover,invalid,shortcut}) {
+  const scope = shortcut ? '.on-row[data-shortcut="project"]' : '.on-row:not([data-shortcut])'
+  const group = id=>document.querySelector(`${scope} .on-group[data-project-id="${id}"]`)
   const target = ()=>to===null ? document.querySelector('.on-project-tree') : group(to)
   const source = group(from), dataTransfer = new DataTransfer()
   const frame = ()=>new Promise(resolve=>requestAnimationFrame(resolve))
@@ -161,24 +172,135 @@ async function snapshot(page) {
     // Let React flush the tree refresh, virtual rows and storage effects.
     for(let i=0;i<3;i++) await new Promise(resolve=>requestAnimationFrame(resolve))
     const {trace,layout} = window.dragSmoke
-    const rows = [...document.querySelectorAll('.on-group[data-project-id]')]
+    const groups = [...document.querySelectorAll('.on-group[data-project-id]')]
       .sort((a,b)=>a.getBoundingClientRect().top-b.getBoundingClientRect().top)
-      .map(el=>[el.dataset.projectId,el.querySelector('.on-name').title])
-    return {...trace,layout:layout(),rows}
+    const rows = [], shortcuts = []
+    for(const el of groups) {
+      const kind = el.closest('.on-row').dataset.shortcut
+      if(kind) {
+        if(rows.length) throw Error('Shortcut below the original project tree')
+        shortcuts.push([kind,el.dataset.projectId])
+      } else rows.push([el.dataset.projectId,el.querySelector('.on-name').title])
+    }
+    return {...trace,layout:layout(),rows,shortcuts}
   })
 }
 
 // Paths encode both the rendered parent chain and the expected visual order.
-function expectTree(state,paths) {
+function expectRows(state,paths,shortcuts=[]) {
   assert.deepEqual(state.errors,[])
+  assert.deepEqual(state.shortcuts,shortcuts)
   const list = paths.split(' ')
   assert.deepEqual(state.rows,list.map(p=>[p.at(-1),[...p].join(' / ')]))
+  return list
+}
+
+function expectTree(state,paths) {
+  const list = expectRows(state,paths)
   const order = state.layout.projectOrder.omp
-  assert.deepEqual([...order].sort(),[...'ABCDEFGHI'].map(id=>'project:'+id))
+  assert.deepEqual([...order].sort(),list.map(p=>'project:'+p.at(-1)).sort())
   for(const parent of new Set(list.map(p=>p.slice(0,-1)))) {
     const siblings = list.filter(p=>p.slice(0,-1)===parent).map(p=>'project:'+p.at(-1))
     assert.deepEqual(order.filter(key=>siblings.includes(key)),siblings,`Saved order under ${parent || 'root'}`)
   }
+}
+
+async function exerciseManual(page,perform,edits) {
+  const menu = page.getByRole('menu')
+  const sort = page.locator('.forge-nav .on-section .on-sort')
+  const radio = name=>menu.getByRole('menuitemradio',{name,exact:true})
+  const grouping = page.locator('.forge-nav .on-group-mode')
+  const row = id=>page.locator(`.on-row:not([data-shortcut]) .on-group[data-project-id="${id}"]`)
+  const shortcut = id=>page.locator(`.on-row[data-shortcut="project"] .on-group[data-project-id="${id}"]`)
+  async function choose(button,name) {
+    await button.click()
+    await radio(name).click()
+    await menu.waitFor({state:'hidden'})
+  }
+  async function action(group,name) {
+    await group.locator('.on-name').click({button:'right'})
+    await menu.getByRole('menuitem',{name,exact:true}).click()
+    await menu.waitFor({state:'hidden'})
+  }
+  async function pin(id,enabled) {
+    await action(enabled ? row(id) : shortcut(id),enabled ? '置顶项目' : '取消置顶项目')
+    await shortcut(id).waitFor({state:enabled?'visible':'detached'})
+    return snapshot(page)
+  }
+
+  // Empty subtrees tie in project mode, revealing the server order C D F G
+  // instead of the G C D F saved by the preceding moves.
+  const displayed = 'A AB E EC ED EF EG H HI'
+  assert.equal(await grouping.textContent(),'固定项目')
+  await choose(grouping,'动态项目')
+  expectRows(await snapshot(page),displayed)
+  await choose(sort,'手动排序')
+  const manual = await snapshot(page)
+  assert.equal(manual.layout.groupBy,'project')
+  assert.equal(manual.layout.sortBy,'custom')
+  expectTree(manual,displayed)
+  expectTree(await perform('H','A',0.1),'H HI A AB E EC ED EF EG')
+  expectTree(await perform('D','C',0.1),'H HI A AB E ED EC EF EG')
+
+  await page.evaluate(()=>window.dragSmoke.add({J:'C',K:'C',L:'E',M:null}))
+  await row('M').waitFor()
+  expectTree(await snapshot(page),'H HI A AB E ED EC ECJ ECK EF EG EL M')
+  const dragged = 'H HI A AB E ED EC ECK ECJ EF EG EL M'
+  const original = await perform('K','J',0.1)
+  expectTree(original,dragged)
+  const j = ['project','J'], c = ['project','C'], e = ['project','E']
+  const expanded = [j,c,['child','K'],['child','J']]
+  function expectPinned(state,shortcuts,paths=dragged) {
+    expectRows(state,paths,shortcuts)
+    assert.deepEqual(state.layout.projectOrder,original.layout.projectOrder)
+    assert.deepEqual(state.layout.projectPins.omp,shortcuts.filter(([kind])=>kind==='project').map(([,id])=>'project:'+id))
+  }
+  // Pin the grandchild first. Neither ancestor should move or gain a shortcut.
+  expectPinned(await pin('J',true),[j])
+  expectPinned(await pin('C',true),[j,c])
+  await page.locator('.on-group').filter({has:page.getByText('已置顶',{exact:true})}).locator('.lucide-pin').waitFor()
+  assert.equal(await page.locator('.on-group[data-project-id] .lucide-pin').count(),0)
+  const toggle = group=>group.locator('.on-toggle')
+  assert.equal(await toggle(shortcut('C')).getAttribute('aria-expanded'),'false')
+  await toggle(shortcut('C')).click()
+  expectPinned(await snapshot(page),expanded)
+  await toggle(row('C')).click()
+  expectPinned(await snapshot(page),expanded,'H HI A AB E ED EC EF EG EL M')
+  await toggle(row('E')).click()
+  expectPinned(await snapshot(page),expanded,'H HI A AB E M')
+
+  // J is still visible twice above the tree. Locate must reveal the original
+  // through both collapsed ancestors and highlight that copy alone.
+  await action(shortcut('J'),'定位到原位置')
+  const located = page.locator('.on-row.on-located')
+  await located.locator('.on-group[data-project-id="J"]').waitFor()
+  assert.equal(await located.count(),1)
+  assert.equal(await located.getAttribute('data-shortcut'),null)
+  expectPinned(await snapshot(page),expanded)
+  await located.waitFor({state:'detached'})
+  expectPinned(await pin('C',false),[j])
+  expectPinned(await pin('E',true),[j,e])
+  const saved = await perform('E','J',0.1,{shortcut:true})
+  expectPinned(saved,[e,j])
+  assert.deepEqual(saved.edits,edits,'Pinning and shortcut drags must not edit project parents')
+
+  await page.reload()
+  await row('M').waitFor()
+  const restored = await snapshot(page)
+  expectPinned(restored,[e,j])
+  assert.deepEqual(restored.layout.projectPins,saved.layout.projectPins)
+  assert.equal(restored.layout.groupBy,'project')
+  assert.equal(restored.layout.sortBy,'custom')
+  await sort.click()
+  assert.equal(await radio('手动排序').getAttribute('aria-checked'),'true')
+  await page.keyboard.press('Escape')
+  await menu.waitFor({state:'hidden'})
+  expectPinned(await pin('E',false),[j])
+  const unpinned = await pin('J',false)
+  expectTree(unpinned,dragged)
+  assert.deepEqual(unpinned.layout.projectPins.omp ?? [],[])
+  assert.deepEqual(unpinned.edits,[])
+  console.log('Manual sibling order, independent project shortcuts, locate and shortcut order survived tree updates and reload')
 }
 
 async function exercise(page) {
@@ -263,9 +385,10 @@ async function exercise(page) {
   const subtrees = {A:'A AB',E:'E EG EC ED EF',H:'H HI'}
   expectTree(state,roots.map(id=>subtrees[id]).join(' '))
 
+  await exerciseManual(page,perform,state.edits)
   await page.evaluate(()=>window.dragSmoke.extend())
   await page.locator('[data-project-id="long0"]').waitFor()
-  await page.waitForFunction(()=>window.dragSmoke.layout().projectOrder.omp.length===99)
+  await page.waitForFunction(()=>window.dragSmoke.layout().projectOrder.omp.length===103)
   const before = await snapshot(page)
   const scrolled = await page.evaluate(async()=>{
     const list = document.querySelector('.on-scroll')

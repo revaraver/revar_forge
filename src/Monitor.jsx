@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react'
-import {Activity, AlertCircle, ArrowUpRight, Check, ChevronDown, Copy, Cpu, ExternalLink, FolderSearch, History, Images, LoaderCircle, Music2, Pause, Play, Power, RefreshCw, Search, ScrollText, Settings2, Trash2, Video} from 'lucide-react'
+import {Activity, AlertCircle, ArrowUpRight, Check, ChevronDown, Copy, Cpu, ExternalLink, FolderSearch, History, Images, Music2, Pause, Play, Power, RefreshCw, Search, ScrollText, Settings2, Trash2, Video} from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import './monitor.css'
 
 const PluginManager = React.lazy(() => import('./PluginManager.jsx'))
@@ -16,7 +17,7 @@ function Icon({icon:Glyph,label,...props}) {
   return <button className="om-icon" aria-label={label} title={label} {...props}><Glyph size={15}/></button>
 }
 function Empty({children, pending}) {
-  return <div className="om-empty">{pending ? <LoaderCircle size={20} className="spin"/> : <AlertCircle size={18}/>}{children}</div>
+  return <div className="om-empty">{pending ? <BusyDots size={20}/> : <AlertCircle size={18}/>}{children}</div>
 }
 
 // The frame is inert. Build the allowed subset in a template so untrusted markup

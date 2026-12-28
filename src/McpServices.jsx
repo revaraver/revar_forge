@@ -1,5 +1,6 @@
 import React,{useEffect,useState,useRef} from 'react'
 import {Copy,RefreshCw,ExternalLink} from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import {confirmAction} from './confirmAction.js'
 
 const {call}=window.forge
@@ -52,7 +53,7 @@ export default function McpServices({session,openTab,toast,choose}){
       <p>开关在「配置与插件」中管理。这里只启动网页，不开启 AI，也不会启动对话。</p>
       {data&&<p>插件工作目录 · {data.work||'未设置'}</p>}</div>
       <div className="pf-control"><button className="minor" onClick={()=>choose('plugins')}>配置插件</button>
-        <button className="icon" title="刷新服务状态" disabled={loading} onClick={()=>refresh(v=>v+1)}><RefreshCw className={loading?'spin':''}/></button></div></div>
+        <button className="icon" title="刷新服务状态" disabled={loading} onClick={()=>refresh(v=>v+1)}>{loading?<BusyDots/>:<RefreshCw/>}</button></div></div>
     {error&&<p role="alert">{error}</p>}
     {loading&&!data&&<p role="status">正在读取本地服务…</p>}
     {data&&<><p>按 MCP 服务名汇总已连接会话的工具，每 6 秒更新。工具已加载不代表正在调用。</p>

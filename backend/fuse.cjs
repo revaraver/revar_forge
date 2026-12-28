@@ -7,7 +7,7 @@ const delivery=require('./fuse-delivery.cjs')
 const {mergeFuse,fuseFields,fuseLayer}=require('./fuse-layers.mjs')
 const defaults={enabled:false,strategy:'auto',captain:{model:null,level:'auto',autonomy:'execute'},worker:{model:null,level:'auto',autonomy:'implement'},roles:[],pool:[],maxCaptains:3,maxPerCaptain:4,maxWorkers:8,budget:0}
 const strategies=['auto','solo','direct','single','multi']
-const {selectors:levels,managedDepths}=require('./effort.mjs')
+const {selectors:levels,managedDepths,delegatedLevel}=require('./effort.mjs')
 const active=g=>['starting','running','recovering'].includes(g.status)
 const {working,roster,activity,cancelWorkers}=require('./fuse-workers.cjs')
 const visible=m=>m&&!m.hidden&&!m.redacted&&m.display!==false
@@ -50,7 +50,9 @@ function resolveModels(c,tiers){
 function thinking(choice,requested){
   if(choice.level==='delegate'){
     if(requested!==undefined&&!levels.includes(requested))throw Error('无效的思考强度')
-    return requested??'auto'
+    // Old orders may explicitly say auto. Keep an omitted choice distinct from
+    // a user-locked auto setting, including for deduplication and resume.
+    return requested==='auto'?undefined:requested
   }
   if(requested!==undefined&&requested!==choice.level)throw Error(`该层思考强度已锁定为 ${choice.level}，请省略 level`)
   return choice.level
@@ -163,6 +165,36 @@ function store(file,initial){
 function createFuse({dataDir,broadcast,workers,owners,connect}){
   const settings=store(path.join(dataDir,'fuse-settings.json'),{})
   const ledger=store(path.join(dataDir,'fuse-tasks.json'),{groups:[]})
+  // Archive visibility belongs to a specific order. Keep the outcome, cost,
+  // transcript and outbox intact, even when a captain is retired while idle.
+  const archive=store(path.join(dataDir,'fuse-archive.json'),{})
+  const archived=g=>archive.data[g.sid]===(g.ticket??true)
+  function fuseLinks(){
+    return groups.map(g=>({sid:g.sid,rootSid:g.rootSid,name:g.name,status:g.status,ticket:g.ticket,archived:archived(g)}))
+  }
+  async function fuseArchive({sid,ticket,archived:hide}){
+    const g=group(sid)
+    if(!g||typeof hide!=='boolean'||ticket!==g.ticket)throw Error('二级工单已变化，请刷新后重试')
+    if(archived(g)===hide)return {name:g.name,status:g.status,archived:hide}
+    if(hide){
+      const w=owners.get(sid)
+      if(w&&!w.closing){
+        const {live,jobs,idle}=await activity(w)
+        if(live.size||jobs||!idle)throw Error('仍有三级或后台任务在运行，未归档')
+      }
+      if(g.ticket!==ticket||active(g)||stopping.has(g.id)||owners.get(sid)!==w||w?.busy||w?.closing||g.workers.some(working))throw Error('二级仍在工作或工单已变化，未归档')
+    }
+    const old=archive.data[sid]
+    if(hide)archive.data[sid]=ticket??true
+    else delete archive.data[sid]
+    try{archive.save()}catch(error){
+      if(old===undefined)delete archive.data[sid]
+      else archive.data[sid]=old
+      throw error
+    }
+    broadcast({type:'fuse',id:owners.get(g.rootSid)?.id??g.rootSid})
+    return {name:g.name,status:g.status,archived:hide}
+  }
   const groups=ledger.data.groups, reservations=new Map(), paused=new Set(ledger.data.paused||[])
   const running=new Map(), stopping=new Map(), checks=new Map()
   for(const g of groups){
@@ -250,7 +282,7 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
   }
   function fuseState({id,cwd,sid}){
     const w=!workers.has(id)&&cwd&&sid===id?{id,sid,cwd}:requireWorker(id),g=group(w.sid),rootSid=g?.rootSid||w.sid, rows=children(rootSid),c=config(w)
-    return {enabled:c.enabled,strategy:c.strategy,role:g?'captain':'root',rootId:owners.get(rootSid)?.id,rootSid,groups:rows,cost:total(rootSid,rows),budget:c.budget,paused:paused.has(rootSid),maxCaptains:c.strategy==='single'?1:c.maxCaptains,maxWorkers:c.maxWorkers}
+    return {enabled:c.enabled,strategy:c.strategy,role:g?'captain':'root',rootId:owners.get(rootSid)?.id,rootSid,groups:rows.map(row=>archived(row)?{...row,archived:true}:row),cost:total(rootSid,rows),budget:c.budget,paused:paused.has(rootSid),maxCaptains:c.strategy==='single'?1:c.maxCaptains,maxWorkers:c.maxWorkers}
   }
   const exhausted=(c,root)=>c.budget>0&&total(root,children(root))>=c.budget
   function policy(w,forSpawn){
@@ -301,7 +333,7 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
     if(!routeName&&level!=='auto')throw Error('请先设置 Worker 模型，再指定思考强度')
     const key=randomUUID()
     reservations.set(key,{root,sid:w.sid,call:request.call,index:request.index,agent,assignment:request.assignment||agent})
-    return routeName?{model:routeName,level}:{}
+    return routeName?{model:routeName,level:level??'delegate'}:{}
   }
   function release(sid,agentId){for(const [k,v] of reservations)if(v.sid===sid&&(!agentId||v.agent===agentId))reservations.delete(k)}
   function rootOf(w){if(group(w.sid))throw Error('只有一级会话可以管理二级');return w}
@@ -344,6 +376,7 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
       if(previous!==g.ticket||active(g)||existing.busy||stopping.has(g.id)||owners.get(g.sid)!==existing)throw Error('任务状态已变化，请重试')
       eligible(root)
     }
+    if(archived(g))throw Error('该二级已归档，需要用户先在「已归档」中取消归档')
     const ticket=randomUUID()
     if(profile?.tier && (route(picked)!==profile.route||tierOf(config(root),picked)!==profile.tier))throw Error('模型档位已变更，请重新派单')
     if(profile?.files){
@@ -369,13 +402,14 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
       w.fuseEnd=null
       if(!g.persisted)await w.rpc({type:'set_session_name',name:`Fuse · ${g.name}`})
       if(picked)await w.rpc({type:'set_model',provider:picked.provider,modelId:picked.id})
-      await w.rpc({type:'set_thinking_level',level:g.level})
+      const applied=level??delegatedLevel((await w.send({type:'get_state'})).model)
+      await w.rpc({type:'set_thinking_level',level:applied})
       const s=await w.send({type:'get_state'})
       if(!current()||w.busy||!config(root).enabled)throw Error('派单条件已变化，请核对会话')
       checkBudget(root)
       if(picked&&route(s.model)!==route(picked))throw Error('二级实际模型与本单指定模型不一致，已取消派单')
       if(s.effortError)throw Error(s.effortError)
-      if(g.level!=='auto' && (s.configuredThinkingLevel??s.thinkingLevel)!==g.level)throw Error(`二级实际思考强度与指定的 ${g.level} 不一致，已取消派单`)
+      if(applied!=='auto' && (s.configuredThinkingLevel??s.thinkingLevel)!==applied)throw Error(`二级实际思考强度与指定的 ${applied} 不一致，已取消派单`)
       g.effectiveLevel=s.thinkingLevel
       g.model=route(s.model);g.status='running';running.set(g.id,new Set());record(g)
       const instruction=resuming?'先核对原有记录和文件，严禁重复已完成的操作，仅继续未完成部分。\n':''
@@ -401,6 +435,7 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
     if(p.action==='dispatch'){
       const name=checkText(p.name||`二级 ${rows.length+1}`,60),task=checkText(p.task,16000)
       const old=rows.find(x=>x.name===name)
+      if(old&&archived(old))throw Error('该二级已归档，需要用户先在「已归档」中取消归档')
       const c=config(root)
       const plan=p.plan!==undefined||fromModel?workerPlan(p.plan,c):undefined
       const profile=plan?captainOrder(c,p,plan,root.cwd):undefined
@@ -409,7 +444,7 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
       const sid=randomUUID()
       return start(root,old||{id:sid,sid,rootSid:root.sid,cwd:root.cwd,name,cost:0,persisted:false},task,profile?.route??p.model,p.level,false,plan,profile)
     }
-    if(p.action==='list')return rows.map(({id,name,status,error})=>({id,name,status,error}))
+    if(p.action==='list')return rows.map(row=>({id:row.id,name:row.name,role:row.profile?.role,status:row.status,archived:archived(row),error:row.error}))
     if(p.action==='pause'||p.action==='unpause'){
       if(p.action==='pause')paused.add(root.sid);else{paused.delete(root.sid);outbox.flush(root.sid)}
       ledger.data.paused=[...paused];record(null,root.sid);return
@@ -421,7 +456,16 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
       return
     }
     if(!g)throw Error('该指挥官不属于当前会话')
-    if(p.action==='stop')return stop(g)
+    if(p.action==='archive'){
+      const ticket=g.ticket
+      if(active(g)||stopping.has(g.id))await stop(g)
+      return fuseArchive({sid:g.sid,ticket,archived:true})
+    }
+    if(p.action==='stop'){
+      const previous=g.status
+      const result=await stop(g)
+      return fromModel?{name:g.name,previous,status:g.status}:result
+    }
     if(p.action==='inspect'){await open(g);return {id:g.id,sid:g.sid,cwd:g.cwd}}
     if(p.action==='resume'){
       if(!['interrupted','failed','cancelled'].includes(g.status))throw Error('只能恢复中断、失败或已停止的任务')
@@ -717,7 +761,7 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
         }
         return {subagentId:id,cancelled:true}
       }
-      if(!['dispatch','steer','stop','list','resume'].includes(p.action)||(!config(w).enabled&&p.action!=='stop'))throw Error('此 Fuse 操作不可用')
+      if(!['dispatch','steer','stop','list','resume','archive'].includes(p.action)||(!config(w).enabled&&!['stop','archive'].includes(p.action)))throw Error('此 Fuse 操作不可用')
       return control(w,p,true)
     }
   }
@@ -726,6 +770,6 @@ function createFuse({dataDir,broadcast,workers,owners,connect}){
     const g=group(w.sid)
     return g&&!stopping.has(g.id)?stop(g,abort):abort()
   }
-  return {attach,observe,interrupt,closed,group,config,abortCaptain,editProject,api:{fuseState,fuseSettings,fuseControl:({id,...p})=>control(requireWorker(id),p)}}
+  return {attach,observe,interrupt,closed,group,config,abortCaptain,editProject,api:{fuseState,fuseSettings,fuseLinks,fuseArchive,fuseControl:({id,...p})=>control(requireWorker(id),p)}}
 }
 module.exports={createFuse,validate,defaults,choose}

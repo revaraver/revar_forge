@@ -14,7 +14,7 @@ const bundle = buildSync({
     export { toolSummary, diffStats, extractDiffHunks, buildSingleToolReview, collectTurnFileChanges, formatWorkedFor, describeTurnFocus, describeGroup } from '../src/toolSummary.js'
   ` },
   platform: 'node', format: 'cjs', bundle: true, write: false,
-  loader: { '.css': 'empty' }, external: ['react', 'react-dom']
+  loader: { '.css': 'empty', '.png': 'dataurl' }, external: ['react', 'react-dom']
 })
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(loaded, loaded.exports, require)
@@ -327,8 +327,8 @@ test('用户图片渲染在文本气泡上方，且流式渐隐仅作用于实�
   assert.doesNotMatch(staticHtml, /oc-fade-in/)
   assert.match(staticHtml, /<p>你好世界 hello world<\/p>/)
   const liveHtml = renderToStaticMarkup(createElement(ChatMessage, { message: assistantMsg, animate: true }))
-  assert.match(liveHtml, /<span [^>]*oc-fade-in[^>]*>hello <\/span><span [^>]*oc-fade-in[^>]*>world<\/span>/)
-  assert.doesNotMatch(liveHtml, /oc-fade-in[^"]*\b(?:both|forwards)\b/)
+  const paragraph = liveHtml.match(/<p>(.*?)<\/p>/)[1]
+  assert.equal(paragraph.replace(/<\/?span>/g, ''), assistantMsg.content[0].text)
 })
 
 test('read 路径中的行号后缀拆分、工具 intent 标题优先及总耗时格式化', () => {

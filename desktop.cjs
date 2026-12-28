@@ -32,8 +32,14 @@ if(fs.existsSync(preferenceFile)){
   catch(error){console.warn('无法读取桌面设置',error.message)}
 }
 options.administrator=options.administrator===true;
+delete options.indicator;
 const startupAcceleration=options.acceleration;
-if(!startupAcceleration)app.disableHardwareAcceleration();
+if(!startupAcceleration){
+  // Electron 39 lacks electron/electron#51817. Some Chromium paths only
+  // consult the command line, even after the GPU manager is disabled.
+  if(process.platform==='win32'&&!app.commandLine.hasSwitch('disable-gpu'))app.commandLine.appendSwitch('disable-gpu');
+  app.disableHardwareAcceleration();
+}
 const overlay=dark=>({color:dark?'#0d0e10':'#f6f7f9',symbolColor:dark?'#d6d8de':'#373b44',height:36});
 const busyWorkers=new Set();
 const pendingApprovals=new Map();
@@ -422,7 +428,7 @@ function placeWindow(w,pop){
   });
 }
 function windowFor(pop){
-  const w=new BrowserWindow({title:displayName,icon:appIcon,width:pop?930:1450,height:940,minWidth:pop?520:900,minHeight:580,show:false,autoHideMenuBar:true,titleBarStyle:'hidden',titleBarOverlay:overlay(nativeTheme.shouldUseDarkColors),backgroundColor:nativeTheme.shouldUseDarkColors?'#080809':'#ffffff',webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webviewTag:true,backgroundThrottling:false,zoomFactor:options.zoom/100}});
+  const w=new BrowserWindow({title:displayName,icon:appIcon,width:pop?930:1450,height:940,minWidth:pop?520:900,minHeight:580,show:false,autoHideMenuBar:true,titleBarStyle:'hidden',titleBarOverlay:overlay(nativeTheme.shouldUseDarkColors),backgroundColor:nativeTheme.shouldUseDarkColors?'#080809':'#ffffff',webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webviewTag:true,zoomFactor:options.zoom/100}});
   placeWindow(w,pop);
   w.webContents.on('before-input-event',event=>{if(desktopPlan.stopping)event.preventDefault()});
   w.webContents.on('before-mouse-event',event=>{if(desktopPlan.stopping)event.preventDefault()});
@@ -601,7 +607,8 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
     case 'hermesRead':return hermesHistory().read({id:p.id});
     case 'hermesRecord':return hermesHistory().get({id:p.id});
     case 'fuseLinks':{
-      // The ledger also covers completed captains whose worker has since exited.
+      // A desktop update can precede the daemon restart.
+      try{return await call(method,p)}catch(error){if(error.message!=='未知操作 fuseLinks')throw error;}
       try{
         const {groups}=JSON.parse(await fs.promises.readFile(path.join(dataDir,'fuse-tasks.json'),'utf8'));
         return groups.map(({sid,rootSid,name,status})=>({sid,rootSid,name,status}));

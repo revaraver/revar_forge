@@ -1,4 +1,8 @@
 export const agentKey = item => item?.subagentId ?? item?.id
+export const fuseStatuses = {
+  inactive: '已结束', starting: '启动中', started: '已启动', running: '运行中', recovering: '恢复中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断',
+  pending: '等待中', in_progress: '进行中', paused: '已暂停', parked: '已挂起', idle: '空闲', error: '出错', aborted: '已停止', stopped: '已停止', done: '已完成'
+}
 export const effortLabels = { auto:'自动', off:'关闭', minimal:'最低', low:'低', medium:'中', high:'高', xhigh:'极高', max:'最大', ultra:'超高', persistent:'持续', inherit:'继承' }
 
 // OMP 19.6 publishes the selected route under progress. modelOverride is

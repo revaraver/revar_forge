@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, LoaderCircle, RefreshCw, Square } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, RefreshCw, Square } from 'lucide-react'
 import { createPortal } from 'react-dom'
+import BusyDots from './BusyDots.jsx'
+import { useChatRepaint } from './chatPaint.js'
 import { agentRuntime } from './agentStatus.mjs'
 import { Timeline, useTimeline, TimelineToolbar } from './ChatTimeline.jsx'
 import { messageText, useChatLinks } from './ChatMessage.jsx'
@@ -106,10 +108,10 @@ function useTranscript(parentId, agentId, rpc) {
   const [store] = useState(createStore)
   const [version, paint] = useState(0)
   const [queueVersion, reloadQueue] = useState(0)
-  const frame = useRef(null)
+  const { repaint, cancel } = useChatRepaint(paint)
   const container = useRef(null)
   const subscription = useRef(null)
-  useEffect(() => () => cancelAnimationFrame(frame.current), [])
+  useEffect(() => cancel, [cancel])
   useEffect(() => {
     const node = container.current
     const token = crypto.randomUUID()
@@ -164,7 +166,7 @@ function useTranscript(parentId, agentId, rpc) {
       case 'tool_execution_start': case 'tool_execution_update': case 'tool_stream_update': case 'tool_execution_end': updateTool(store, step); break
       default: return false
     }
-    frame.current ??= requestAnimationFrame(() => { frame.current = null; paint(v => v + 1) })
+    repaint(step.type)
     return step.type === 'message_end'
   })
   function refresh() {
@@ -347,7 +349,7 @@ function AgentControls({ parentId, rpc, agentId, toast, refresh, runtime, queueV
         <div>
           <AgentRuntime {...runtime}/>
           <button type="button" className="agent-stop" title="停止子代理" aria-label="停止子代理" onClick={() => setConfirm(true)}><Square/>停止子代理</button>
-          <button className="primary" title={hint} disabled={blocked || !draft.text.trim()}>{working ? <LoaderCircle className="oc-spin"/> : <ArrowUp/>}发送</button>
+          <button className="primary" title={hint} disabled={blocked || !draft.text.trim()}>{working ? <BusyDots/> : <ArrowUp/>}发送</button>
         </div>
       </form>
     </div>}
@@ -361,7 +363,7 @@ function AgentTimeline({ session, agentId, store, version, live, openTab, onLoca
   return <div className="agent-timeline" onKeyDown={timeline.keyDown}>
     <Timeline timeline={timeline} empty={!timeline.items.length}>
       {!timeline.items.length && <div className="oc-notice">暂无子代理消息</div>}
-      {live && !timeline.model.thinkingLive && <div className="oc-status" role="status"><LoaderCircle className="oc-spin"/>子代理正在运行</div>}
+      {live && !timeline.model.thinkingLive && <div className="oc-status" role="status"><BusyDots/>子代理正在运行</div>}
     </Timeline>
     <div className="oc-footer">
       {timeline.above && <button className="oc-jump" title="回到底部" onClick={timeline.nested.jumpToBottom}><ArrowDown/></button>}
@@ -392,7 +394,7 @@ export default function AgentConversation({ session, sid, childConversationId: a
       {actions}
     </header>}
     {(history.error || roster.error) && <div className="agent-error oc-error" role="alert">{history.error || roster.error}<button onClick={refresh}>重试</button></div>}
-    {!live && !history.data && history.loading && !store.messages.length ? <div className="center"><LoaderCircle className="oc-spin"/>正在读取子代理消息…</div> :
+    {!live && !history.data && history.loading && !store.messages.length ? <div className="center"><BusyDots/>正在读取子代理消息…</div> :
       <ReferenceDirectory.Provider value={cwd}>
         <AgentTimeline {...{ session, agentId, store, version, live, openTab, onLocateSession, onInherit, toast }}>
           {live ? <AgentControls parentId={id} {...{ rpc, agentId, toast, refresh, runtime, queueVersion }}/> : <AgentRuntime compact {...runtime}/>}

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, ChartPie, LoaderCircle, RefreshCw } from 'lucide-react'
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { AlertCircle, ChartPie, RefreshCw } from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import './compactions.css'
 
 export function Icon({ icon: Glyph, title, ...props }) {
@@ -14,10 +15,21 @@ export function Empty({ icon: Glyph, children, retry }) {
 
 export function Pending({ resource }) {
   if (resource.error) return <Empty icon={AlertCircle} retry={resource.refresh}>{resource.error}</Empty>
-  return <Empty><LoaderCircle className="op-spin" size={18} /> 正在读取…</Empty>
+  return <Empty><BusyDots size={18}/> 正在读取…</Empty>
 }
 
-export function useResource(key, load, matches) {
+function subscribeVisibility(change) {
+  document.addEventListener('visibilitychange', change)
+  return () => document.removeEventListener('visibilitychange', change)
+}
+const pageVisible = () => !document.hidden
+const hidden = () => false
+const noSubscription = () => () => {}
+export function useViewVisible(visible = true) {
+  return useSyncExternalStore(visible ? subscribeVisibility : noSubscription, visible ? pageVisible : hidden)
+}
+
+export function useResource(key, load, matches, enabled = true) {
   const [state, setState] = useState({})
   const latest = useRef(null)
   latest.current = { load, matches }
@@ -25,6 +37,7 @@ export function useResource(key, load, matches) {
   const refresh = useCallback(() => reload.current?.(), [])
   // Serialize reads. A burst of progress frames needs at most one trailing snapshot.
   useEffect(() => {
+    if (!enabled) return
     let disposed = false, reading = false, dirty = false, timer
     function schedule() {
       if (!timer) timer = setTimeout(read, 125)
@@ -51,7 +64,7 @@ export function useResource(key, load, matches) {
     })
     read()
     return () => { disposed = true; clearTimeout(timer); off?.(); reload.current = null }
-  }, [key])
+  }, [key, enabled])
   return state.key === key ? { ...state, refresh } : { loading: true, refresh }
 }
 

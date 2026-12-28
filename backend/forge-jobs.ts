@@ -10,6 +10,7 @@ import { registerMedia } from './forge-media.mjs'
 import { adaptResponses, relayInstructions } from './responses-compat.mjs'
 import { registerCompactionCapture } from './compaction-capture.mjs'
 import { generateTitle, titleSuggestionInput } from './forge-title.ts'
+import { jobOutput } from './job-output.mjs'
 
 // Keep the private worker pipe out of the environment inherited by shell tools.
 const endpoint = process.env.FORGE_JOB_PIPE
@@ -486,6 +487,10 @@ export default function (pi) {
         } else if (type === 'contextBreakdown') {
           const value = await ctx.getContextBreakdown()
           if (!matches() || !value) throw Error('当前会话的上下文统计不可用')
+          reply({ value })
+        } else if (type === 'jobOutput') {
+          const value = await jobOutput(ctx,id)
+          if (!matches()) throw Error('会话已切换，请重新连接')
           reply({ value })
         } else if (type === 'cancel') {
           const value = ctx.cancelAsyncJob(id)

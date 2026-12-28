@@ -236,7 +236,7 @@ const panels = { changes: Changes, artifacts: Changes, monitor: Monitor, service
 
 export default function Panel(props) {
   const { session, tab, readonly, renderChat } = props
-  if (tab.kind === 'chat') return renderChat(tab.sessionId)
+  if (tab.kind === 'chat') return renderChat(tab.sessionId, false, props.visible)
   // Layouts and detached windows can restore tabs without going through the dock menu.
   if (session.source === 'hermes' && ['terminal', 'service', 'changes', 'artifacts', 'sidecar', 'monitor'].includes(tab.kind)) {
     return <Empty>Hermes 只读历史不支持此面板</Empty>

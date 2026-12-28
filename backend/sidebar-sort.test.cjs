@@ -133,7 +133,8 @@ test('activity, environment and the two independent type filters intersect', () 
 })
 
 test('fixed project order survives replies and filtering while project mode follows the chosen clock', () => {
-  const {folderOrder,moveFolder,orderedFolders,sidebarLayout}=sidebar
+  const {folderOrder,moveFolder,projectForest,sidebarLayout}=sidebar
+  const orderedFolders = (groups,groupBy,sortBy,order) => keys(projectForest(groups,new Map(),groupBy,sortBy,order))
   const layout=sidebarLayout({meta:{}})
   assert.equal(layout.groupBy,'default')
   assert.equal(layout.sortBy,'default')
@@ -147,7 +148,7 @@ test('fixed project order survives replies and filtering while project mode foll
   assert.deepEqual(orderedFolders(groups,'project','last_updated',order),initial)
   assert.deepEqual(orderedFolders(groups,'project','created',order),order)
   b.updated=80
-  assert.deepEqual(orderedFolders(groups,'project','default',order),initial)
+  assert.deepEqual(orderedFolders(groups,'project','default',order),order)
   assert.deepEqual(orderedFolders(groups,'project','last_updated',order),order)
   assert.deepEqual(orderedFolders(groups,'default','last_updated',initial),initial)
   assert.deepEqual(orderedFolders(new Map([['empty',[]],['B',[b]]]),'default','custom',order),['B','empty'])
@@ -158,6 +159,45 @@ function projectEntry(key, updated, created, lastPrompt) {
 }
 
 const keys = nodes => nodes.map(node => node.key)
+
+test('手动排序捕获各层当前顺序，包括折叠后代，保留筛选隐藏位置', () => {
+  const a = projectEntry('a', 5, 70, 7), b = projectEntry('b', 70, 1, 55)
+  const groups = new Map([['A',[]],['B',[b]],['C',[]],['X',[a]],['Y',[projectEntry('y',30,1,25)]],['Z',[]]])
+  const projects = new Map(['X','Y','Z'].map(key => [key,{parentKey:'A'}]))
+  const order = ['A','X','hidden','Y','B','C','Z']
+  const show = (mode, saved) => sidebar.projectForest(groups,projects,'project',mode,saved)
+  const frozen = sidebar.captureFolderOrder(order, show('last_updated',order))
+  assert.deepEqual(frozen,['B','Y','hidden','X','A','C','Z'])
+  a.busy = true
+  a.updated = a.lastPrompt = 100
+  for (const mode of ['default','created','last_user_prompt','last_updated']) {
+    const sorted = show(mode, order)
+    assert.deepEqual(keys(sorted),['A','B','C'])
+    assert.deepEqual(keys(sorted[0].children),['X','Y','Z'])
+  }
+  groups.set('new',[])
+  const saved = sidebar.folderOrder(frozen,groups.keys())
+  const roots = show('custom',saved)
+  assert.deepEqual(keys(roots),['B','A','C','new'])
+  assert.deepEqual(keys(roots[1].children),['Y','X','Z'])
+  assert.deepEqual(keys(show('custom',sidebar.moveFolder(saved,'X','Y',false))[1].children),['X','Y','Z'])
+})
+
+test('合并手动模式优先保留当前顺序，置顶顺序独立，未编排的新对话排在前面', () => {
+  const meta = {a:{order:0,fullOrder:1,pinned:true,pinOrder:0},b:{order:1,fullOrder:0},c:{order:2},'session:agy:1':{order:8,fullOrder:4}}
+  const old = {meta,sortBy:'fullManual',agy:{sortBy:'custom'},projectPins:{omp:['X']},projectOrder:{omp:['Y','X']}}
+  const saved = sidebar.sidebarLayout(old)
+  assert.equal(saved.sortBy,'custom')
+  assert.deepEqual(saved.meta,{a:{order:1,pinned:true,pinOrder:0},b:{order:0},c:{},'session:agy:1':{order:8}})
+  const entries = [entry('a',100),entry('b',80),entry('c',3),entry('new',10)]
+  assert.deepEqual(order(entries,saved.sortBy,'order',saved.meta),['new','c','b','a'])
+  assert.deepEqual(sidebar.sidebarLayout(JSON.parse(JSON.stringify(saved))),saved)
+  const manual = sidebar.sidebarLayout({...old,sortBy:'custom',agy:{sortBy:'fullManual'}})
+  assert.equal(manual.meta.a.order,0)
+  assert.equal(manual.agy.sortBy,'custom')
+  assert.equal(manual.meta['session:agy:1'].order,4)
+  assert.equal(meta.a.fullOrder,1)
+})
 
 // Like Sidebar, sort raw input first and retain only the displayed keys.
 function listView(mode, scope = 'none') {

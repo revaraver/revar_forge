@@ -26,28 +26,11 @@
 .oc-chat .ot-process { max-width:100%; min-height:28px; flex-wrap:nowrap; justify-content:flex-start; padding:4px 6px; margin-left:-6px; font-size:var(--ui-size); gap:8px; color:var(--muted); text-align:left; }
 .oc-chat .ot-focus-bar { flex:0 1 auto; min-width:0; max-width:100%; }
 .ot-focus-title { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--subtext); font-weight:450; }
-.ot-shimmer {
-  background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 90%);
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: ot-shimmer 2.2s ease-in-out infinite;
-}
-@keyframes ot-shimmer { 0% { background-position: 110% 0; } 100% { background-position: -110% 0; } }
-/* Keep the same sweep and easing. Skip sub-percent shifts of the gradient
-   on software surfaces, including the slow ends of each pass. */
-@property --ot-shift-percent { syntax: '<integer>'; inherits: false; initial-value: 0; }
-:root[data-software-rendering][data-motion=full] .ot-shimmer {
-  animation-name: ot-software-shimmer;
-  background-position: calc(var(--ot-shift-percent) * 1%) 0;
-}
-@keyframes ot-software-shimmer { from { --ot-shift-percent: 110; } to { --ot-shift-percent: -110; } }
 .ot-focus-meta { display:inline-flex; align-items:center; gap:8px; flex:none; white-space:nowrap; color:var(--muted); font-size:calc(var(--ui-size) - 0.5px); }
 .ot-process > span { max-width:100%; }
 .oc-chat .ot-process:hover { color:var(--text); }
 .oc-chat .ot-process:hover .ot-focus-title { color:var(--text); }
-.ot-process > svg, .ot-process .oc-error svg { width: 14px; height: 14px; }
+.ot-process > :is(svg,.busy-dots), .ot-process .oc-error svg { width: 14px; height: 14px; }
 .ot-process .ot-chevron { transition:transform .18s ease-out; }
 .ot-process[aria-expanded=true] .ot-chevron { transform:rotate(90deg); }
 .ot-tray {

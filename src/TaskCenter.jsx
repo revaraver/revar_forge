@@ -1,10 +1,13 @@
 import {confirmAction} from './confirmAction.js'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, ArrowUpRight, Bot, CheckCircle2, ChevronDown, CircleAlert, CircleDot, Clock3, Inbox, ListChecks, LoaderCircle, MessageCircle, RefreshCw, Search, Server, Square, SquareTerminal, Terminal, X } from 'lucide-react'
+import { Activity, ArrowUpRight, Bot, CheckCircle2, ChevronDown, CircleAlert, CircleDot, Clock3, Inbox, ListChecks, MessageCircle, RefreshCw, Search, Server, Square, SquareTerminal, Terminal, X } from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
+import { useElapsedClock } from './chatPaint.js'
 import { running, useAgents, useJobs } from './ProgressShelf.jsx'
 import { useResource } from './PanelTools.jsx'
 import { acknowledged, inboxState, inboxRecord, emptyActivity, recovered, taskResult, visibleActivity, workerFailureKind, workerUpdate } from './activityState.js'
 import { createReplyTracker } from '../backend/reply-completion.mjs'
+import { beginReading } from './readingMarks.js'
 import './task-center.css'
 
 const requests = new Set(['select', 'confirm', 'input', 'editor', 'ask', 'form'])
@@ -55,7 +58,10 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
     function seen(id) { return id === latest.current.active && document.hasFocus() && !document.hidden }
     function markRead() {
       const id = latest.current.active
-      if (data.current[id]?.unread && seen(id)) patch(id, { unread: false })
+      if (data.current[id]?.unread && seen(id)) {
+        beginReading(id)
+        patch(id, { unread: false })
+      }
     }
     function signal(id, label) {
       if (!seen(id)) notify(id, latest.current.sessions.find(s => s.id === id)?.title, label)
@@ -207,7 +213,10 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
   useEffect(() => {
     if (!active || visit?.id !== active || loaded?.id !== active) return
     const update = acknowledged(data.current[active],true,loaded.lastReplyAt)
-    if (update) patch(active,update)
+    if (update) {
+      if (data.current[active].unread) beginReading(active)
+      patch(active,update)
+    }
   }, [active, visit, loaded?.id, loaded?.lastReplyAt, patch])
   useEffect(() => {
     replies.snapshot(workers)
@@ -249,11 +258,7 @@ function WorkerTasks({ id, update, revision }) {
 }
 
 function Runtime({ started }) {
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [])
+  const now = useElapsedClock(true)
   const seconds = Math.max(0, Math.floor((now - started) / 1000))
   return <time>{seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}</time>
 }
@@ -262,7 +267,7 @@ function TaskRow({ session, state, work, navigate, toast }) {
   const [stopping, setStopping] = useState('')
   const tasks = work ? [...work.agents, ...work.outputs].sort((a, b) => Number(running(b)) - Number(running(a))) : []
   const active = tasks.filter(running).length
-  const Icon = state.waiting ? Clock3 : state.error ? CircleAlert : state.busy ? LoaderCircle : state.unread ? CircleDot : CheckCircle2
+  const Icon = state.waiting ? Clock3 : state.error ? CircleAlert : state.busy ? BusyDots : state.unread ? CircleDot : CheckCircle2
   const status = state.waiting ? '待处理' : state.error ? '失败' : state.busy ? '运行中' : state.unread ? '未读' : state.recent ? '已完成' : '已连接'
   const summary = (state.waiting && state.request) || state.error || state.action || state.preview || session.preview
   const title = titleOf(session)
@@ -275,7 +280,7 @@ function TaskRow({ session, state, work, navigate, toast }) {
   }
   return <article className="tc-row" data-state={status}>
     <button className="tc-link" onClick={() => navigate(session)} title={[title, session.cwd, summary].filter(Boolean).join('\n')}>
-      <Icon className={Icon === LoaderCircle ? 'tc-spin' : ''}/>
+      <Icon/>
       <span className="tc-copy"><strong>{title}</strong><small>{[project(session.cwd), summary].filter(Boolean).join(' · ')}</small></span>
       <span className="tc-meta"><span>{status}{active > 0 && ` · ${active}`}</span>{state.busy && state.started ? <Runtime started={state.started}/> : state.updated && <time>{dateTime.format(state.updated)}</time>}</span>
       {state.unread && status !== '未读' && <i aria-label="未读"/>}<ArrowUpRight/>
@@ -401,7 +406,7 @@ export default function TaskCenter({ sessions, workers, activity = {}, select, c
     }}>
       <header><ListChecks/><h2>任务中心</h2>
         {unread && <button className="tc-next" title={titleOf(unread.session)} onClick={() => navigate(unread.session)}><MessageCircle/>下一条未读</button>}
-        <button className="icon" disabled={!!services.loading} title="刷新任务" onClick={refresh}><RefreshCw className={services.loading ? 'tc-spin' : ''}/></button>
+        <button className="icon" disabled={!!services.loading} title="刷新任务" onClick={refresh}>{services.loading ? <BusyDots/> : <RefreshCw/>}</button>
         <button className="icon" title="关闭" onClick={close}><X/></button>
       </header>
       <label className="tc-search"><Search/><input ref={search} placeholder="搜索会话、项目、子代理和服务" aria-label="搜索任务" value={query} onChange={e => setQuery(e.target.value)}/></label>
@@ -421,7 +426,7 @@ export default function TaskCenter({ sessions, workers, activity = {}, select, c
         })}
         {services.error && <div className="tc-error">无法读取项目服务 · {services.error}</div>}
         {terminals.error && <div className="tc-error">无法读取终端 · {terminals.error}</div>}
-        {!conversations.length && !shownUnits.length && !shownShells.length && <div className="tc-blank">{loading ? <><LoaderCircle className="tc-spin"/>正在读取本机任务…</> : <><Inbox/>{needle ? '没有匹配的任务' : '当前没有这类任务'}</>}</div>}
+        {!conversations.length && !shownUnits.length && !shownShells.length && <div className="tc-blank">{loading ? <><BusyDots/>正在读取本机任务…</> : <><Inbox/>{needle ? '没有匹配的任务' : '当前没有这类任务'}</>}</div>}
       </div>
     </section>
   </div>

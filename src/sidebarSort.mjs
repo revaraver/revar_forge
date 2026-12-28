@@ -1,7 +1,18 @@
 export const defaultFilters = { days: 0, start: '', end: '', environment: 'all', automations: true, plugins: true }
 
 export function sidebarLayout(layout) {
-  const { recent, groupBy, sortBy, pinSortBy, filters, meta } = layout
+  const { recent, groupBy, sortBy, pinSortBy, filters } = layout
+  // The two former manual modes shared folder positions but had separate chat ranks.
+  let meta = layout.meta
+  for (const [key, data] of Object.entries(layout.meta)) {
+    const active = (key.startsWith('session:agy:') ? layout.agy?.sortBy : sortBy) === 'fullManual'
+    if (data.fullOrder == null && !(active && data.order != null)) continue
+    if (meta === layout.meta) meta = {...meta}
+    const {fullOrder, ...next} = data
+    if (active && fullOrder == null) delete next.order
+    else if (active || next.order == null) next.order = fullOrder
+    meta[key] = next
+  }
   // Early layouts only stored ranks inside individual projects, including rank zero.
   const saved = field => Object.values(meta).some(data => data[field] != null) ? 'custom' : 'default'
   const mode = groupBy ?? (recent ? 'none' : 'default')
@@ -10,9 +21,12 @@ export function sidebarLayout(layout) {
   return {
     ...layout,
     groupBy: ['none', 'project'].includes(mode) ? mode : 'default',
-    sortBy: order(sortBy ?? saved('order')),
+    meta,
+    sortBy: sortBy === 'fullManual' ? 'custom' : order(sortBy ?? saved('order')),
+    ...(layout.agy?.sortBy === 'fullManual' && {agy:{...layout.agy, sortBy:'custom'}}),
     pinSortBy: order(pinSortBy ?? saved('pinOrder')),
     projectOrder: layout.projectOrder ?? {},
+    projectPins: layout.projectPins ?? {},
     filters: { ...defaultFilters, ...filters, days },
   }
 }
@@ -39,12 +53,18 @@ export function sidebarCompare(sortBy, field = 'order') {
 // dispatch and can still contain old records after a worker has exited.
 export function linkFuseEntries(entries, links) {
   const bySid = new Map([...entries.values()].map(entry => [entry.sid, entry]))
-  for (const [rank, {sid, rootSid, name, status}] of links.entries()) {
+  for (const [rank, link] of links.entries()) {
+    const {sid, rootSid, name, status} = link
     const captain = bySid.get(sid), root = bySid.get(rootSid)
-    if (!captain || !root || captain === root || captain.data.archived || root.data.archived) continue
+    if (!captain || captain === root) continue
+    captain.fuseLink = link
+    if (link.archived) captain.data = {...captain.data, archived:true, pinned:false}
+    const live = ['starting','running','recovering'].includes(status)
+    captain.fuseStatus = !live || captain.worker ? status : undefined
+    if (!root || captain.data.archived || root.data.archived) continue
     captain.fuseName = name
     captain.fuseRank = rank
-    captain.fuseActive = captain.busy || captain.waiting || (!!captain.worker && ['starting','running','recovering'].includes(status))
+    captain.fuseActive = captain.busy || captain.waiting || (!!captain.worker && live)
     captain.root = root
     if (captain.fuseActive) root.familyActive = true
   }
@@ -126,18 +146,26 @@ export function moveFolder(order, from, to, after) {
   return next
 }
 
-export function orderedFolders(groups, groupBy, sortBy, order) {
-  const keys = [...groups.keys()].filter(key => key !== 'pinned')
-  if (groupBy === 'default' || sortBy === 'custom') {
-    const rank = new Map(order.map((key,i) => [key,i]))
-    return keys.sort((a,b) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity))
+export function fixedProjectOrder(groupBy, sortBy) {
+  return groupBy === 'default' || sortBy === 'custom'
+}
+
+// Each sibling list occupies its own slots in the saved flat order. Preserve hidden keys.
+export function captureFolderOrder(order, forest) {
+  const siblings = new Map()
+  function visit(nodes) {
+    const keys = []
+    for (const node of nodes) {
+      keys.push(node.key)
+      if (node.children?.length) visit(node.children)
+    }
+    const cursor = {keys, index:0}
+    for (const key of keys) siblings.set(key, cursor)
   }
-  if (sortBy === 'default') return keys
-  // Children already use the selected comparator. Empty folders remain last.
-  const compare = sidebarCompare(sortBy)
-  return keys.sort((a,b) => {
-    const first = groups.get(a)[0], second = groups.get(b)[0]
-    return first && second ? compare(first, second) : Number(!!second) - Number(!!first)
+  visit(forest)
+  return order.map(key => {
+    const cursor = siblings.get(key)
+    return cursor ? cursor.keys[cursor.index++] : key
   })
 }
 
@@ -235,6 +263,9 @@ export function projectForest(groups, projects, groupBy, sortBy, order, display)
     const parent = nodes.get(projects.get(node.key)?.parentKey)
     ;(parent?.children || roots).push(node)
   }
+  const fixed = fixedProjectOrder(groupBy, sortBy)
+  const rank = fixed ? new Map(order.map((key,i) => [key,i])) : null
+  const byRank = (a,b) => (rank.get(a.key) ?? Infinity) - (rank.get(b.key) ?? Infinity)
   const compare = sidebarCompare(sortBy)
   // The first row has the subtree maximum. Ignore conversation tie-breakers
   // so siblings with the same timestamp keep their original order.
@@ -248,16 +279,16 @@ export function projectForest(groups, projects, groupBy, sortBy, order, display)
   function arrange(list, parent = '') {
     for (const node of list) {
       node.children = arrange(node.children, node.key)
-      node.all = node.entries.concat(...node.children.map(p => p.all)).sort(compare)
+      node.all = node.entries.concat(...node.children.map(p => p.all))
+      if (!fixed) node.all.sort(compare)
     }
     if (!list.length) return list
-    if (groupBy === 'project' && sortBy !== 'custom') {
+    if (fixed) list.sort(byRank)
+    else {
       list.sort((a, b) => latest(b) - latest(a))
-      return display ? display.arrange(`folders:${parent}`, list, node => node.all.some(activeEntry), latest) : list
+      if (display) list = display.arrange(`folders:${parent}`, list, node => node.all.some(activeEntry), latest)
     }
-    if (list.length === 1) return list
-    const byKey = new Map(list.map(node => [node.key, node.all]))
-    return orderedFolders(byKey, groupBy, sortBy, order).map(key => nodes.get(key))
+    return list
   }
   return arrange(roots)
 }

@@ -12,7 +12,7 @@ if(process.versions.electron){
   process.env.FORGE_PRIVATE_ROOT=path.join(root,'../revar_forge-data')
   try{assert.equal(run(name=>name==='electron'?{app:{isPackaged:true}}:require(name),path.join(root,'resources/app'),hash),false)}
   finally{process.env.FORGE_PRIVATE_ROOT=privateRoot}
-  host.start({standalone:true})
+  host.start(process.env.FORGE_UPDATE_SMOKE_ROOT?{release:true,releaseRoot:process.env.FORGE_UPDATE_SMOKE_ROOT}:{standalone:true})
 }else test().catch(error=>{console.error(error);process.exitCode=1})
 
 async function test(){
@@ -33,7 +33,7 @@ async function test(){
       const page=await app.firstWindow(),banner=page.locator('.shell-fallback')
       page.setDefaultTimeout(10000)
       await page.locator('.window-bar').waitFor()
-      await page.waitForFunction(()=>document.querySelector('.layout')&&document.querySelector('.center .spin')===null)
+      await page.waitForFunction(()=>document.querySelector('.layout')&&document.querySelector('.center .busy-dots')===null)
       if(mode==='fallback'||mode==='restart'){
         await banner.waitFor()
         const text=await banner.innerText()

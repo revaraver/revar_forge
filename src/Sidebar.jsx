@@ -2,20 +2,30 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import {
-  Archive, ArchiveRestore, ArrowDownWideNarrow, BellRing, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy,
-  ArrowLeft, Ellipsis, Folder, FolderInput, FolderMinus, FolderOpen, FolderPlus, Folders, GitFork, LoaderCircle,
-  ListFilter, LockKeyhole, Pencil, Puzzle, Pin, PinOff, Plus, Power, RefreshCw, RotateCw, Search, Settings, SlidersHorizontal, Square, SquarePen, Trash2, X,
+  Archive, ArchiveRestore, ArrowDownWideNarrow, BellRing, Bookmark, BookmarkMinus, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy,
+  ArrowLeft, Ellipsis, Folder, FolderInput, FolderMinus, FolderOpen, FolderPlus, Folders, GitFork,
+  ListFilter, LocateFixed, LockKeyhole, Pencil, Puzzle, Pin, PinOff, Plus, Power, RefreshCw, RotateCw, Search, Settings, SlidersHorizontal, Square, SquarePen, Trash2, X,
 } from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import { runWorkerAction } from './ProcessControls.jsx'
 import ProjectDialog from './ProjectDialog.jsx'
 import ScopeChanges from './ScopeChanges.jsx'
 import { visibleActivity } from './activityState.js'
+import { toggleReadLater, useReadingMarks } from './readingMarks.js'
+import { fuseStatuses } from './agentStatus.mjs'
 import {
   defaultFilters, displaySlots, folderOrder, linkFuseEntries, matchesSidebarFilters, moveFolder, moveWithinGroup, projectForest, promptTime, saveOrder,
-  agyFolderOrder, sidebarCompare, sidebarOrder, updatedTime,
+  agyFolderOrder, captureFolderOrder, fixedProjectOrder, sidebarCompare, sidebarOrder, updatedTime,
 } from './sidebarSort.mjs'
 import { bindProjectKeys, projectKey, folderName } from './projectCatalog.mjs'
 import { hermesRows } from './hermesSidebar.mjs'
+import { copySpacePins, makeSpace, pinScopeFor, remapSpaces, removeSpacePins, setMember, setPinScope, spaceLayout, writeSpaceLayout } from './sidebarSpaces.mjs'
+import PinRange, { pinDescription, togglePinSpace } from './PinRange.jsx'
+import RecentChats from './RecentChats.jsx'
+import { spaceIndex, visibleSpaceTree } from './spaceTree.mjs'
+import SpaceBar from './SpaceBar.jsx'
+import SpaceMembers from './SpaceMembers.jsx'
+import SpaceLinks from './SpaceLinks.jsx'
 import { locateMessage } from './TimelineNavigation.jsx'
 import { BodyResult, entryTitle, highlighted, searchBatch, searchModes, searchRows, useSidebarSearch } from './SidebarSearch.jsx'
 import './sidebar.css'
@@ -26,13 +36,18 @@ const referenceType = 'application/x-revar-forge-session'
 const rowHeight = 33
 const previewLimit = 6
 const projectDrag = 'application/x-revar-forge-project'
-const groupLabels = { default: '默认模式', project: '项目模式', none: '对话模式' }
+const pinDrag = 'application/x-revar-forge-pinned-project'
+const groupLabels = { default: '固定项目', project: '动态项目', none: '对话模式' }
 const groupHints = { default:'各层文件夹顺序固定，排序只影响文件夹内的对话', project:'按整棵子树的对话时间逐层排序，手动排序时固定文件夹顺序', none:'只显示对话，隐藏项目文件夹' }
 const sortLabels = { default: '默认排序', created: '按时间排序', last_updated: '最新排序', custom: '手动排序', last_user_prompt: '最新提示词' }
 const timeSortLabels = Object.fromEntries(Object.entries(sortLabels).filter(([key]) => key !== 'custom'))
-const sortHints = { default:'按最近更新，项目模式下子项目的更新也计入上级', created:'按创建时间从新到旧，回复旧对话不改变创建时间', last_updated:'按最后更新时间从新到旧', last_user_prompt:'按最后一次用户输入时间排序', custom:'拖动同组对话调整顺序，新对话排在已排序对话之前' }
+const sortHints = { default:'按最近更新，动态项目会计入子项目的更新', created:'按创建时间从新到旧，回复旧对话不改变创建时间', last_updated:'按最后更新时间从新到旧', last_user_prompt:'按最后一次用户输入时间排序', custom:'拖动调整同级项目和同组对话的顺序，新对话排在已排序对话之前' }
 const pinnedGroup = { key: 'pinned', name: '已置顶' }
+const recentSlot = { key:'recent-chats' }
+const chatTitle = entry => entryTitle(entry) || sessionTitle(entry.session)
 const searchScopes = { current: '当前来源', all: '全部已启用来源' }
+const emptySpaces = []
+const spaceScopes = { all:'所有工作区', current:'当前工作区' }
 
 function hiddenSession({ session, sid }) {
   return session.id.startsWith('agent:') || sid.startsWith('agent:') || (session.agyHidden ?? (session.source === 'agy' && session.parent))
@@ -93,10 +108,15 @@ function Menu({ menu, close, items, children }) {
     onKeyDown={e => {
       if (e.target.tagName === 'INPUT' || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
       e.preventDefault()
-      const buttons = [...ref.current.querySelectorAll('button:enabled')]
+      const current = e.target.closest('[role=menu]')
+      const buttons = [...current.querySelectorAll('button:enabled')].filter(button => button.closest('[role=menu]') === current)
       buttons[(buttons.indexOf(document.activeElement) + (e.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length]?.focus()
     }}>
-    {children || items.map(([Icon, label, action, className]) => <button key={label} role="menuitem" className={className} onClick={() => { close(); action() }}><Icon />{label}</button>)}
+    {children || items.map(item => {
+      if (React.isValidElement(item)) return item
+      const [Icon, label, action, className] = item
+      return <button key={label} role="menuitem" className={className} onClick={() => { close(); action() }}><Icon />{label}</button>
+    })}
   </div>, document.body)
 }
 
@@ -129,7 +149,7 @@ function ViewMenu({ view, close, layout, patch, archive, setArchive, filter, set
         onChange={e => setFilters({ end:e.target.value })}/></label>
       {filters.end && filters.start > filters.end && <small role="alert">结束日期不能早于开始日期</small>}
     </div>}
-    {source === 'omp' ? <Choices title="对话状态" labels={{'':'全部状态', unread:'未读', waiting:'等待处理', error:'失败', busy:'运行中'}} value={filter} onChange={setFilter}/> : source === 'agy' && <>
+    {source === 'omp' ? <Choices title="对话状态" labels={{'':'全部状态', unread:'未读', partial:'未读完', later:'待读', waiting:'等待处理', error:'失败', busy:'运行中'}} value={filter} onChange={setFilter}/> : source === 'agy' && <>
       <Choices title="环境" labels={{ all: '全部', local: '本机', remote: '远程' }} value={filters.environment}
         onChange={environment => setFilters({ environment })} />
       <div role="group" aria-label="对话类型">
@@ -137,6 +157,9 @@ function ViewMenu({ view, close, layout, patch, archive, setArchive, filter, set
         <Toggle checked={filters.plugins} onChange={plugins => setFilters({ plugins })}>显示插件</Toggle>
       </div>
     </>}
+    {source === 'omp' && <div role="group" aria-label="显示">
+      <Toggle checked={layout.recentChats?.enabled !== false} onChange={enabled => patch({ recentChats:{...layout.recentChats,enabled} })}>显示最近对话</Toggle>
+    </div>}
     <div role="group" aria-label="归档和重置">
       {source !== 'hermes' && <Toggle checked={archive} onChange={setArchive}>仅归档</Toggle>}
       <button role="menuitem" disabled={!filtered && !filter && !archive} onClick={() => { patch({ filters: defaultFilters }); setFilter(''); setArchive(false) }}><RotateCw />重置筛选器</button>
@@ -144,17 +167,26 @@ function ViewMenu({ view, close, layout, patch, archive, setArchive, filter, set
   </>
 }
 
+function sessionStatus(row) {
+  return row.waiting ? '待处理' : row.busy ? '运行中' : row.error ? '失败' :
+    fuseStatuses[row.fuseStatus] || (row.unread ? '未读' : row.later ? '待读' : row.partial ? '未读完' : '')
+}
+
 function Activity({ state }) {
-  if (state?.waiting) return <BellRing className="os-waiting" aria-label="等待处理" />
-  if (state?.busy) return <i className="on-busy os-busy" title="运行中" aria-label="运行中" />
-  if (state?.error) return <CircleAlert className="os-failed" aria-label="任务失败" />
-  if (state?.unread) return <i className="os-unread" title="有未读回复" aria-label="有未读回复" />
+  const task = state.waiting ? <BellRing className="os-waiting" aria-label="等待处理" /> :
+    state.busy ? <i className="on-busy os-busy" title="运行中" aria-label="运行中" /> :
+    state.error ? <CircleAlert className="os-failed" aria-label="任务失败" /> : null
+  const reading = state.later ? <i className="os-later" title="待读" aria-label="待读" /> :
+    state.partial && !state.unread ? <i className="os-partial" title="未读完" aria-label="未读完" /> : null
+  if (!reading && !state.unread) return task
+  return <>{task}{state.unread && <i className="os-unread" title="有未读回复" aria-label="有未读回复" />}{reading}</>
 }
 
 function groupActivity(entries) {
   return {
     waiting: entries.some(entry => entry.waiting), error: entries.some(entry => entry.error),
     busy: entries.some(entry => entry.busy), unread: entries.some(entry => entry.unread),
+    later: entries.some(entry => entry.later), partial: entries.some(entry => entry.partial),
   }
 }
 
@@ -335,7 +367,7 @@ function useFuseLinks(workers) {
             .then(s => s.groups || [], () => [])))).flat()
         }
         if (!stale && Array.isArray(groups)) {
-          const next = [...new Map(groups.map(({sid,rootSid,name,status}) => [sid,{sid,rootSid,name,status}])).values()]
+          const next = [...new Map(groups.map(({sid,rootSid,name,status,ticket,archived}) => [sid,{sid,rootSid,name,status,ticket,archived}])).values()]
           setLinks(old => JSON.stringify(old) === JSON.stringify(next) ? old : next)
         }
       } finally {
@@ -352,9 +384,24 @@ function useFuseLinks(workers) {
   return links
 }
 
-export default function Sidebar({ tree, setTree, catalog, resolveProject, readArchiveList, standalone, saved, setLayout, agySidebar, hermesSidebar, sources, sourceLabel, sessions, activeId, workers, native, activity, onSelect, onNew, onRename, onMove, onDelete, onSplit, onSettings, onPlugins, onConfigure, toast, refresh }) {
+export default function Sidebar({ tree, setTree, catalog, resolveProject, readArchiveList, standalone, saved:baseLayout, setLayout:setBaseLayout, agySidebar, hermesSidebar, sources, sourceLabel, sessions, activeId, workers, native, activity, onSelect, onNew, onRename, onMove, onDelete, onSplit, onSettings, onPlugins, onConfigure, toast, refresh }) {
   const sourceLabels = useMemo(() => new Map(sources), [sources])
-  const source = sourceLabels.has(saved.source) ? saved.source : sources[0]?.[0] || 'omp'
+  const source = sourceLabels.has(baseLayout.source) ? baseLayout.source : sources[0]?.[0] || 'omp'
+  const spaces = baseLayout.spaces || emptySpaces
+  const currentSpace = source === 'omp' && spaces.find(space => space.id === baseLayout.spaceId)
+  const spaceId = currentSpace?.id || (source === 'omp' && baseLayout.spaceId === 'loose' ? 'loose' : 'all')
+  const scoped = spaceId !== 'all'
+  const saved = useMemo(() => spaceLayout(baseLayout, spaceId), [baseLayout, spaceId])
+  function setLayout(update) {
+    setBaseLayout(prev => {
+      const before = prev === baseLayout ? saved : spaceLayout(prev, spaceId)
+      return writeSpaceLayout(prev, spaceId, update(before))
+    })
+  }
+  const [spaceAction,setSpaceAction] = useState(null)
+  const [searchSpace,setSearchSpace] = useState('all')
+  const restoreScroll = useRef(null)
+  const beforeSearch = useRef(null)
   const agyView = source === 'agy' && agySidebar
   const hermesView = source === 'hermes' && hermesSidebar
   const nativeView = agyView || hermesView
@@ -368,7 +415,9 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   }, [saved, nativeView, source])
   const [archive, setArchive] = useState(false)
   const [filter, setFilter] = useState('')
+  const readingMarks = useReadingMarks()
   const [query, setQuery] = useState('')
+  const text = query.trim().toLowerCase()
   const [limits, setLimits] = useState(searchBatch)
   const [promptTimes, setPromptTimes] = useState({})
   const [cursor, setCursor] = useState(null)
@@ -380,6 +429,22 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   const input = useRef(null)
   const scroll = useRef(null)
   const projectScroll = useRef(null)
+  const shortcutSelection = useRef(null)
+  const [selectedPaths, setSelectedPaths] = useState(() => new Map())
+  const selectionScope = `${spaceId}:${text ? 'search' : 'tree'}:`
+  const preferredRow = selectedPaths.get(selectionScope + activeId)
+  function selectPath(entry, key, scope = selectionScope) {
+    const id = scope + entry.session.id
+    const path = key === entry.key ? undefined : key
+    setSelectedPaths(previous => {
+      if (previous.get(id) === path) return previous
+      const next = new Map(previous)
+      if (path) next.set(id,path)
+      else next.delete(id)
+      return next
+    })
+  }
+  const [location, setLocation] = useState(null)
   const movedSession = useRef(null)
   const dragging = useRef(null)
   const folderDrag = useRef(null)
@@ -403,7 +468,8 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   const { groupBy, pinSortBy, filters, meta, expanded, hiddenProjects } = layout
   const sortBy = hermes && layout.sortBy === 'custom' ? 'default' : layout.sortBy
   const closed = useMemo(() => hoverOpen ? {...layout.closed, ...hoverOpen} : layout.closed, [layout.closed, hoverOpen])
-  const fixedFolders = groupBy === 'default' || sortBy === 'custom'
+  const fixedFolders = fixedProjectOrder(groupBy, sortBy)
+  const projectPins = useMemo(() => new Set(layout.projectPins[source]), [layout.projectPins, source])
   // Reveal a cross-source selection only after the destination's layout is active.
   const searchTarget = useRef(null)
   useLayoutEffect(() => {
@@ -416,9 +482,9 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   }, [source, agyView?.archivedOnly])
   useEffect(() => { enter(null) }, [source, groupBy])
   const filtered = !!filters.days || (source === 'agy' && (filters.environment !== 'all' || !filters.plugins || !filters.automations))
-  const text = query.trim().toLowerCase()
   const mode = Object.hasOwn(searchModes, saved.searchMode) ? saved.searchMode : 'both'
-  const scope = standalone && saved.searchScope !== 'current' ? 'all' : 'current'
+  const localSearch = scoped && searchSpace === 'current'
+  const scope = !localSearch && standalone && saved.searchScope !== 'current' ? 'all' : 'current'
   const searchSources = useMemo(() => scope === 'all' ? [...sourceLabels.keys()] : [source], [scope, sourceLabels, source])
   const crossSource = !!text && searchSources.length > 1
   const patch = changes => setLayout(prev => {
@@ -435,6 +501,17 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     return next
   })
   const updateEntry = (entry, changes) => setLayout(prev => ({ ...prev, meta: { ...prev.meta, [entry.key]: { ...prev.meta[entry.key], ...changes } } }))
+  async function toggleArchive(entry) {
+    const archived = !entry.data.archived
+    if (entry.fuseLink && typeof entry.fuseLink.archived === 'boolean') {
+      try {
+        await window.forge.call('fuseArchive', { sid:entry.sid, ticket:entry.fuseLink.ticket, archived })
+      } catch (error) { toast(error.message); return }
+      // Clear any local-only archive flag from versions before Fuse managed it.
+      if (baseLayout.meta[entry.key]?.pinned) setBaseLayout(prev => setPinScope(prev,entry.key,{global:false,ids:[]}))
+      if (meta[entry.key]?.archived) updateEntry(entry, { archived:false })
+    } else updateEntry(entry, { archived, pinned:false })
+  }
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000)
@@ -453,17 +530,21 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   // Search merges pins into the main list. Include file revisions so refreshing
   // an externally edited journal also refreshes its last prompt.
   const separatePins = !text && !archive
+  const recentSettings = {hours:24, ...saved.recentChats}
+  const recentEnabled = source === 'omp' && separatePins && recentSettings.enabled !== false
+  const recentSince = recentEnabled ? now - recentSettings.hours * 3600000 : Infinity
   const promptFiles = useMemo(() => {
-    if (hasPromptTimes || (sortBy !== 'last_user_prompt' && (!separatePins || pinSortBy !== 'last_user_prompt'))) return ''
+    const byPrompt = sortBy === 'last_user_prompt'
+    if (hasPromptTimes || (!byPrompt && (!separatePins || pinSortBy !== 'last_user_prompt'))) return ''
     const files = []
     for (const session of sessions) {
       if ((session.source || 'omp') !== source || session.fresh || session.lastPrompt) continue
       const id = session.sid || session.id
-      const data = meta[`session:${id}`] || meta[`session:${session.id}`]
-      if ((separatePins && data?.pinned ? pinSortBy : sortBy) === 'last_user_prompt') files.push([id, session.changed ?? session.updated])
+      if (!byPrompt && !(meta[`session:${id}`] || meta[`session:${session.id}`])?.pinned) continue
+      files.push([id, session.changed ?? session.updated])
     }
     return files.length ? JSON.stringify(files) : ''
-  }, [source, sortBy, pinSortBy, separatePins, sessions, meta])
+  }, [source, sortBy, pinSortBy, separatePins, sessions, meta, hasPromptTimes])
   useEffect(() => {
     if (!promptFiles) return
     let stale = false
@@ -504,36 +585,41 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       }
       const group = projects.get(session.hermesProject || session.agyProject) || projects.get('project:' + session.projectId) || project(data.cwd || session.cwd)
       const status = visibleActivity(activity?.[worker?.id || session.id] || activity?.[sid], worker)
+      const mark = readingMarks[session.id]
       entries.set(session.id, { key, sid, referenceId, data, session, worker, project: group, busy: status.busy, waiting: status.waiting,
-        updated: updatedTime(session, status), lastPrompt: promptTime(session, status, promptTimes[sid]),
-        error: status.error, unread: status.unread, preview: status.preview || session.preview })
+        updated: updatedTime(session, status), lastPrompt: promptTime(session, status, promptTimes[sid]) || (session.fresh ? session.updated : 0),
+        error: status.error, unread: status.unread, partial: mark === 'partial', later: mark === 'later', preview: status.preview || session.preview })
     }
     linkFuseEntries(entries, fuseLinks)
     return { projects, entries, active: entries.get(activeId) }
-  }, [sessions, workers, native, activeId, catalog, meta, activity, promptTimes, fuseLinks, agySidebar, hermesSidebar])
+  }, [sessions, workers, native, activeId, catalog, meta, activity, readingMarks, promptTimes, fuseLinks, agySidebar, hermesSidebar])
 
+  const index = useMemo(() => source === 'omp' ? spaceIndex(catalog,entries,spaces,spaceId,hiddenProjects,
+    entry => hiddenSession(entry) ? '' : chatTitle(entry)) : null,
+    [source,catalog,entries,spaces,spaceId,hiddenProjects])
+  const shownProjects = useMemo(() => scoped ? visibleSpaceTree(catalog,index) : projects, [scoped,catalog,index,projects])
+  const links = saved.spaceLinks?.[spaceId]
+  const spaceItems = useMemo(() => spaceAction && index ? index.flatten() : null, [spaceAction,index])
+  const inSpace = entry => !scoped || index.has((entry.root || entry).key)
   const order = useMemo(() => {
-    const keys = source === 'omp' ? layout.projects.map(p => projectKey(p.cwd)) : []
-    if (source === 'omp') for (const p of projects.values()) if (p.projectId) keys.push(p.key)
-    for (const entry of entries.values()) if ((entry.session.source || 'omp') === source) keys.push(entry.project.key)
+    const keys = source === 'omp' ? layout.projects.map(p => projectKey(p.cwd)).filter(key => shownProjects.has(key)) : []
+    if (source === 'omp') for (const p of shownProjects.values()) if (p.projectId) keys.push(p.key)
+    for (const entry of entries.values()) if ((entry.session.source || 'omp') === source && shownProjects.has(entry.project.key)) keys.push(entry.project.key)
     const savedOrder = layout.projectOrder[source]
-    return folderOrder(agyView && !savedOrder?.some(k => k.startsWith('agy-project:')) ? agyView.order : savedOrder, keys)
-  }, [entries, projects, layout.projectOrder, layout.projects, source, agyView])
+    return folderOrder(agyView && !savedOrder?.some(k => k.startsWith('agy-')) ? agyView.order : savedOrder, keys)
+  }, [entries, shownProjects, layout.projectOrder, layout.projects, source, agyView])
   useEffect(() => {
-    if (!hermes && source !== 'agy' && order.length && order !== layout.projectOrder[source]) patch({projectOrder:{...layout.projectOrder, [source]:order}})
-  }, [order, source, layout.projectOrder])
+    if (!hermes && (source !== 'agy' || (agyView && sortBy === 'custom')) && order.length && order !== layout.projectOrder[source]) patch({projectOrder:{...layout.projectOrder, [source]:order}})
+  }, [order, source, layout.projectOrder, sortBy, agyView])
 
   // A freshly created tab receives its durable history ID when the worker connects.
   useEffect(() => {
-    let next
+    const replacements = new Map()
     for (const { id, sid } of workers) {
-      if (!sid || sid === id || !meta[`session:${id}`]) continue
-      next ||= { ...meta }
-      next[`session:${sid}`] ||= next[`session:${id}`]
-      delete next[`session:${id}`]
+      if (sid && sid !== id) replacements.set(`session:${id}`, `session:${sid}`)
     }
-    if (next) patch({ meta: next })
-  }, [workers, meta])
+    if (replacements.size) setBaseLayout(prev => remapSpaces(prev,replacements))
+  }, [workers])
 
   const { all, allPins, archived } = useMemo(() => {
     const all = [], allPins = []
@@ -542,17 +628,23 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       const { session, data } = entry
       const key = session.source || 'omp'
       if ((key !== source && !(crossSource && sourceLabels.has(key))) || hiddenSession(entry)) continue
+      // A global shortcut never makes the conversation a member of this workspace.
+      if (separatePins && !data.archived && (entry.root || entry).data.pinned) {
+        allPins.push(entry)
+        if (hermesView) continue
+      }
+      if ((!text || localSearch) && !inSpace(entry)) continue
       if (data.archived && key === source) archived++
       if (archive ? !data.archived : separatePins && data.archived) continue
-      ;((entry.root || entry).data.pinned && separatePins ? allPins : all).push(entry)
+      all.push(entry)
     }
     all.sort(sidebarCompare(hermesView?.manual && groupBy === 'none' && sortBy === 'default' ? 'custom' : sortBy))
     allPins.sort(sidebarCompare(hermesView && pinSortBy === 'default' ? 'custom' : pinSortBy, 'pinOrder'))
     return { all, allPins, archived }
-  }, [entries, source, crossSource, sourceLabels, archive, separatePins, groupBy, sortBy, pinSortBy, hermesView])
+  }, [entries, source, crossSource, sourceLabels, archive, separatePins, groupBy, sortBy, pinSortBy, hermesView, index, localSearch, !!text])
 
   const temporary = !!(text || filter || filtered || archive)
-  const view = temporary ? JSON.stringify([source, archive, text, filter, filters, text && mode, text && scope, text && searchSources]) : source
+  const view = temporary ? JSON.stringify([source,spaceId,archive,text,filter,filters,text && mode,text && scope,text && searchSources,localSearch]) : `${source}:${spaceId}`
   useLayoutEffect(() => { setLimits(searchBatch); setCursor(null) }, [view])
   const mainScope = `${groupBy}:${view}`, pinScope = `pinned:${view}`
   const { list, pins } = useMemo(() => {
@@ -564,41 +656,124 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   }, [all, allPins, filter, filtered, filters, now])
   const { hits, nearHits, findTitle, legacyIds, incomplete, loading, error: searchError, retry } =
     useSidebarSearch(searchSources, text, mode, standalone, scope === 'current', list)
-  const { rows, count, groups, lines, families, mainOrder, pinOrder } = useMemo(() => {
+  const showRecent = recentEnabled && list.length > 0
+  const recentScope = `recent:${view}`
+  const { recentEntries, recentOrder } = useMemo(() => {
+    if (!showRecent) return { recentEntries: [] }
+    const recent = list.filter(entry => !entry.root && !hiddenProjects[entry.project.key] && entry.updated >= recentSince)
+    if (sortBy !== 'default' && sortBy !== 'last_updated') recent.sort(sidebarCompare('last_updated'))
+    // Keep the order across virtual unmounts, independently of the project tree's sort mode.
+    const history = temporary ? displayed.current.filtered : displayed.current.main
+    const order = sidebarOrder('last_updated', history.get(recentScope))
+    return { recentEntries: order.arrange(recentSlot.key, recent), recentOrder: order.next }
+  }, [showRecent,list,hiddenProjects,recentSince,sortBy,temporary,recentScope])
+  const { rows, count, groups, pinGroups, lines, families, mainOrder, pinOrder, forest, boundaries } = useMemo(() => {
     const history = temporary ? displayed.current.filtered : displayed.current.main
     const mainOrder = sidebarOrder(hermesView ? 'custom' : sortBy, history.get(mainScope))
     const pinOrder = sidebarOrder(hermesView ? 'custom' : pinSortBy, history.get(pinScope))
     const rows = [], groups = new Map(), lines = new Map()
+    let forest
     if (text) return { ...searchRows(list, text, mode, { hits, nearHits, findTitle, legacyIds }, limits, mainOrder, groups), groups, lines, mainOrder, pinOrder }
-    const count = list.length + pins.length
-    // Keep each visible Fuse family together, including under a pinned root.
-    // Filtering never adds an unrelated or out-of-range message back to the list.
-    const present = new Set([...list, ...pins]), families = new Map()
+    const present = new Set(list), families = new Map(), pinGroups = new Map()
+    const aliases = new Map()
+    if (links && source === 'omp' && !archive && groupBy !== 'none') {
+      for (const entry of list) {
+        if (entry.root) continue
+        for (const key of links[entry.key] || []) {
+          if (key === entry.project.key || !shownProjects.has(key) || hiddenProjects[key]) continue
+          if (!aliases.has(key)) aliases.set(key, [])
+          aliases.get(key).push(entry)
+        }
+      }
+    }
+    const boundaries = new Map()
+    for (const entry of pins) present.add(entry)
+    const count = present.size
     for (const entry of present) if (entry.root && present.has(entry.root)) {
       if (!families.has(entry.root)) families.set(entry.root, [])
       families.get(entry.root).push(entry)
     }
-    // The ledger is append-only by first dispatch. Activity ticks may update
-    // badges and timestamps but cannot shuffle the captains within a family.
     for (const members of families.values()) members.sort((a,b) => a.fuseRank - b.fuseRank)
     const primary = entry => !entry.root || !present.has(entry.root)
-    function append(entry) {
-      rows.push(entry)
+    // Only a shortcut needs a presentation key. Reuse the original object for
+    // selection, actions and status, including when two pinned subtrees overlap.
+    function push(entry, path, depth, shortcut) {
+      const item = path ? {key:path + entry.key, entry, path, depth, shortcut} : entry
+      rows.push(item)
+      return item
+    }
+    function appendEntry(entry, path, depth) {
+      const item = push(entry, path, depth, path === 'pin:' ? 'session' : 'child')
       const children = families.get(entry)
-      if (!children || !openFamilies.has(entry.sid)) return
-      lines.set(entry, 'first')
+      if (!children || !openFamilies.has(familyKey(item, entry))) return
+      lines.set(item, 'first')
       for (const child of children) {
-        lines.set(child, child === children.at(-1) ? 'last' : 'middle')
-        rows.push(child)
+        const member = push(child, path, depth, 'child')
+        lines.set(member, child === children.at(-1) ? 'last' : 'middle')
       }
     }
-    if (pins.length) {
-      groups.set('pinned', pinOrder.arrange('pinned', pins.filter(primary)))
-      rows.push({ ...pinnedGroup, size: pins.length, ...groupActivity(pins) })
-      if (!closed.pinned) groups.get('pinned').forEach(append)
+    const append = entry => appendEntry(entry)
+    function appendFolder({key, entries:children = groups.get(key) || [], all = children, children:subfolders}, path, depth = 0) {
+      const linked = aliases.get(key)
+      if (!all.length && !linked && (filter || filtered)) return
+      const folder = shownProjects.get(key)
+      const combined = linked ? all.concat(linked) : all
+      const members = families.size ? combined.flatMap(e => [e, ...(families.get(e) || [])]) : combined
+      const item = push({ ...folder, size:members.length, ...groupActivity(members) }, path, depth, depth ? 'child' : 'project')
+      if (closed[item.key] ?? (item.shortcut === 'project')) return
+      const firstChild = rows.length
+      subfolders?.forEach(child => appendFolder(child, path, depth + 1))
+      if (rows.length > firstChild && (children.length || linked)) boundaries.set(rows.length, 'folder')
+      if (linked) for (const entry of linked) appendEntry(entry, `${path || ''}link:${JSON.stringify(key)}:`, depth)
+      const limit = folder.standalone ? Infinity : previewLimit
+      const more = expanded[item.key] || children.length <= limit
+      for (let i = 0; i < (more ? children.length : limit); i++) appendEntry(children[i], path, depth)
+      if (!more && active && !path && shortcutSelection.current !== active.session.id) {
+        const selected = active.root && present.has(active.root) ? active.root : active
+        if (children.indexOf(selected) >= limit) append(selected)
+      }
+      if (children.length > limit) push({key:`more:${key}`, more:item.key, size:children.length, depth:folder.depth}, path, depth, 'child')
+    }
+    function appendPins(nodes) {
+      if (!separatePins) return
+      const shortcuts = []
+      if (projectPins.size && nodes) {
+        const found = new Map()
+        function collect(list) {
+          for (const node of list) {
+            if (projectPins.has(node.key) && (!(filter || filtered) || (node.all || groups.get(node.key)).length)) found.set(node.key, node)
+            if (node.children?.length) collect(node.children)
+          }
+        }
+        collect(nodes)
+        for (const key of projectPins) if (found.has(key)) shortcuts.push(found.get(key))
+      }
+      if (!shortcuts.length && !pins.length) return
+      const direct = pinOrder.arrange('pinned', pins.filter(primary))
+      pinGroups.set('pinned', direct)
+      const members = pins.slice()
+      for (const node of shortcuts) {
+        for (const entry of node.all || groups.get(node.key)) {
+          members.push(entry)
+          if (families.has(entry)) members.push(...families.get(entry))
+        }
+      }
+      rows.push({...pinnedGroup, size:shortcuts.length + direct.length, ...groupActivity(members)})
+      if (!closed.pinned) {
+        for (const node of shortcuts) appendFolder(node, `pin:${JSON.stringify(node.key)}:`)
+        if (shortcuts.length && direct.length) boundaries.set(rows.length, 'folder')
+        for (const entry of direct) appendEntry(entry, 'pin:', 0)
+      }
+      boundaries.set(rows.length, 'pins')
+    }
+    function appendHeader(nodes) {
+      appendPins(nodes)
+      if (showRecent) rows.push(recentSlot)
     }
     if (archive || groupBy === 'none') {
-      groups.set('none', mainOrder.arrange('none', list.filter(primary)))
+      appendHeader()
+      // Keep pinned slots in the underlying order even when showing a single flat list.
+      groups.set('none', mainOrder.arrange('none', list.filter(entry => primary(entry) && !(separatePins && (entry.root || entry).data.pinned))))
       const items = groups.get('none')
       if (agyView && !archive && items.length) {
         rows.push({ key:'agy-main', name:'对话', size:items.length, agy:true })
@@ -609,50 +784,49 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
         }
       } else items.forEach(append)
     } else {
+      const single = []
       if (source === 'omp') {
-        for (const p of projects.values()) if (p.projectId) groups.set(p.key, [])
-        for (const p of layout.projects) groups.set(projectKey(p.cwd), [])
+        for (const p of shownProjects.values()) if (p.projectId || (scoped && p.listed)) groups.set(p.key, [])
+        for (const p of layout.projects) if (shownProjects.has(projectKey(p.cwd))) groups.set(projectKey(p.cwd), [])
       }
+      for (const key of projectPins) if (shownProjects.has(key) && !hiddenProjects[key] && !groups.has(key)) groups.set(key, [])
+      for (const key of aliases.keys()) if (!groups.has(key)) groups.set(key, [])
       for (const entry of list) {
         if (!primary(entry)) continue
         const key = entry.project.key
+        if (scoped && !shownProjects.has(key)) { single.push(entry); continue }
         if (source === 'omp' && hiddenProjects[key]) continue
         if (!groups.has(key)) groups.set(key, [])
         groups.get(key).push(entry)
       }
-      for (const [key, members] of groups) {
-        if (key !== 'pinned') groups.set(key, mainOrder.arrange(key, members))
-      }
-      function appendFolder({key, entries:children = groups.get(key) || [], all = children, children:subfolders}) {
-        if (!all.length && (filter || filtered)) return
-        const folder = projects.get(key)
-        const members = families.size ? all.flatMap(e => [e, ...(families.get(e) || [])]) : all
-        rows.push({ ...folder, size:members.length, ...groupActivity(members) })
-        if (closed[key]) return
-        subfolders?.forEach(appendFolder)
-        const limit = folder.standalone ? Infinity : previewLimit
-        if (expanded[key] || children.length <= limit) children.forEach(append)
-        else {
-          children.slice(0, previewLimit).forEach(append)
-          const selected = active?.root && present.has(active.root) ? active.root : active
-          if (children.indexOf(selected) >= previewLimit) append(selected)
-        }
-        if (children.length > limit) rows.push({ key: `more:${key}`, more: key, size: children.length, depth:folder.depth })
-      }
+      for (const [key, members] of groups) groups.set(key, mainOrder.arrange(key, members))
       if (hermesView) {
+        appendPins()
         hermesRows({projects:hermesView.projects, groups, closed, entered, filtered, groupBy, append, appendFolder, rows})
       } else if (agyView) {
         const manual = layout.projectOrder.agy
-        const keys = agyFolderOrder(groups, projects, agyView, manual?.some(key => key.startsWith('agy-project:')) ? manual : null)
+        const keys = sortBy === 'custom' ? order.filter(key => groups.has(key)) :
+          agyFolderOrder(groups, projects, agyView, manual?.some(key => key.startsWith('agy-')) ? manual : null)
+        if (sortBy === 'custom') keys.sort((a,b) => Number(!!projects.get(a).standalone) - Number(!!projects.get(b).standalone))
+        forest = keys.map(key => ({key}))
+        appendPins(forest)
         const folders = keys.filter(key => !projects.get(key).standalone)
         if (folders.length) rows.push({ key:'agy-main', name:'项目', size:folders.length, agy:true })
-        for (const key of keys) {
-          if (!closed['agy-main'] || projects.get(key).standalone) appendFolder({key})
+        for (const node of forest) {
+          if (!closed['agy-main'] || projects.get(node.key).standalone) appendFolder(node)
         }
-      } else projectForest(groups, projects, groupBy, sortBy, order, mainOrder).forEach(appendFolder)
+      } else {
+        forest = projectForest(groups, shownProjects, groupBy, sortBy, order, mainOrder)
+        appendHeader(forest)
+        if (single.length) {
+          groups.set('none', mainOrder.arrange('none',single))
+          groups.get('none').forEach(append)
+        }
+        for (const node of forest) appendFolder(node)
+      }
     }
-    return { rows, count, groups, lines, families, mainOrder, pinOrder }
-  }, [list, pins, source, text, mode, hits, nearHits, findTitle, legacyIds, limits, archive, groupBy, sortBy, pinSortBy, temporary, mainScope, pinScope, order, active, closed, expanded, openFamilies, projects, layout.projects, layout.projectOrder, agyView, hermesView, entered, hiddenProjects, filter, filtered, filters, now])
+    return { rows, count, groups, pinGroups, lines, families, mainOrder, pinOrder, forest, boundaries }
+  }, [list, pins, source, text, mode, hits, nearHits, findTitle, legacyIds, limits, archive, groupBy, sortBy, pinSortBy, temporary, mainScope, pinScope, order, active, closed, expanded, openFamilies, projects, shownProjects, links, layout.projects, layout.projectOrder, projectPins, agyView, hermesView, entered, hiddenProjects, filter, filtered, filters, now, showRecent])
 
   useLayoutEffect(() => {
     const history = temporary ? displayed.current.filtered : displayed.current.main
@@ -662,23 +836,44 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     }
     remember(mainScope, mainOrder.next)
     remember(pinScope, pinOrder.next)
+    if (recentOrder) remember(recentScope, recentOrder)
     // Bound search and filter history without evicting the unfiltered views.
     while (temporary && history.size > 16) history.delete(history.keys().next().value)
-  }, [temporary, mainScope, pinScope, mainOrder, pinOrder])
+  }, [temporary, mainScope, pinScope, mainOrder, pinOrder, recentScope, recentOrder])
 
+  function familyKey(item, entry) {
+    return item.shortcut && groupBy !== 'none' ? item.path + entry.sid : entry.sid
+  }
   function sectionKey(entry) {
     const head = entry.root || entry
-    if (head.data.pinned) return 'pinned'
-    return groupBy === 'none' ? 'none' : head.project.key
+    if (head.data.pinned && (groupBy === 'none' || hermesView)) return 'pinned'
+    return groupBy === 'none' || (scoped && !shownProjects.has(head.project.key)) ? 'none' : head.project.key
   }
 
   function reveal(key, entry) {
-    const group = projects.get(key)
+    const group = shownProjects.get(key)
     if (hermesView && entered && entered !== key && key !== 'pinned') enter(null)
     const chain = hermesView && group && !group.messaging ? [key,entry?.session.hermesLane?.key].filter(Boolean) :
       agyView && (key === 'none' || (group?.agy && !group.standalone)) ? ['agy-main',key] : group?.chain || [key]
     if (chain.some(k => closed[k])) patch({ closed: { ...closed, ...Object.fromEntries(chain.map(k => [k,false])) } })
   }
+  // Activity belongs to the session, selection to exactly one of its visible entries.
+  const selectedKey = useMemo(() => {
+    if (!active) return null
+    if (preferredRow === recentSlot.key && !recentSettings.collapsed && recentEntries.includes(active)) return recentSlot.key
+    let fallback, parent
+    for (const item of rows) {
+      const entry = item.entry || item
+      if (entry === active) {
+        if (item.key === preferredRow || (!preferredRow && item === active)) return item.key
+        if (!fallback || item === active) fallback = item.key
+      } else if (entry === active.root && !lines.has(item) && families?.get(entry)?.includes(active)) {
+        if (!parent || !item.shortcut) parent = item.key
+      }
+    }
+    return fallback || parent
+  }, [active, rows, preferredRow, recentSettings.collapsed, recentEntries, lines, families])
+  const selectedShortcut = preferredRow && selectedKey === preferredRow && !text
   const getItemKey = useCallback(index => rows[index].key, [rows])
   // Chromium cancels a native drag if virtualization unmounts the source row.
   const rangeExtractor = useCallback(range => {
@@ -690,7 +885,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     return visible
   }, [rows, dragSource])
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current,
-    estimateSize: index => rows[index].hit ? 88 : rows[index].heading ? 26 : rowHeight,
+    estimateSize: index => rows[index] === recentSlot ? (recentSettings.collapsed ? 31 : recentSettings.height || 150) : rows[index].hit ? 88 : rows[index].heading ? 26 : rowHeight,
     getItemKey, rangeExtractor, overscan: 8 })
   const previousId = useRef(null)
   const sourceRequest = useRef(0)
@@ -706,16 +901,23 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     if (!active || previousId.current === activeId) return
     previousId.current = activeId
     ++sourceRequest.current
-    const key = sectionKey(active)
-    reveal(key, active)
+    if (selectedShortcut || shortcutSelection.current === activeId || (active.session.source === 'omp' && !inSpace(active))) return
+    shortcutSelection.current = null
+    reveal(sectionKey(active), active)
     if (source !== active.session.source && sources.some(([id]) => id === active.session.source)) patch({ source: active.session.source })
     setArchive(Boolean(active.data.archived))
   }, [active, activeId])
   useLayoutEffect(() => {
-    const index = !text && active ? rows.indexOf(active.root && !lines.has(active) && rows.includes(active.root) ? active.root : active) : -1
+    if (!text && beforeSearch.current != null) {
+      scroll.current.scrollTop = beforeSearch.current
+      beforeSearch.current = null
+      return
+    }
+    if (activeId && shortcutSelection.current === activeId) return
+    const index = !text && selectedKey ? rows.findIndex(item => item.key === selectedKey) : -1
     if (index >= 0) virtual.scrollToIndex(index, { align: 'auto' })
     else scroll.current.scrollTop = 0
-  }, [activeId, source, groupBy, archive, text, filter, mode, scope, filters, active?.project.key, active?.data.pinned])
+  }, [activeId, source, groupBy, archive, text, filter, mode, scope, filters, active?.project.key])
   useLayoutEffect(() => {
     // The updated tree can arrive after projectEdit resolves.
     const moved = movedSession.current
@@ -736,12 +938,151 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     else virtual.scrollToIndex(index, { align: target === 'first' ? 'start' : 'auto' })
   }, [rows])
 
-  function choose(entry, hit) {
+  function switchSpace(id, {locating = false} = {}) {
+    if (id === spaceId) return
+    const prior = saved.spaceMemory?.[spaceId]
+    const previous = {scroll:beforeSearch.current ?? scroll.current.scrollTop, filter, archive,
+      lastKey:active && (active.session.source || 'omp') === 'omp' && inSpace(active) && !active.data.archived ? active.key : prior?.lastKey}
+    const memory = saved.spaceMemory?.[id]
+    setBaseLayout(prev => ({...prev,spaceId:id,spaceMemory:{...prev.spaceMemory,[spaceId]:previous}}))
+    setQuery(''); setSearchSpace('all'); setMenu(null); setCursor(null); setLocation(null)
+    setFilter(locating ? '' : memory?.filter || '')
+    setArchive(locating ? false : !!memory?.archive)
+    beforeSearch.current = null
+    restoreScroll.current = locating ? null : memory?.scroll || 0
+    projectScroll.current = movedSession.current = null
+    if (locating || !memory?.lastKey || memory.archive) return
+    const last = entries.get(memory.lastKey.slice('session:'.length)) || [...entries.values()].find(entry => entry.key === memory.lastKey)
+    if (last && last.session.id !== activeId && !last.data.archived && index.has((last.root || last).key,id)) chooseShortcut(last)
+  }
+  useLayoutEffect(() => {
+    if (restoreScroll.current == null) return
+    scroll.current.scrollTop = restoreScroll.current
+    restoreScroll.current = null
+  }, [spaceId])
+  function createSpace(fields, copy) {
+    const space = makeSpace(fields)
+    if (copy) space.members = {...copy.members}
+    setBaseLayout(prev => {
+      const next = {...prev,spaces:[...(prev.spaces || []),space]}
+      if (copy && prev.spaceViews?.[copy.id]) next.spaceViews = {...prev.spaceViews,[space.id]:prev.spaceViews[copy.id]}
+      if (copy && prev.spaceLinks?.[copy.id]) next.spaceLinks = {...prev.spaceLinks,[space.id]:prev.spaceLinks[copy.id]}
+      return copy ? copySpacePins(next,copy.id,space.id) : next
+    })
+    switchSpace(space.id)
+  }
+  function copySpace(id) {
+    const original = spaces.find(s => s.id === id)
+    const base = `${original.name} 副本`
+    let name = base
+    for (let n=2; spaces.some(s => s.name === name); n++) name = `${base} ${n}`
+    createSpace({name,icon:original.icon,color:original.color}, original)
+  }
+  function removeSpace(id) {
+    if (id === spaceId) switchSpace('all')
+    setBaseLayout(prev => {
+      const next = {...prev,spaces:prev.spaces.filter(space => space.id !== id)}
+      for (const field of ['spaceViews','spaceMemory','spaceLinks']) {
+        if (!prev[field]?.[id]) continue
+        next[field] = {...prev[field]}
+        delete next[field][id]
+      }
+      return removeSpacePins(next,id)
+    })
+  }
+  function membership(id, key, enabled) {
+    const item = index.items.get(key)
+    if (!item) return
+    const allItems = item.kind === 'project' ? index.flatten() : []
+    setBaseLayout(prev => ({...prev, spaces:prev.spaces.map(space => space.id === id ? setMember(space,item,enabled,allItems) : space)}))
+  }
+  function dropInSpace(id, transfer) {
+    const entry = entries.get(transfer.getData(dragType))
+    const key = entry ? (entry.root || entry).key : transfer.getData(projectDrag) || transfer.getData(pinDrag)
+    if (!index.items.has(key)) return
+    stopDrag()
+    if (index.has(key,id)) return toast('已在该工作区中')
+    membership(id,key,true)
+    toast(`已添加到「${spaces.find(s => s.id === id).name}」`)
+  }
+  function saveLinks(key, folders) {
+    const next = {...links}
+    if (folders.length) next[key] = folders
+    else delete next[key]
+    patch({spaceLinks:{...saved.spaceLinks,[spaceId]:next}})
+  }
+  function includeNew(key, parentKey) {
+    if (!currentSpace || index.has(key) || (parentKey && index.has(parentKey))) return
+    setBaseLayout(prev => ({...prev,spaces:prev.spaces.map(space => space.id === spaceId ?
+      {...space,members:{...space.members,[key]:true}} : space)}))
+  }
+  function locateResult(entry) {
+    const head = entry.root || entry
+    setQuery(''); setCursor(null); beforeSearch.current = null
+    if (inSpace(entry) && !entry.data.archived) return locateOriginal(entry)
+    if (entry === active) selectPath(entry,entry.key,'all:tree:')
+    if (scoped) switchSpace('all', {locating:true})
+    const folder = head.project
+    const chain = folder.chain || [folder.key]
+    setBaseLayout(prev => {
+      const hiddenProjects = {...prev.hiddenProjects}
+      delete hiddenProjects[folder.key]
+      return {...prev, hiddenProjects,groupBy:prev.groupBy === 'none' ? 'default' : prev.groupBy,
+        filters:defaultFilters,closed:{...prev.closed,...Object.fromEntries(chain.map(key => [key,false]))},
+        expanded:{...prev.expanded,[folder.key]:true}}
+    })
+    if (entry.root) setOpenFamilies(previous => new Set(previous).add(head.sid))
+    setFilter(''); setArchive(!!entry.data.archived)
+    setLocation({key:entry.key})
+  }
+  function locateOriginal(entry, group) {
+    if (entry && entry === active) selectPath(entry,entry.key,`${spaceId}:tree:`)
+    const head = entry?.root || entry
+    const folder = head ? shownProjects.get(head.project.key) || head.project : group
+    const chain = [...(folder.chain || [folder.key])]
+    if (!entry) chain.shift()
+    if (agyView && !folder.standalone) chain.push('agy-main')
+    const changes = {closed:{...closed, ...Object.fromEntries(chain.map(key => [key,false]))}}
+    if (groupBy === 'none') changes.groupBy = 'default'
+    if (filter) setFilter('')
+    if (filtered) changes.filters = defaultFilters
+    if (hiddenProjects[folder.key]) {
+      changes.hiddenProjects = {...hiddenProjects}
+      delete changes.hiddenProjects[folder.key]
+    }
+    if (entry && (text || groupBy === 'none' || filtered || filter || groups.get(folder.key)?.indexOf(head) >= previewLimit)) {
+      changes.expanded = {...expanded, [folder.key]:true}
+    }
+    if (entry?.root) setOpenFamilies(previous => new Set(previous).add(head.sid))
+    patch(changes)
+    setLocation({key:entry?.key || folder.key})
+  }
+  useLayoutEffect(() => {
+    if (!location) return
+    const index = rows.findIndex(item => item.key === location.key)
+    if (index >= 0) virtual.scrollToIndex(index, {align:'center'})
+    else toast('原位置当前不可见')
+    const timer = setTimeout(() => setLocation(null), 1600)
+    return () => clearTimeout(timer)
+  }, [location])
+
+  function chooseShortcut(entry, key) {
+    if (key) selectPath(entry,key)
     ++sourceRequest.current
-    setQuery('')
-    setFilter('')
-    setCursor(null)
-    if (text) {
+    shortcutSelection.current = entry.session.id
+    onSelect(entry.session)
+  }
+  function choose(entry, hit, key = entry.key) {
+    selectPath(entry,key)
+    const stay = text && source === 'omp' && spaces.length > 0 && (entry.session.source || 'omp') === 'omp'
+    shortcutSelection.current = stay ? entry.session.id : null
+    ++sourceRequest.current
+    if (!stay) {
+      setQuery('')
+      setFilter('')
+      setCursor(null)
+    }
+    if (text && !stay) {
       const target = entry.session.source || 'omp'
       if (target !== source) {
         searchTarget.current = entry
@@ -752,6 +1093,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       }
       input.current.blur()
     }
+    if (stay) input.current.blur()
     onSelect(entry.session)
     // Let the selected tab commit first. locateMessage queues the target if its history is still loading.
     if (hit && !hit.preview) requestAnimationFrame(() => locateMessage({ sid: entry.sid, id: entry.session.id, searchText: hit.matchedText || query.trim(),
@@ -783,7 +1125,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     if (e.key === 'Enter') {
       const row = index < 0 ? rows.find(item => !item.heading) : rows[index]
       if (row.next) moreResults(row)
-      else choose(row.entry || row, row.hit)
+      else choose(row.entry || row, row.hit, row.key)
       return
     }
     do {
@@ -803,14 +1145,23 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     const box = anchor.getBoundingClientRect()
     setMenu(prev => prev?.anchor === anchor ? null : { view, anchor, x: box.left, y: box.bottom })
   }
+  function manualFolders() {
+    if (layout.manualSources?.includes(source)) return
+    const changes = {manualSources:[...(layout.manualSources || []), source]}
+    if (forest && (!fixedFolders || agyView)) {
+      changes.projectOrder = {...layout.projectOrder, [source]:captureFolderOrder(order, forest)}
+    }
+    return changes
+  }
   function changeSort(value, pinned) {
     const field = pinned ? 'pinOrder' : 'order'
     const items = pinned ? allPins : all
     const changes = { [pinned ? 'pinSortBy' : 'sortBy']: value }
     if (value === 'custom') {
+      if (!pinned) Object.assign(changes, manualFolders())
       const own = entry => (entry.session.source || 'omp') === source
       if (!items.some(item => own(item) && item.data[field] != null)) {
-        const slots = displaySlots(items, groups)
+        const slots = displaySlots(items, pinned ? pinGroups || new Map() : groups)
         changes.meta = saveOrder(meta, crossSource ? slots.filter(own) : slots, field)
       }
     }
@@ -826,7 +1177,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       const projects = pinned ? prev.projects.map(p => projectKey(p.cwd) === group.key ? {...p,name} : p) : [{ cwd:group.cwd, name }, ...prev.projects]
       const prior = prev.projectOrder.omp || []
       const projectOrder = prior.includes(group.key) && !prev.hiddenProjects[group.key] ? prev.projectOrder :
-        {...prev.projectOrder, omp:[group.key, ...prior.filter(k => k !== group.key)]}
+        {...prev.projectOrder, omp:prev.sortBy === 'custom' ? folderOrder(prior, [group.key]) : [group.key, ...prior.filter(k => k !== group.key)]}
       return { ...prev, hiddenProjects, projectOrder, projects,
         closed: { ...prev.closed, [group.key]: false } }
     })
@@ -835,7 +1186,11 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     return [...entries.values()].filter(e => e.project.key === group.key && e.session.source === 'omp').length
   }
   async function removeProject(group) {
-    if (group.projectId) return window.forge.call('projectEdit', {action:'remove',projectId:group.projectId})
+    if (group.projectId) {
+      await window.forge.call('projectEdit', {action:'remove',projectId:group.projectId})
+      if (projectPins.has(group.key)) toggleProjectPin(group.key)
+      return
+    }
     const key = group.key, hasHistory = projectCount(group) > 0
     setLayout(prev => {
       const hiddenProjects = { ...prev.hiddenProjects }, closed = { ...prev.closed }, expanded = { ...prev.expanded }
@@ -843,7 +1198,8 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       // populated by OMP history, without changing any conversation's cwd.
       if (hasHistory) hiddenProjects[key] = true
       delete closed[key]; delete expanded[key]
-      return { ...prev, hiddenProjects, closed, expanded, projects: prev.projects.filter(p => projectKey(p.cwd) !== key) }
+      return { ...prev, hiddenProjects, closed, expanded, projects: prev.projects.filter(p => projectKey(p.cwd) !== key),
+        projectPins:{...prev.projectPins, omp:prev.projectPins.omp?.filter(k => k !== key)} }
     })
     toast('已从列表移除项目，磁盘文件已保留')
   }
@@ -855,6 +1211,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       id = await onNew(group.cwd, projectId, template?.config)
     } catch (error) { toast(error.message); return false }
     if (id === false) return false
+    if (id) includeNew(`session:${id}`,group.key)
     if (!projectId && hiddenProjects[group.key]) remember(group, group.name)
     setFilter('')
     setQuery('')
@@ -902,6 +1259,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       }
       return next
     })
+    if (target.action === 'create' && !adopt) includeNew(key, target.parentId && `project:${target.parentId}`)
     if (placementOrder) projectScroll.current = key
     else showProjectTree(key)
   }
@@ -913,9 +1271,11 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       if (standalone) {
         const group = catalog.get(key) || {key,cwd,name:folderName(cwd)}
         const id = await resolveProject(group)
+        includeNew('project:' + id, group.key)
         showProjectTree('project:' + id)
       } else {
         remember({ key, cwd }, projects.get(key)?.name)
+        includeNew(key)
         showProjectTree(key)
       }
     } catch (error) { toast(error.message) }
@@ -936,7 +1296,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     }
     if (!projectId && hiddenProjects[target.key]) remember(target, target.name)
     const key = projectId ? 'project:' + projectId : target.key
-    const chain = entry.data.pinned ? ['pinned'] : target.chain || [key]
+    const chain = target.chain || [key]
     movedSession.current = {key:entry.key, group:key}
     projectScroll.current = null
     setLayout(prev => ({...prev,
@@ -948,12 +1308,21 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   }
   async function deleteSession({ session, key, worker }) {
     await onDelete(session)
-    setLayout(prev => {
-      const meta = { ...prev.meta }
-      delete meta[key]
-      delete meta[`session:${session.id}`]
-      if (worker) delete meta[`session:${worker.id}`]
-      return { ...prev, meta }
+    setBaseLayout(prev => {
+      const keys = [key, `session:${session.id}`]
+      if (worker) keys.push(`session:${worker.id}`)
+      function clear(view) {
+        if (!keys.some(id => view.meta?.[id])) return view
+        const meta = {...view.meta}
+        for (const id of keys) delete meta[id]
+        return {...view,meta}
+      }
+      let result = clear(prev)
+      for (const [id, view] of Object.entries(prev.spaceViews)) {
+        const next = clear(view)
+        if (next !== view) result = {...result,spaceViews:{...result.spaceViews,[id]:next}}
+      }
+      return result
     })
   }
   function pathAction(cwd, action) {
@@ -969,13 +1338,40 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   function canEnterProject(group) {
     return hermesView && !group.messaging && projects.has(group.key)
   }
-  function menuItems({ entry, group }) {
+  function toggleProjectPin(key) {
+    setLayout(prev => {
+      const pins = new Set(prev.projectPins[source])
+      if (!pins.delete(key)) pins.add(key)
+      return {...prev, projectPins:{...prev.projectPins, [source]:[...pins]}}
+    })
+  }
+  function menuItems({ entry, group, shortcut }) {
+    if (entry) entry = entries.get(entry.session.id) || entry
+    const key = (entry?.root || entry || group).key
+    const member = index?.items.has(key)
+    const locate = entry && ((text && member) || (shortcut && source === 'omp')) ? [LocateFixed, '定位到原位置', () => locateResult(entry)] :
+      shortcut && !hermes && [LocateFixed, '定位到原位置', () => locateOriginal(entry, group)]
+    const spaceMenu = member && !entry?.root ? [
+      [Folders, '添加到工作区', () => setSpaceAction({mode:'add',key})],
+      currentSpace && index.has(key) && spaces.length > 1 && [FolderInput, '移动到工作区', () => setSpaceAction({mode:'move',key})],
+      currentSpace && index.has(key) && [FolderMinus, '从当前工作区移除', () => membership(spaceId,key,false)],
+      entry && index.has(key) && [FolderPlus,'添加到文件夹', () => setSpaceAction({mode:'links',key,entry})],
+    ] : []
     if (entry) {
       const { session, data } = entry
       const worker = entries.get(session.id)?.worker
+      const range = source === 'omp' && !entry.root && pinScopeFor(baseLayout,key)
+      const change = scope => setBaseLayout(prev => setPinScope(prev,key,scope))
+      const local = scoped && range && (range.global || range.ids.length > 0)
+      const pin = () => change(local ? togglePinSpace(range,spaceId) : {global:true,ids:[]})
       return [
+        locate,
         entry.root ? [GitFork, '打开一级指挥官', () => onSelect(entry.root.session)] :
+          range ? !data.pinned && [Pin, local ? '在当前工作区置顶' : '置顶', pin] :
           !hermes && [data.pinned ? PinOff : Pin, data.pinned ? '取消置顶' : '置顶', () => updateEntry(entry, { pinned: !data.pinned, archived: false })],
+        range && <PinRange key={key} scope={range} spaces={spaces} spaceId={spaceId} change={change} close={() => setMenu(null)}/>,
+        source === 'omp' && [entry.later ? BookmarkMinus : Bookmark, entry.later ? '取消待读' : '待会儿再读', () => toggleReadLater(session.id)],
+        ...spaceMenu,
         [Columns2, '分屏打开', () => onSplit(session)],
         !readonly && [Settings, '设置', () => onConfigure(session, 'session')],
         worker?.busy && [Square, '停止任务', () => runWorkerAction(worker, 'stop', toast)],
@@ -987,7 +1383,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
         session.source === 'omp' && !entry.root && [FolderInput, '移动到项目…', () => setDialog({ mode: 'move', entry })],
         session.cwd && [FolderOpen, '打开工作目录', () => pathAction(session.cwd, 'open')],
         session.cwd && [Copy, '复制工作目录路径', () => pathAction(session.cwd, 'copy')],
-        !hermes && [data.archived ? ArchiveRestore : Archive, data.archived ? '取消归档' : '归档', () => updateEntry(entry, { archived: !data.archived, pinned: false })],
+        !hermes && [data.archived ? ArchiveRestore : Archive, data.archived ? '取消归档' : '归档', () => toggleArchive(entry)],
         (session.source || 'omp') === 'omp' && [Trash2, '删除对话', () => setDialog({ mode: 'delete', entry }), 'on-danger'],
       ]
     }
@@ -996,12 +1392,18 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       [Copy, '复制路径', () => pathAction(group.cwd, 'copy')],
       [Folders, '在资源管理器中显示', () => pathAction(group.cwd, 'reveal')],
     ] : []
+    const pinned = projectPins.has(group.key)
+    const pinAction = !hermes && !group.standalone && [pinned ? PinOff : Pin, pinned ? '取消置顶项目' : '置顶项目', () => toggleProjectPin(group.key)]
     if (source !== 'omp') return [
+      locate, pinAction,
       canEnterProject(group) && [Folders, '查看项目对话', () => { enter(group.key); scroll.current.scrollTop = 0 }],
       ...paths,
     ]
     return [
+      locate,
       [SquarePen, `新建 ${sourceLabel} 对话`, () => createSession(group)],
+      pinAction,
+      ...spaceMenu,
       [Settings, '设置', () => onConfigure({ cwd: group.cwd, projectId: group.projectId, sidebarProjectKey:group.key, projectPath:group.title?.split(' / ') }, 'project')],
       (group.projectId || standalone) && [FolderPlus, '新建子项目', () => setDialog({mode:'project',parent:group})],
       [Pencil, '编辑项目与上级', () => {
@@ -1013,13 +1415,13 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       [FolderMinus, '从列表移除项目', () => group.projectId || projectCount(group) ? setDialog({ mode: 'removeProject', group }) : removeProject(group)],
     ]
   }
-  function startDrag(e, entry, title) {
+  function startDrag(e, entry, title, path) {
     const { session, referenceId } = entry
     const source = session.source || 'omp'
     const transfer = e.dataTransfer
     const canReference = referenceId && !readonly
     transfer.effectAllowed = canReference ? 'copyMove' : 'move'
-    dragging.current = session.id
+    dragging.current = {id:session.id, section:path ? 'pinned' : sectionKey(entry)}
     transfer.setData(dragType, session.id)
     if (canReference) transfer.setData(referenceType, JSON.stringify({ id: referenceId, title, source }))
   }
@@ -1052,8 +1454,39 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       stopDrag()
     }
   }, [dragSource, source, groupBy, sortBy])
+  function dropAfter(e) {
+    const box = e.currentTarget.getBoundingClientRect()
+    return e.clientY >= box.top + box.height / 2
+  }
+  function pinnedFolderProps(item) {
+    const key = item.entry.key
+    return {
+      draggable:true,
+      onDragStart(e) {
+        dragging.current = key
+        e.dataTransfer.effectAllowed = 'move'
+        e.dataTransfer.setData(pinDrag, key)
+      },
+      onDragOver(e) {
+        if (!e.dataTransfer.types.includes(pinDrag) || dragging.current === key) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        setDropKey(`${dropAfter(e) ? 'after' : 'before'}:${item.key}`)
+      },
+      onDrop(e) {
+        if (!e.dataTransfer.types.includes(pinDrag)) return
+        e.preventDefault()
+        const from = e.dataTransfer.getData(pinDrag)
+        if (from !== dragging.current) return
+        const pins = moveFolder(layout.projectPins[source], from, key, dropAfter(e))
+        patch({projectPins:{...layout.projectPins, [source]:pins}})
+        stopDrag()
+      },
+      onDragEnd:stopDrag,
+    }
+  }
   function folderProps(row) {
-    if (hermes || (!row.cwd && !row.projectId) || (source !== 'omp' && !fixedFolders)) return {}
+    if (hermes || (!row.cwd && !row.projectId && !(row.agy && !row.standalone && projects.has(row.key))) || (source !== 'omp' && !fixedFolders)) return {}
     return {
       draggable:true,
       onDragStart(e) {
@@ -1083,16 +1516,18 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     drag.frame = requestAnimationFrame(tick)
   }
   function folderPlacement(e, key, onSession) {
-    const drag = folderDrag.current, from = projects.get(drag?.key)
+    const drag = folderDrag.current, from = shownProjects.get(drag?.key)
     if (!from || from.key === key) return
-    if (!key) return from.parentKey && {from, zone:'root'}
-    const target = projects.get(key)
+    if (!key) return !scoped && from.parentKey && {from, zone:'root'}
+    const target = shownProjects.get(key)
     if (!target || target.chain?.includes(from.key)) return
     const box = e.currentTarget.getBoundingClientRect()
     const fraction = (e.clientY - box.top) / box.height
     const zone = onSession ? 'after' : source !== 'omp' ? (fraction < .5 ? 'before' : 'after') :
       fraction < .3 ? 'before' : fraction > .7 ? 'after' : 'inside'
-    const parent = zone === 'inside' ? target : projects.get(target.parentKey)
+    const parent = zone === 'inside' ? target : shownProjects.get(target.parentKey)
+    // A scoped root may still have a real parent. Reordering visible siblings is local.
+    if (scoped && from.parentKey !== parent?.key) return
     if (parent?.key === from.key || (!fixedFolders && from.parentKey === parent?.key)) return
     return {from, target, parent, zone}
   }
@@ -1148,112 +1583,127 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
   function dropProps(key, target) {
     if (hermes || text || archive) return {}
     const pinned = key === 'pinned'
-    function dropAfter(e) {
-      const box = e.currentTarget.getBoundingClientRect()
-      return e.clientY >= box.top + box.height / 2
-    }
     function canMove(entry) {
-      // Antigravity history is read-only. Same-section ranks live in the local layout.
-      return !filter && entry && (entry.session.source || 'omp') === source && !entry.root && (sectionKey(entry) === key || source === 'omp' && projects.get(key)?.cwd && entry.project.key !== key)
+      // A shortcut drag must never move the underlying conversation out of its project.
+      const section = dragging.current?.section
+      return !filter && entry && (entry.session.source || 'omp') === source && !entry.root && (section === key || section !== 'pinned' && source === 'omp' && shownProjects.get(key)?.cwd && entry.project.key !== key)
     }
     return {
       onDragOver(e) {
         if (e.dataTransfer.types.includes(projectDrag)) return overFolder(e, key, !!target)
         if (!e.dataTransfer.types.includes(dragType)) return
-        const entry = entries.get(dragging.current)
+        const entry = entries.get(dragging.current?.id)
         if (!canMove(entry)) { setDropKey(''); return }
         e.preventDefault()
         e.dataTransfer.dropEffect = 'move'
-        if (sectionKey(entry) === key && target) {
-          setDropKey(entry === target ? '' : `${dropAfter(e) ? 'after' : 'before'}:${target.key}`)
+        if (dragging.current.section === key && target) {
+          setDropKey(entry === target ? '' : `${dropAfter(e) ? 'after' : 'before'}:${pinned ? 'pin:' : ''}${target.key}`)
         } else setDropKey(key)
       },
       onDrop(e) {
         if (e.dataTransfer.types.includes(projectDrag)) return dropFolder(e, key, !!target)
         const entry = entries.get(e.dataTransfer.getData(dragType))
-        if (!canMove(entry) || entry.session.id !== dragging.current) return
+        if (!canMove(entry) || entry.session.id !== dragging.current.id) return
         e.preventDefault()
         setDropKey('')
-        if (sectionKey(entry) !== key) { setDialog({ mode: 'move', entry, group: projects.get(key) }); return }
-        const items = displaySlots(pinned ? allPins : all, groups)
-        const next = moveWithinGroup(meta, items, groups.get(key), entry, target, target && dropAfter(e), pinned ? 'pinOrder' : 'order')
+        if (dragging.current.section !== key) {
+          if (scoped) {
+            const targets = new Set(links?.[entry.key])
+            targets.add(key)
+            saveLinks(entry.key,[...targets])
+            toast('已添加到当前工作区的文件夹，原项目保持不变')
+          } else setDialog({ mode: 'move', entry, group: projects.get(key) })
+          return
+        }
+        const sections = pinned ? pinGroups : groups
+        const items = displaySlots(pinned ? allPins : all, sections)
+        const next = moveWithinGroup(meta, items, sections.get(key), entry, target, target && dropAfter(e), pinned ? 'pinOrder' : 'order')
         if (!next) return
-        patch({ meta: next, [pinned ? 'pinSortBy' : 'sortBy']: 'custom' })
+        patch({ meta: next, [pinned ? 'pinSortBy' : 'sortBy']: 'custom', ...(!pinned && manualFolders()) })
         if ((pinned ? pinSortBy : sortBy) !== 'custom') toast(`${pinned ? '置顶对话' : '对话'}已切换为手动排序`)
       },
     }
   }
   function renderRow(item) {
-    const row = item.match ? item.entry : item
+    const {shortcut} = item
+    const row = item.match || shortcut ? item.entry : item
     if (row.heading) return <div className="on-result-heading" data-near={row.near}>{row.heading}<span>{row.size}</span></div>
     if (row.next) return <button className={`on-result-more${cursor === row.key ? ' cursor' : ''}`} onClick={() => moreResults(row)}>
       <ChevronDown/>搜索更多{row.label}<span>剩余 {row.remaining}</span></button>
     if (row.hit) return <BodyResult entry={row.entry} hit={row.hit} title={entryTitle(row.entry) || sessionTitle(row.entry.session)} text={text}
-      sourceLabel={sourceLabels.get(row.entry.session.source || 'omp')}
-      time={relativeTime(row.hit.timestamp, now)} cursor={cursor === row.key} active={row.entry.session.id === activeId}
-      onClick={() => choose(row.entry, row.hit)} onContextMenu={e => showMenu(e, { entry: row.entry })} />
+      sourceLabel={scoped && !inSpace(row.entry) ? '区外' : sourceLabels.get(row.entry.session.source || 'omp')}
+      time={relativeTime(row.hit.timestamp, now)} cursor={cursor === row.key} active={selectedKey === item.key}
+      onClick={() => choose(row.entry, row.hit, item.key)} onContextMenu={e => showMenu(e, { entry: row.entry })} />
     if (row.hint) return <div className="on-hermes-hint" title={row.hint}>{row.hint}</div>
     if (row.back) return <button className="on-hermes-back" title="返回全部项目" onClick={() => {enter(null);scroll.current.scrollTop=0}}><ArrowLeft/><span>{row.name}</span></button>
     if (row.more) return <button className="on-more" onClick={() => patch({ expanded: { ...expanded, [row.more]: !expanded[row.more] } })}>
       {expanded[row.more] ? '收起' : agyView ? `显示其余 ${row.size - (row.limit || previewLimit)} 项` : `查看全部 ${row.size} 个对话`}</button>
     if (!row.session) {
       const pinned = row.key === 'pinned'
-      const Arrow = closed[row.key] ? ChevronRight : ChevronDown
-      const toggle = () => patch({ closed: { ...closed, [row.key]: !closed[row.key] } })
-      const actions = row.cwd || (source === 'omp' && row.projectId) || canEnterProject(row) ? e => showMenu(e, { group: row }) : undefined
-      return <div className={`on-group${dropKey === row.key ? ' drop' : ''}`} data-project-id={row.projectId} {...folderProps(row)} {...dropProps(row.key)} onContextMenu={actions}>
-        <button className="on-toggle" title={row.title || row.cwd || row.name} aria-expanded={!closed[row.key]} onClick={toggle}><Arrow /></button>
+      const folded = closed[item.key] ?? (shortcut === 'project')
+      const Arrow = folded ? ChevronRight : ChevronDown
+      const toggle = () => patch({ closed: { ...closed, [item.key]: !folded } })
+      const actions = row.cwd || (source === 'omp' && row.projectId) || (row.agy && !row.standalone && projects.has(row.key)) || canEnterProject(row) ? e => showMenu(e, { group: row, shortcut }) : undefined
+      const drag = shortcut === 'project' ? pinnedFolderProps(item) : shortcut ? {} : {...folderProps(row), ...dropProps(row.key)}
+      const drop = dropKey === item.key ? ' drop' : dropKey === `before:${item.key}` ? ' drop-before' : dropKey === `after:${item.key}` ? ' drop-after' : ''
+      return <div className={`on-group${drop}`} data-project-id={row.projectId} {...drag} onContextMenu={actions}>
+        <button className="on-toggle" title={row.title || row.cwd || row.name} aria-expanded={!folded} onClick={toggle}><Arrow /></button>
         {row.cwd ? <IconButton title={`打开 ${row.cwd}`} icon={Folder} onClick={() => pathAction(row.cwd, 'open')} /> : pinned ? <Pin /> : <Folder />}
-        <button className="on-name" title={row.title || row.cwd || row.name} aria-expanded={!closed[row.key]} onClick={toggle}>{row.projectId ? row.name : row.title || row.name}</button>
-        {(closed[row.key] || (row.size > previewLimit && !expanded[row.key])) && <Activity state={row}/>}
+        <button className="on-name" title={row.title || row.cwd || row.name} aria-expanded={!folded} onClick={toggle}>{row.projectId ? row.name : row.title || row.name}</button>
+        {(folded || (row.size > previewLimit && !expanded[item.key])) && <Activity state={row}/>}
         <span className="on-count">{row.size}</span>
-        {pinned && <IconButton title={`置顶排序方式 · ${sortLabels[pinSortBy]}`} icon={SlidersHorizontal} aria-haspopup="menu" aria-expanded={menu?.view === 'pins'} onClick={e => showView(e, 'pins')} />}
+        {pinned && !!pins.length && <IconButton title={`置顶排序方式 · ${sortLabels[pinSortBy]}`} icon={SlidersHorizontal} aria-haspopup="menu" aria-expanded={menu?.view === 'pins'} onClick={e => showView(e, 'pins')} />}
         {actions && <div className="on-actions"><IconButton title="项目操作" icon={Ellipsis} onClick={actions} />
           {source === 'omp' && <IconButton title={`新建 ${sourceLabel} 对话`} icon={Plus} onClick={() => createSession(row)} />}</div>}
       </div>
     }
-    const { session, data, busy, project, unread, waiting, error } = row
+    const { session, data, project, error } = row
+    const outside = text && scoped && !inSpace(row)
     const origin = session.source || 'omp'
     const own = origin === source
-    const nested = !text && !archive && (agyView ? groupBy !== 'none' && !project.standalone && !data.pinned : groupBy !== 'none' || sectionKey(row) === 'pinned')
-    const sort = sectionKey(row) === 'pinned' && separatePins ? pinSortBy : sortBy
+    const directPin = item.path === 'pin:'
+    const nested = !text && !archive && !directPin && groupBy !== 'none' && !project.standalone && (shortcut || shownProjects.has(project.key))
+    const sort = directPin ? pinSortBy : sortBy
     const timestamp = sort === 'last_user_prompt' ? row.lastPrompt : sort === 'created' ? session.created : row.updated
     const clock = sort === 'last_user_prompt' ? '最新提示词' : sort === 'created' ? '创建时间' : '最近更新'
-    const line = lines.get(row)
+    const line = lines.get(item)
     const family = text ? undefined : families.get(row)
     const running = family && family.filter(member => member.fuseActive).length
-    const label = family && `${line ? '收起' : '展开'} Fuse · ${family.length} 位二级指挥官${running ? `，${running} 位运行中` : ''}`
-    const selected = session.id === activeId || (!line && family?.includes(active))
-    const status = waiting ? '待处理' : busy ? '运行中' : error ? '失败' : unread ? '未读' : ''
-    const title = entryTitle(row) || sessionTitle(session)
-    const drop = dropKey === `before:${row.key}` ? ' drop-before' : dropKey === `after:${row.key}` ? ' drop-after' : ''
+    const familyId = family && familyKey(item, row)
+    const label = family && `${line ? '收起' : '展开'} Fuse · ${family.length} 位二级指挥官，${running ? `${running} 位运行中` : '无运行中的任务，保留会话供复用'}`
+    const selected = item.key === selectedKey
+    const status = sessionStatus(row)
+    const title = chatTitle(row)
+    const drop = dropKey === `before:${item.key}` ? ' drop-before' : dropKey === `after:${item.key}` ? ' drop-after' : ''
     return <div className={`on-session${nested ? ' nested' : ''}${selected ? ' active' : ''}${text && cursor === item.key ? ' cursor' : ''}${drop}`} draggable={own && !hermes}
       data-near={item.match ? 'title' : undefined}
-      data-fuse={line} data-source={origin} onDragStart={own && !hermes ? e => startDrag(e, row, title) : undefined} onDragEnd={stopDrag}
-      {...dropProps(sectionKey(row), row.root || row)} onContextMenu={e => showMenu(e, { entry: row })}>
+      data-fuse={line} data-source={origin} onDragStart={own && !hermes ? e => startDrag(e, row, title, item.path) : undefined} onDragEnd={stopDrag}
+      {...(!shortcut || directPin ? dropProps(directPin ? 'pinned' : sectionKey(row), row.root || row) : {})} onContextMenu={e => showMenu(e, { entry: row, shortcut })}>
       {line && <i className="on-fuse-line" aria-hidden="true"/>}
       {family && <button type="button" className="on-fuse-toggle" title={label} aria-label={label} aria-expanded={!!line}
-        data-running={running > 0 || undefined} onClick={() => toggleFamily(row.sid)}>
+        data-running={running > 0 || undefined} onClick={() => toggleFamily(familyId)}>
         {line ? <ChevronDown/> : <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5H5a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2M8 5l3 3-3 3"/></svg>}
       </button>}
-      <button className="on-open" title={[text && sourceLabels.get(origin), title, status, error, row.preview, project.name, session.cwd, timestamp && `${clock} · ${new Date(timestamp).toLocaleString()}`].filter(Boolean).join('\n')}
-        aria-current={session.id === activeId ? 'page' : undefined} onClick={() => choose(row)}>
-        {text && <small className="on-result-source">{sourceLabels.get(origin)}</small>}
+      <button className="on-open" title={[text && sourceLabels.get(origin), title, status, error, row.preview, project.name, session.cwd,
+        origin === 'omp' && data.pinned && pinDescription(pinScopeFor(baseLayout,row.key),spaces),
+        timestamp && `${clock} · ${new Date(timestamp).toLocaleString()}`].filter(Boolean).join('\n')}
+        aria-current={selected ? 'page' : undefined} onClick={() => shortcut ? chooseShortcut(row,item.key) : choose(row,undefined,item.key)}>
+        {text && <small className="on-result-source">{outside ? '区外' : sourceLabels.get(origin)}</small>}
         <Activity state={row}/>
         {session.held ? <LockKeyhole title="由外部会话占用" /> : text && data.archived ? <Archive /> : null}
         {session.parent && <GitFork aria-label="分支会话"/>}
-        <span>{text ? highlighted(title, text, false, item.match) : title}</span>{unread && error && <i className="os-unread" aria-label="有未读回复"/>}
+        <span>{text ? highlighted(title, text, false, item.match) : title}</span>
         <time>{status || relativeTime(timestamp, now)}</time>
       </button>
-      {own && <div className="on-actions"><IconButton title="对话操作" icon={Ellipsis} onClick={e => showMenu(e, { entry: row })} /></div>}
+      {own && <div className="on-actions"><IconButton title="对话操作" icon={Ellipsis} onClick={e => showMenu(e, { entry: row, shortcut })} /></div>}
     </div>
   }
-  const unread = useMemo(() => [...entries.values()].filter(e => e.unread && (e.session.source || 'omp') === source && e.session.id !== activeId && !hiddenSession(e))
-    .sort(sidebarCompare('last_updated')), [entries, source, activeId])
+  const unread = useMemo(() => [...entries.values()].filter(e => inSpace(e) && e.unread && !e.fuseLink?.archived && (e.session.source || 'omp') === source && e.session.id !== activeId && !hiddenSession(e))
+    .sort(sidebarCompare('last_updated')), [entries, source, activeId, index])
   const deleting = dialog?.mode === 'delete' && entries.get(dialog.entry.session.id)
   const firstRow = rows.find(row => (row.cwd || row.project?.cwd || row.entry) && (!crossSource || ((row.entry || row).session.source || 'omp') === source))
   const first = firstRow?.entry || firstRow
-  const preferred = source !== 'omp' ? null : active?.project.cwd && active.session.source === source ? active.project : first?.project || first
+  const preferred = source !== 'omp' ? null : active?.project.cwd && active.session.source === source && inSpace(active) ? active.project : first?.project || first
   const current = hiddenProjects[preferred?.key] ? null : preferred
   async function reload() {
     setRefreshing(true)
@@ -1268,7 +1718,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
     const folder = rowFolder(row)
     return folder?.key === key || folder?.chain?.includes(key)
   }
-  let insertAt = -1, hint = '拖到中央嵌套，上下边缘排序'
+  let insertAt = -1, hint = scoped ? '拖到同级边缘排序，编辑上级可更改真实归属' : '拖到中央嵌套，上下边缘排序'
   if (placement) {
     const {target, parent, zone, from} = placement
     const path = parent?.title || parent?.name || '顶层'
@@ -1300,10 +1750,19 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
           <Search />{standalone && (scope === 'all' ? '全部' : '当前')}{mode !== 'both' && (mode === 'title' ? '标题' : '正文')}<ChevronDown />
         </button>
         <input ref={input} aria-label="搜索对话" placeholder={searchModes[mode]} value={query}
-        onChange={e => { setQuery(e.target.value); setCursor(null) }} onKeyDown={searchKey} />
+        onChange={e => {
+          if (!text && e.target.value.trim() && spaces.length && source === 'omp') beforeSearch.current = scroll.current.scrollTop
+          setQuery(e.target.value); setCursor(null)
+        }} onKeyDown={searchKey} />
         {query ? <IconButton icon={X} title="清空搜索" onClick={() => { setQuery(''); input.current.focus() }} /> : <kbd>Ctrl K</kbd>}</div>
       <div className="on-source">{sources.map(([value, label]) =>
         <button key={value} title={value === 'omp-legacy' ? '原版 OMP · 只读' : value === 'hermes' ? 'Hermes · 只读' : label} aria-pressed={source === value} onClick={() => chooseSource(value)}>{label}</button>)}</div>
+      {source === 'omp' && <SpaceBar spaces={spaces} activeId={spaceId} stats={index.stats} collapsed={!!saved.spacesCollapsed}
+        onCollapse={value => patch({spacesCollapsed:value})} onSelect={id => switchSpace(id)} onCreate={fields => createSpace(fields)}
+        onEdit={(id,fields) => patch({spaces:spaces.map(s => s.id === id ? {...s,...fields} : s)})}
+        onCopy={copySpace} onDelete={removeSpace} onManage={id => setSpaceAction({mode:'manage',id})}
+        onOrder={ids => {const byId = new Map(spaces.map(s => [s.id,s])); patch({spaces:ids.map(id => byId.get(id))})}}
+        onDropItem={dropInSpace}/>}
     </div>
     <div className="on-section">
       {source === 'omp' && <div className="on-project-bar">
@@ -1320,9 +1779,10 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       </div>}
       <button className="on-group-mode" title={`分组方式 · ${groupHints[groupBy]}`} aria-haspopup="menu" aria-expanded={menu?.view === 'group'}
         onMouseDown={preserveSearch} onClick={e => showView(e, 'group')}>{groupLabels[groupBy]}<ChevronDown /></button>
+      {text && scoped && <button className="on-search-space" title="切换工作区搜索范围" onClick={() => setSearchSpace(localSearch ? 'all' : 'current')}>{localSearch ? '本区' : '全区'}</button>}
       {text && <span title="搜索结果">{count}</span>}
       {!!unread.length && <button className="os-next" title="打开下一条未读对话" onClick={() => choose(unread[0])}>{unread.length} 未读</button>}
-      {loading && <LoaderCircle className="on-spin" aria-label={loading} />}
+      {loading && <BusyDots aria-label={loading} />}
       <button className="on-icon on-sort" title={`排序方式 · ${sortLabels[sortBy]}`} aria-label="排序方式" aria-haspopup="menu"
         aria-expanded={menu?.view === 'sort'} onMouseDown={preserveSearch} onClick={e => showView(e, 'sort')}><ArrowDownWideNarrow /></button>
       <button className={`on-icon on-view${filterActive ? ' filtered' : ''}`} title={filterActive ? '筛选器 · 已启用' : '筛选器'} aria-label="筛选器" aria-haspopup="menu"
@@ -1342,23 +1802,50 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
         scrollAtEdge(e.clientY)
       }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget)) clearPlacement() }}>
       <div style={{ height: virtual.getTotalSize(), position: 'relative' }}>
-        {insertAt >= 0 && <div className="on-insertion" style={{top:insertAt * rowHeight, left:12 + Math.min(60, 12*((placement.parent?.depth ?? (placement.parent ? 0 : -1))+1))}}/>}
-        {virtual.getVirtualItems().map(item => <div key={item.key} className={`on-row${dragSource && belongs(rows[item.index], dragSource) ? ' on-dragged' : ''}`} style={{ transform: `translateY(${item.start}px)`, height: item.size,
-          paddingInlineStart:groupBy !== 'none' && !text && !archive ? Math.min(60, 12*(rows[item.index].depth ?? rows[item.index].project?.depth ?? 0)) : 0 }}>{renderRow(rows[item.index])}</div>)}
+        {insertAt >= 0 && <div className="on-insertion" style={{top:virtual.getTotalSize() - (rows.length-insertAt)*rowHeight, left:12 + Math.min(60, 12*((placement.parent?.depth ?? (placement.parent ? 0 : -1))+1))}}/>}
+        {virtual.getVirtualItems().map(item => {
+          const row = rows[item.index]
+          const boundary = boundaries?.get(item.index)
+          const transform = `translateY(${item.start}px)`
+          if (row === recentSlot) return <div key={item.key} ref={virtual.measureElement} data-index={item.index}
+            className="on-recent-slot" style={{transform}} data-boundary={boundary}>
+            {boundary && <i role="separator" className="on-pin-divider"/>}
+            <RecentChats key={spaceId} entries={recentEntries} settings={recentSettings} now={now} activeId={selectedKey === recentSlot.key ? activeId : null}
+              patch={changes => patch({recentChats:{...saved.recentChats,...changes}})} viewportHeight={virtual.scrollRect?.height || 0}
+              onSelect={entry => chooseShortcut(entry,recentSlot.key)} onMenu={(e,entry) => showMenu(e,{entry,shortcut:'recent'})}
+              Activity={Activity} relativeTime={relativeTime} titleOf={chatTitle} statusOf={sessionStatus}/>
+          </div>
+          const style = {transform,height:item.size}
+          const depth = row.depth ?? shownProjects.get(row.project?.key)?.depth ?? 0
+          if (depth && groupBy !== 'none' && !text && !archive) style['--tree-depth'] = Math.min(5, depth)
+          return <div key={item.key} data-shortcut={row.path?.startsWith('link:') ? undefined : row.shortcut}
+            data-boundary={boundary} data-end={boundaries?.has(item.index+1) || undefined}
+            className={`on-row${location?.key === item.key ? ' on-located' : ''}${dragSource && belongs(row, dragSource) ? ' on-dragged' : ''}`} style={style}>
+            {boundary && <i role="separator" className="on-pin-divider"/>}{renderRow(row)}</div>
+        })}
       </div>
       {!rows.length && !searchError && <div className="on-empty">{loading ? `${loading}…` : text || filter || filtered ? '没有匹配的对话' : archive ? '还没有已归档的对话' : hermes ? '没有 Hermes 历史对话' : source === 'agy' ? '没有 Antigravity 历史对话' : '还没有对话'}
-        {filter ? <button onClick={() => setFilter('')}>清除状态筛选</button> : filtered ? <button onClick={() => patch({ filters: defaultFilters })}>重置筛选器</button> : !text && !archive && source === 'omp' && <button onClick={addProject}><FolderPlus />添加目录</button>}</div>}
+        {filter ? <button onClick={() => setFilter('')}>清除状态筛选</button> : filtered ? <button onClick={() => patch({ filters: defaultFilters })}>重置筛选器</button> : !text && !archive && source === 'omp' && (currentSpace ? <button onClick={() => setSpaceAction({mode:'manage',id:spaceId})}><FolderPlus/>添加项目或对话</button> : <button onClick={addProject}><FolderPlus />添加目录</button>)}</div>}
     </div>
     <footer className="on-footer">{!hermes && <button aria-pressed={archive && !text} onClick={() => { setQuery(''); setArchive(!archive) }}><Archive />已归档{archived > 0 && <span>{archived}</span>}</button>}
-      <IconButton icon={RefreshCw} title="刷新会话" disabled={refreshing} onClick={reload} /><IconButton icon={Settings} title="设置" onClick={onSettings} /></footer>
+      <IconButton icon={refreshing ? BusyDots : RefreshCw} title="刷新会话" disabled={refreshing} onClick={reload} /><IconButton icon={Settings} title="设置" onClick={onSettings} /></footer>
     {menu && <Menu menu={menu} close={() => setMenu(null)} items={menu.view ? null : menuItems(menu).filter(Boolean)}>
       {menu.view === 'search' ? <>
         <Choices title="搜索范围" labels={searchModes} value={mode} onChange={searchMode => changeSearch({ searchMode })} />
-        {standalone && <Choices title="搜索来源" labels={searchScopes} value={scope} onChange={searchScope => changeSearch({ searchScope })} />}
+          {scoped && <Choices title="工作区范围" labels={spaceScopes} value={searchSpace} onChange={value => {setSearchSpace(value); setMenu(null); input.current.focus()}}/>}
+          {standalone && !localSearch && <Choices title="搜索来源" labels={searchScopes} value={scope} onChange={searchScope => changeSearch({ searchScope })} />}
       </>
         : menu.view && <ViewMenu view={menu.view} close={() => setMenu(null)} layout={{...layout,source,sortBy}} patch={patch}
         {...{archive, setArchive, filter, setFilter, filtered, changeSort}} />}
     </Menu>}
+    {spaceAction && index && (spaceAction.mode === 'links' ?
+      <SpaceLinks entry={spaceAction.entry} folders={[...shownProjects.values()].filter(p => index.items.has(p.key) && !hiddenProjects[p.key])}
+        links={links?.[spaceAction.key]} onClose={() => setSpaceAction(null)} onSave={keys => {
+          saveLinks(spaceAction.key,keys)
+          setSpaceAction(null)
+        }}/> :
+      <SpaceMembers spaces={spaces} activeId={spaceId} items={spaceItems} action={spaceAction}
+        onSave={next => { patch({spaces:next}); setSpaceAction(null) }} onClose={() => setSpaceAction(null)}/>)}
     {dialog?.mode === 'project' ? <ProjectDialog projects={catalog} dialog={{...dialog,standalone,
       directories:[...catalog.values()].filter(p=>!p.projectId && p.listed && p.cwd && !hiddenProjects[p.key] && p.key!==dialog.adopt?.key)}}
       save={saveProject} close={() => setDialog(null)}/>

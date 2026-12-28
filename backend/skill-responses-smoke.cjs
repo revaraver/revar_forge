@@ -9,6 +9,7 @@ const {setTimeout:delay} = require('node:timers/promises')
 
 const pkg = path.resolve(process.env.FORGE_UPDATE_SMOKE_ROOT || path.join(__dirname,'../revar_forge'))
 const question = '能提取视频的文字稿吗，看看有没有 skill'
+const personal = 'PERSONAL_INSTRUCTIONS_8231', scoped = 'SCOPE_INSTRUCTIONS_5042'
 const skillName = 'demo-transcriber'
 const description = ['Transcribe local audio and video files.', 'Extract speech as a timestamped transcript.']
 const sentinel = 'ASR_PRIVATE_BODY_7921', history = 'AGY_SUMMARY_4235', tail = 'AGY_RECENT_6512'
@@ -26,7 +27,8 @@ function profile(base,port) {
   const runtime = require(path.join(pkg,'backend/engine.cjs')).activate()
   const {agent,work} = runtime
   const dirs = {work:path.join(base,'工作区'), image:path.join(base,'images'), video:path.join(base,'video'), audio:path.join(base,'audio')}
-  fs.writeFileSync(path.join(runtime.dataDir,'scopes.json'),JSON.stringify({global:{pluginDirs:dirs},projects:{},sessions:{},templates:[]}))
+  fs.writeFileSync(path.join(agent,'APPEND_SYSTEM.md'),personal)
+  fs.writeFileSync(path.join(runtime.dataDir,'scopes.json'),JSON.stringify({global:{pluginDirs:dirs,instructions:scoped},projects:{},sessions:{},templates:[]}))
   process.env.FORGE_PRIVATE_TEST_VALUE = 'PRIVATE_TEST_VALUE_7819'
   process.chdir(work)
   const ref = `demo-local/${model}`
@@ -65,6 +67,8 @@ function check(body,resume,{agent,dataDir,dirs}) {
   for(const marker of [history,tail]) assert.equal(input.includes(marker),resume,marker)
   const {instructions} = body
   assert.equal(typeof instructions,'string')
+  for(const rule of [personal,scoped])assert.equal(instructions.split(rule).length-1,1,rule)
+  assert(instructions.indexOf(personal)<instructions.indexOf(scoped))
   const blocks = [...instructions.matchAll(/<forge-environment>([\s\S]*?)<\/forge-environment>/g)]
   assert.equal(blocks.length,1,'Forge environment block count')
   const {version,forgeBase} = require(path.join(pkg,'package.json'))

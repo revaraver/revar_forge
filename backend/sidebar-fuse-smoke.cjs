@@ -100,6 +100,7 @@ async function exercise(page) {
       document.querySelectorAll('.forge-nav .on-session[data-fuse]').length === 3
   }, titles)
   const expandedRows = await readRows(page)
+  assert.deepEqual(await nav.locator('.on-session[data-fuse="middle"] time, .on-session[data-fuse="last"] time').allTextContents(), ['已完成','已完成'])
   const initialLeft = checkLayout(expandedRows, collapsedLeft)
   const captain = expandedRows.find(row => row.title === oneTitle)
   console.log(`Root x: ${collapsedLeft} -> ${initialLeft}, captain connector gap: ${captain.titleLeft - captain.lines[0].right}px`)
@@ -120,7 +121,9 @@ async function exercise(page) {
   }, titles)
 
   await nav.locator('.on-session').filter({ has: page.getByText(rootTitle, { exact: true }) }).locator('.on-open').click({ button: 'right' })
-  await page.getByRole('menuitem', { name: '取消置顶', exact: true }).click()
+  await page.getByRole('menuitem', { name: '置顶范围', exact: true }).click()
+  const pinMenu = page.getByRole('menu', { name: '置顶范围', exact: true })
+  await pinMenu.getByRole('menuitem', { name: '取消全局置顶', exact: true }).click()
   await page.waitForFunction(expected => {
     const names = [...document.querySelectorAll('.forge-nav .on-session .on-open > span')].map(span => span.textContent.trim())
     return !document.querySelector('.forge-nav .on-group') && names.length === expected.length &&
@@ -138,6 +141,29 @@ async function exercise(page) {
   await toggle.waitFor()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
   assert.deepEqual((await readRows(page)).map(row => row.title), [otherTitle, rootTitle])
+  await toggle.click()
+  async function change(title,action) {
+    await nav.locator('.on-session').filter({has:page.getByText(title,{exact:true})}).locator('.on-open').click({button:'right'})
+    await page.getByRole('menuitem',{name:action,exact:true}).click()
+    await nav.getByText(title,{exact:true}).waitFor({state:'hidden'})
+  }
+  await change(oneTitle,'归档')
+  assert.deepEqual((await readRows(page)).map(row=>row.title),[otherTitle,rootTitle,twoTitle])
+  await change(twoTitle,'归档')
+  await toggle.waitFor({state:'detached'})
+  const archive=nav.locator('.on-footer button[aria-pressed]')
+  await page.reload()
+  await archive.filter({hasText:'2'}).waitFor()
+  assert.deepEqual((await readRows(page)).map(row=>row.title),[otherTitle,rootTitle])
+  await archive.click()
+  await nav.getByText(oneTitle,{exact:true}).waitFor()
+  assert.deepEqual((await readRows(page)).map(row=>row.title).sort(),[oneTitle,twoTitle])
+  await change(oneTitle,'取消归档')
+  await archive.click()
+  await toggle.waitFor()
+  if(await toggle.getAttribute('aria-expanded')==='false')await toggle.click()
+  await nav.getByText(oneTitle,{exact:true}).waitFor()
+  assert.deepEqual((await readRows(page)).map(row=>row.title),[otherTitle,rootTitle,oneTitle])
 }
 
 async function test() {

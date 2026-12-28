@@ -6,7 +6,7 @@ const { buildSync } = require('esbuild')
 const bundle = buildSync({
   entryPoints: [require.resolve('../src/Compactions.jsx')],
   platform: 'node', format: 'cjs', bundle: true, write: false,
-  loader: { '.css': 'empty' }, external: ['react', 'lucide-react']
+  loader: { '.css': 'empty', '.png': 'dataurl' }, external: ['react', 'lucide-react']
 })
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(loaded, loaded.exports, require)

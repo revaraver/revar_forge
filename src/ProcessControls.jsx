@@ -1,6 +1,7 @@
 import {confirmAction} from './confirmAction.js'
 import React,{useEffect,useState} from 'react'
 import {Power,RefreshCw,RotateCw} from 'lucide-react'
+import BusyDots from './BusyDots.jsx'
 import {restoreQueueDraft} from './commandDrafts.js'
 
 const labels={stop:'停止任务',close:'关闭进程并解锁',restart:'重启会话进程'}
@@ -102,7 +103,7 @@ export function DesktopControls({data,toast}){
       {confirmReload?<div className="pf-process-actions">
         <button className="minor" onClick={()=>askReload(false)}>取消</button>
         <button autoFocus className="minor" disabled={disabled} onClick={()=>act('reload')}>确认重载</button>
-      </div>:<button className="minor" disabled={disabled} onClick={()=>act('reload')}><RefreshCw className={waiting==='reload'?'spin':''} size={14}/>{waiting==='reload'?'正在重新加载…':'重新加载窗口'}</button>}
+      </div>:<button className="minor" disabled={disabled} onClick={()=>act('reload')}>{waiting==='reload'?<BusyDots size={14}/>:<RefreshCw size={14}/>}{waiting==='reload'?'正在重新加载…':'重新加载窗口'}</button>}
     </div>
     <div className="pf-row"><div><strong>桌面端</strong><p>重启界面和桌面主进程。后台任务、终端和会话继续运行，后台代码保持不变。</p></div>
       <div className="pf-process-actions"><button className="minor" disabled={disabled} onClick={()=>act('restart')}><RotateCw size={14}/>重启桌面端</button>

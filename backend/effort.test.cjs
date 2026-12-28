@@ -1,7 +1,14 @@
 'use strict'
 const test=require('node:test'), assert=require('node:assert/strict')
-const {applyEffort,applyAuxiliaryEffort,checkLevel,withDepths}=require('./effort.mjs')
+const {applyEffort,applyAuxiliaryEffort,checkLevel,withDepths,delegatedLevel}=require('./effort.mjs')
 const model={provider:'magpie',id:'group/astra',api:'openai-responses',reasoning:true,thinking:{efforts:['high','max']}}
+
+test('上级漏填时按目标模型可用档位选固定强度，不依赖目录顺序',()=>{
+  assert.equal(delegatedLevel({...model,thinking:['high','medium','low']}),'medium')
+  assert.equal(delegatedLevel({...model,thinking:{efforts:['high','low']}}),'low')
+  assert.equal(delegatedLevel(model),'high')
+  assert.equal(delegatedLevel({reasoning:false}),'off')
+})
 
 test('网关档位依赖请求协议，未公布的档位不可选',()=>{
   const row={reasoning_levels:['high','max','ultra','persistent'],efforts:['high','max']}
