@@ -111,6 +111,7 @@ module.exports = async function(worker, broadcast, recordContext) {
         const req = waiting.get(msg.seq);
         if (!req) return;
         if (req.sid !== msg.sid || req.sid !== worker.sid) req.reject(Error('当前会话已切换'));
+        else if (msg.started && req.started) req.started(msg.started);
         else if (msg.error) req.reject(Error(msg.error));
         else req.resolve(msg.value);
         return;
@@ -135,15 +136,17 @@ module.exports = async function(worker, broadcast, recordContext) {
   server.listen(pipe);
   await once(server, 'listening');
 
-  async function request(type, id) {
+  async function request(type, id, started = undefined) {
     if (!connection?.writable) throw Error('OMP 会话通道尚未连接');
     const pending = Promise.withResolvers(), n = ++seq, sid = worker.sid;
-    waiting.set(n, {sid, ...pending});
+    waiting.set(n, {sid, ...pending, started});
     const timeout = type === 'jobOutput' ? '读取后台任务输出超时' :
       type === 'childQueue' ? '未收到子代理队列回执，请先核对队列和聊天记录，勿重复发送' :
       type === 'chatReply' ? '无法确认回送结果已送达，请凭回执查询' :
       type === 'chatMessage' ? '无法确认消息已送达，请核对目标，勿重复发送' : type === 'catalog' ? '等待 OMP 模型目录超时' : type === 'cancel' ? '等待任务停止超时' : '读取上下文统计超时';
-    const timer = setTimeout(() => pending.reject(Error(type==='generateTitle'?'等待命名模型超时':timeout)), type === 'mcpSnapshot' ? 1500 : type === 'generateTitle' ? 26000 : type === 'cancel' ? 5000 : 15000);
+    // Task approval and execution can outlive an individual status/wait call.
+    // The session pipe owns the pending request and rejects it on disconnect.
+    const timer = type === 'chatTask' ? undefined : setTimeout(() => pending.reject(Error(type==='generateTitle'?'等待命名模型超时':timeout)), type === 'mcpSnapshot' ? 1500 : type === 'generateTitle' ? 26000 : type === 'cancel' ? 5000 : 15000);
     try {
       connection.write(JSON.stringify({type, seq:n, id, sid}) + '\n');
       return await pending.promise;
@@ -183,6 +186,7 @@ module.exports = async function(worker, broadcast, recordContext) {
     report(items) { return request('fuseReport', items); },
     childQueue(item) { return request('childQueue', item); },
     chatMessage(item) { return request('chatMessage', item); },
+    chatTask(item,started) { return request('chatTask', item, started); },
     chatReply(item) { return request('chatReply', item); },
     generateTitle(item) { return request('generateTitle',item); },
     cancelTitle() { return request('cancelTitle'); },

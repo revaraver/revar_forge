@@ -298,25 +298,31 @@ function* chains(db, cols, target, messages, eligible) {
   }
 }
 
+const byMessage = (a,b) => (b.messageAt || b.created) - (a.messageAt || a.created)
+
 function summary(chain, messages) {
-  let first, last, title = '', cwd = ''
+  let first, last, reply, title = '', cwd = ''
   for (const row of chain) {
     title = clean(row.title) || title
     cwd = clean(row.cwd) || cwd
     first ??= messages.first(row.id, 'user')
   }
-  if (first) {
-    for (let i = chain.length - 1; i >= 0 && !last; i--) last = messages.last(chain[i].id, 'user')
-  } else {
+  for (let i = chain.length - 1; i >= 0 && ((!last && first) || !reply); i--) {
+    if (first) last ??= messages.last(chain[i].id, 'user')
+    reply ??= messages.last(chain[i].id, 'assistant')
+  }
+  if (!first) {
     for (const row of chain) first ??= messages.first(row.id, 'assistant')
     if (!first) return null
   }
   const preview = first.text.replace(/\s+/g, ' ').slice(0, 120).replace(/[\uD800-\uDBFF]$/, '')
   const created = millis(chain[0].started_at) || first.time
-  const lastPrompt = last?.time || created
+  const lastPrompt = last?.time || 0
+  const updated = Math.max(created, lastPrompt, messages.activity(chain.at(-1)))
+  const messageAt = Math.max(lastPrompt, reply?.time || 0) || (created ? 0 : updated)
   return {
     source:'hermes', id:'hermes:' + chain[0].id, title:withoutInternalBlocks(userText(unwrap(title, false))) || preview || '未命名对话',
-    cwd, created, lastPrompt, updated:Math.max(created, lastPrompt, messages.activity(chain.at(-1))), preview
+    cwd, created, lastPrompt, messageAt, updated, preview
   }
 }
 
@@ -453,8 +459,8 @@ function openHermesBatch(home, target) {
       const row = summary(chain, queries)
       if (eligible) for (const segment of chain) segment.readable = !!row
       if (!row) continue
-      const {id,title,updated} = row
-      const record = {id,title,updated,segments:chain.length}
+      const {id,title,updated,created,messageAt} = row
+      const record = {id,title,updated,created,messageAt,segments:chain.length}
       rows.push(record)
       visible.set(id,{chain,record})
     }
@@ -489,7 +495,7 @@ function openHermesBatch(home, target) {
         return {messages, partial:status.partial || !messages.length}
       } finally { db.exec('ROLLBACK') }
     }
-    return {rows:rows.sort((a,b) => b.updated - a.updated), eligibleSegments, read, close:() => db.close()}
+    return {rows:rows.sort(byMessage), eligibleSegments, read, close:() => db.close()}
   } catch (error) { db.close(); throw error }
 }
 
@@ -518,7 +524,7 @@ function query({file, action, id}) {
     }
     db.close()
     db = null
-    rows.sort((a,b) => b.updated - a.updated)
+    rows.sort(byMessage)
     if (prefs) return sidebar(path.dirname(file), rows, prefs, manual)
     return action === 'list' ? rows : empty(action, '未找到可读取的 Hermes 对话。')
   } catch (error) {

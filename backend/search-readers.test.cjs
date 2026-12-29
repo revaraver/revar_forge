@@ -101,11 +101,17 @@ test('原 OMP 一代线性日志保留序号，只有摘要的会话不伪造正
 
 test('AGY 使用侧栏可见集，跳过工具、备忘及原始步号，单独变化的 WAL 会使版本失效',async t => {
   const {dir,readers,db,agy,handles} = fixture(t)
-  const {agyRead} = agy()
+  const {agyRead,agyList} = agy()
   const id = randomUUID(), hidden = randomUUID(), missing = randomUUID(), recovered = randomUUID()
   db('conversation_summaries.db',`
     CREATE TABLE conversation_summaries(conversation_id PRIMARY KEY,title,nesting_depth);
     INSERT INTO conversation_summaries VALUES ('${id}','对话',0),('${hidden}','PRIVATE',1),('${missing}','仅摘要',0),('${recovered}','补回',0);
+    ALTER TABLE conversation_summaries ADD COLUMN last_modified_time;
+    ALTER TABLE conversation_summaries ADD COLUMN last_user_input_time;
+    ALTER TABLE conversation_summaries ADD COLUMN raw_summary;
+    UPDATE conversation_summaries SET last_modified_time='2026-12-24T00:00:00Z' WHERE conversation_id='${missing}';
+    UPDATE conversation_summaries SET last_modified_time='2026-12-29T00:00:00Z',last_user_input_time='2026-12-01T00:00:00Z' WHERE conversation_id='${id}';
+    UPDATE conversation_summaries SET last_modified_time='2026-12-30T00:00:00Z',raw_summary=X'3a020801' WHERE conversation_id='${recovered}';
     CREATE TABLE conversations_fts(conversation_id,chunk_index,user_step_byte_offsets,agent_step_byte_offsets,user_body,agent_body);
     INSERT INTO conversations_fts VALUES ('${recovered}',0,'[[3,0]]',null,'补回内容',null);`)
   fs.mkdirSync(path.join(dir,'conversations'))
@@ -113,6 +119,14 @@ test('AGY 使用侧栏可见集，跳过工具、备忘及原始步号，单独�
   handles.push(raw)
   raw.exec(`PRAGMA journal_mode=WAL; CREATE TABLE steps(idx,step_type,step_payload);
     INSERT INTO steps VALUES(3,14,X'9a0103120171'),(6,12,X'00'),(9,15,X'a201030a0161');`)
+  const summaries = agyList()
+  assert.equal(summaries[0].id,'agy:'+missing)
+  assert.equal(summaries[0].messageAt,Date.parse('2026-12-24T00:00:00Z'))
+  assert.equal(summaries[0].lastPrompt,0)
+  assert.equal(summaries.find(row=>row.id==='agy:'+id).messageAt,Date.parse('2026-12-01T00:00:00Z'))
+  const createdOnly = summaries.find(row=>row.id==='agy:'+recovered)
+  assert.equal(createdOnly.created,1000)
+  assert.equal(createdOnly.messageAt,0)
   const rows = await readers.list('agy')
   assert.deepEqual(rows.map(r=>r.id).sort(),[id,missing,recovered].map(x=>'agy:'+x).sort())
   await assert.rejects(readers.read('agy','agy:'+hidden))
@@ -238,7 +252,9 @@ test('Hermes 旧版无索引数据库依然按会话隔离，坏的多模态正�
     INSERT INTO messages VALUES ('${root}','user','提问',1),('${other}','user','其他会话',2),
       ('${root}','assistant',char(0)||'json:{',3),('${root}','tool','PRIVATE',5);`)
   const rows = await readers.list('hermes')
-  assert.equal(rows[0].updated,5000)
+  assert.equal(rows[0].id,'hermes:'+other)
+  assert.equal(rows[1].updated,5000)
+  assert.equal(rows[1].messageAt,1000)
   assert.deepEqual(await readers.read('hermes',key),{messages:[{role:'user',text:'提问',index:0,timestamp:1000}],partial:true})
   assert.equal((await readers.read('hermes','hermes:'+other)).messages[0].text,'其他会话')
 })

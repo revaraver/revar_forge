@@ -59,6 +59,28 @@ test('active journals override newer SQL rows by session ID, including after a b
   assert.deepEqual((await index.projectRows()).find(r => r.id === 'b'), b.row);
 });
 
+test('消息排序跨越长工具尾部，切换和清空分支不继承旧时间', async t => {
+  const {sessions,cwd,record} = await fixture(t);
+  const index = history.createProjectIndex(sessions);
+  const rows = async () => (await index.projectRows()).map(r => [r.id,r.lastPrompt,r.messageAt]);
+  const line = value => JSON.stringify(value) + '\n';
+  const header = id => line({type:'session',id,cwd,timestamp:'1970-01-01T00:00:00.001Z'});
+  const prompt = (id,timestamp) => line({type:'message',id,parentId:null,message:{role:'user',content:'问题',timestamp}});
+  const a = record('a').row.file, b = record('b').row.file;
+  await fs.mkdir(path.dirname(a),{recursive:true});
+  await fs.writeFile(a,header('a') + prompt('q',100) + line({type:'message',id:'a',parentId:'q',timestamp:'1970-01-01T00:00:00.300Z',
+    message:{role:'assistant',content:'最终回复',stopReason:'stop'}}));
+  await fs.writeFile(b,header('b') + prompt('other',200));
+  await fs.utimes(b,100,2000000000);
+  assert.deepEqual(await rows(),[['a',100,300],['b',200,200]]);
+  await fs.appendFile(a,line({type:'message',id:'tool',parentId:'a',message:{role:'toolResult',timestamp:500,content:'长输出'.repeat(22000)}}));
+  assert.deepEqual(await rows(),[['a',100,300],['b',200,200]]);
+  await fs.appendFile(a,line({type:'model_usage',id:'late',parentId:'tool',activeLeafId:'q'}) + line({type:'title_change',title:'新名'}));
+  assert.deepEqual(await rows(),[['b',200,200],['a',100,100]]);
+  await fs.appendFile(a,line({type:'model_usage',id:'clear',parentId:'late',activeLeafId:null}));
+  assert.deepEqual(await rows(),[['b',200,200],['a',0,0]]);
+});
+
 test('move waits for checkout and checkpoints the new location before refreshing history', async t => {
   const {data, record} = await fixture(t);
   const source = record('a'), destination = record('a', 'new');

@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { buildContinuation, createForgeConversation } = require('./continue-history.cjs')
+const { readMessageTime, messageTimes } = require('./message-clock.mjs')
 
 // Keep the transcript out of renderer IPC. Only the desktop has access to the
 // read-only legacy index. The daemon owns project membership, never the source.
@@ -66,5 +67,8 @@ module.exports = async function copyArchive({call, legacyHistory, hermesHistory,
     const status=await call('refreshConversationStorage')
     if(status.mode!=='sqlite'||!status.primary)throw Error(status.error||'新对话保留在临时目录，主库不可用')
   }
-  return {source:'omp',id,cwd,title,file:created.file,updated:Date.now(),projectId,notice}
+  const clock = {lastPrompt:0,lastReply:0}
+  for (let i = entries.length - 1; i > 0 && (!clock.lastPrompt || !clock.lastReply); i--) readMessageTime(clock, entries[i])
+  return {source:'omp',id,cwd,title,file:created.file,created:Date.parse(entries[0].timestamp),updated:Date.now(),
+    ...messageTimes(clock),projectId,notice}
 }

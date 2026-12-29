@@ -45,6 +45,7 @@ function assemble(stage) {
     (from,to=from,filter)=>fs.cpSync(path.resolve(root,from),path.join(stage,to),{recursive:true,filter})
   for(const file of ['desktop.cjs','preload.cjs','panel-preload.cjs','artwork/brand/revar_forge.ico','src/attachmentPaths.mjs'])copy(file)
   for(const license of ['GoogleSansFlex-OFL.txt','SmileySans-OFL.txt'])copy('src/fonts/'+license,'dist-v2/assets/'+license)
+  copy('src/node_modules/katex/LICENSE','dist-v2/assets/KaTeX-LICENSE.txt')
   const pkg=pack.application(root,stage,copy,publicBuild)
   if(sync && args.includes('--test-ui'))fs.cpSync(path.join(stage,'dist-v2'),path.join(root,'dist-v2'),{recursive:true})
   // Profile sharing reads YAML in the desktop process, also on existing local installs.

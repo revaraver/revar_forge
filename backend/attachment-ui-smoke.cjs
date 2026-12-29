@@ -64,12 +64,13 @@ async function checkVideoRequest(page, { body, urls }, video) {
   assert(sizes.some(([w, h]) => w >= 3 * 160 && h >= 2 * 90 && w > h), `Missing contact sheet: ${JSON.stringify(sizes)}`)
 }
 
-async function checkStorage(page, video, original) {
+async function checkStorage(page, video, original, wav) {
   const runtime = installed ? path.join(process.env.FORGE_DATA, 'runtime') : path.join(process.env.PI_CODING_AGENT_DIR, 'sessions')
-  const encoded = original.toString('base64')
+  const encoded = original.toString('base64'), encodedWav = wav.toString('base64')
   function checkFile(name, bytes) {
     assert.doesNotMatch(name, /\.mp4$/i, `Unexpected video sidecar: ${name}`)
     assert(!bytes.includes(original) && !bytes.includes(encoded), `Original video embedded in ${name}`)
+    assert(!bytes.includes(wav) && !bytes.includes(encodedWav), `Audio copied into ${name}`)
   }
   let foundTurn = false
   for (const entry of fs.readdirSync(runtime, { recursive: true, withFileTypes: true })) {
@@ -445,8 +446,17 @@ async function exercise(page, cwd, files, loopback, projectId) {
   const lastPicture = users.filter({ has: page.locator('.oc-user-media') }).last()
   await checkImageMessage(lastPicture, [jpg], '')
   if (captureDir) await lastPicture.screenshot({ path: path.join(captureDir, 'steer.png') })
-  await page.reload({ timeout: 10000 })
-  await editor.waitFor()
+  async function reopenAtLatest(n) {
+    await page.reload({ timeout: 10000 })
+    await editor.waitFor()
+    // An unfocused window can reopen at the first unread reply. The virtual
+    // timeline mounts the last turn only after navigating back to the bottom.
+    const chat = page.locator('.primary-view')
+    const bottom = chat.getByTitle('回到底部', { exact: true })
+    if (await bottom.isVisible()) await bottom.click()
+    await chat.locator('.oc-assistant').filter({ hasText: answer + n }).waitFor()
+  }
+  await reopenAtLatest(11)
   await checkImageMessage(lastPicture, [jpg], '')
 
   const caption = '请查看排队的方图', edited = '请检查方图的颜色'
@@ -516,10 +526,9 @@ async function exercise(page, cwd, files, loopback, projectId) {
   const workers = await page.evaluate(() => window.forge.call('workers'))
   assert.equal(workers.length, 1)
   await page.evaluate(id => window.forge.call('release', { id }), workers[0].id)
-  await checkStorage(page, video, original)
+  await checkStorage(page, video, original, fs.readFileSync(audio))
   fs.renameSync(video, video + '.offline')
-  await page.reload()
-  await editor.waitFor()
+  await reopenAtLatest(16)
   await checkDropped()
   assert.equal(turns.length, 16, 'Reopening history sent another request')
 }

@@ -8,7 +8,8 @@ import { useElapsedClock } from './chatPaint.js'
 import { ChatMessage, fileBadge } from './ChatMessage.jsx'
 import { collectTurnFileChanges, describeTurnFocus, formatWorkedFor } from './toolSummary.js'
 import { Plan, PlanChip, resultPlan } from './ProgressShelf.jsx'
-import { displayed, elapsed, human, project, stageTimes } from './timelineModel.js'
+import { displayed, elapsed, human, project, stageTimes, stamp } from './timelineModel.js'
+import { isReply } from '../backend/message-clock.mjs'
 import useTimelineWindow from './useTimelineWindow.js'
 import { rowIndex } from './historyPages.mjs'
 import { canForkMessage, rewindBlocked } from './chatRewind.mjs'
@@ -279,7 +280,20 @@ export function useTimeline(props) {
     const parentKey = memberParent.get(target.key)
     return parentKey ? { ...target, key: parentKey, memberKey: target.key } : target
   }, [target, seeking, memberParent])
-  const view = useTimelineWindow(sid, items, windowTarget, setTarget, history, rememberReading)
+  // Capture the boundary once. Later replies and acknowledgements must not move it.
+  const [opening] = useState(() => {
+    const at = props.openingUnread
+    const length = store.messages.length
+    if (at == null) return { length }
+    const index = at ? store.messages.findIndex(m => m?.role === 'assistant' && stamp(m) === at && (m.deferred || isReply(m))) : -1
+    return { length, index: index >= 0 ? index : model.rows.findLast(row => row.timing)?.index }
+  })
+  const unreadKey = useMemo(() => {
+    if (opening.index == null) return
+    return items.find(row => row.index >= opening.index && row.index < opening.length && row.timing)?.key
+  }, [opening, items])
+  const answerKey = tail?.timing && (liveReply || tail.index >= opening.length) && isReply(store.messages[tail.index]) ? tail.key : null
+  const view = useTimelineWindow(sid, items, windowTarget, setTarget, history, rememberReading, opening.index, unreadKey, answerKey)
   const nested = useNestedTail(view, trayKey, tail?.timing ? tail.key : null)
   const pin = (group, open) => setOverrides(old => {
     const next = new Map(old)
@@ -346,7 +360,7 @@ export function useTimeline(props) {
     return () => { window.removeEventListener('keydown', shortcut); window.removeEventListener('forge:rewind', request) }
   }, [rewind, view.scroll, search.input, session.id, refreshing])
   return { ...props, ...view, items, model, liveReply, navigation, show, mode, setMode, search, close, disabled, forkDisabled, selected, setSelected, selectedDiffKey, openDiffReview, setTrayHovered, keyDown, toggle, pin, expanded, trays, turnSummaryAnchor, target,
-    overrides, fold, holdRow, reading, nested, above: nested.above, goToReply: reply && goToReply, seekingReply: !!seeking }
+    overrides, fold, holdRow, reading, unreadKey, nested, above: nested.above, goToReply: reply && goToReply, seekingReply: !!seeking }
 }
 
 function TurnTime({ turn, compact = false }) {
@@ -539,7 +553,7 @@ function Message({ timeline, row, hit, inTray = false, activeInTray = false, foo
   </>
   const duration = !inTray && row.timing && !row.timing.hasWork && !row.timing.live && <TurnTime turn={row.timing}/>
   return <>
-    <ChatMessage message={message} streaming={streaming} animate={animate} footerSlot={footerSlot} actions={actions} duration={duration} active={active} resultMap={row.calls ? model.results : null} openTab={open} selectedDiffKey={timeline.selectedDiffKey} onOpenDiffReview={timeline.openDiffReview} readonly={readonly}
+    <ChatMessage message={message} streaming={streaming} animate={animate} footerSlot={footerSlot} actions={actions} duration={duration} active={active} resultMap={row.calls || message.role === 'toolResult' ? model.results : null} sourceSid={timeline.sid} openTab={open} selectedDiffKey={timeline.selectedDiffKey} onOpenDiffReview={timeline.openDiffReview} readonly={readonly}
       disabled={timeline.forkDisabled || (fork && !eligible)} onFork={fork && message !== original ? () => fork(original) : fork} onInherit={inherit} revealMatch={hit?.field.block}
       liveReply={row === timeline.liveReply} inlineProgress={row === timeline.liveReply && timeline.inlineProgress}
       process={row.step!=null || row.progress || inTray ? {live:row.live, active: inTray ? activeInTray : (row.active || timeline.session.config?.autoFold===false), manual:timeline.overrides.get(row.key)?.open, inTray} : undefined}
@@ -642,6 +656,7 @@ function Unit({ row, timeline, renderCompaction, afterSlot }) {
   return <div className={'ot-unit' + (row.group ? ' ot-child' : '') + (row.progress ? ' ot-progress' : '') + (user ? ' ot-question' : '')} data-unit={row.key} data-group={row.parent?.key} data-running={row.live || undefined} data-located={located || undefined}
     data-process={row.total || row.step != null || undefined} data-answer={row.timing ? true : undefined}
     data-reading-panel={row.total && timeline.expanded.has(row.key) && (row.live || timeline.reading.has(row.key)) || undefined}>
+    {row.key === timeline.unreadKey && <div className="ot-unread" role="separator">以下是未读消息</div>}
     {row.header ? <><Execution row={row} timeline={timeline}/>{changesCard}</> :
       <MarkedContent matches={search.results.rows.get(row.key)} query={search.results.query} hit={hit}>
         {row.card != null ? renderCompaction(compactions[row.card], !!hit, button => timeline.holdRow(row, button)) : <Message row={row} timeline={timeline} hit={hit} footerSlot={changesCard}/>}

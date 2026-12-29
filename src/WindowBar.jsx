@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react'
-import { ArrowLeft, ArrowRight, ListTodo, Anvil, Search, PanelLeft, Command, Settings2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ListTodo, Network, Anvil, Search, PanelLeft, Command, Settings2 } from 'lucide-react'
 import echo from '../artwork/brand/echo.svg'
 import './window-bar.css'
 
@@ -29,7 +29,7 @@ export function HistoryBar({back,forward,canBack,canForward,onSearch,onHome,onTo
   </nav>
 }
 
-export default function WindowBar({ session, theme, pop, openCommands, openTasks, openSettings, activity = 0 }) {
+export default function WindowBar({ session, theme, pop, openCommands, openTasks, openTopics, openSettings, activity = 0 }) {
   useCaptionTheme(theme)
   return <header className="window-bar" aria-label="revar Forge 窗口">
     <div className="window-safe">
@@ -39,6 +39,7 @@ export default function WindowBar({ session, theme, pop, openCommands, openTasks
         {!pop && <button aria-label={activity > 0 ? `任务中心 · ${activity} 个运行中` : '任务中心'} onClick={openTasks}>
           <ListTodo/>{activity > 0 && <span className="window-count">{activity}</span>}
         </button>}
+        {!pop && <button aria-label="话题组" onClick={openTopics}><Network/></button>}
         {openSettings && <button aria-label="工作台设置" onClick={openSettings}><Settings2/></button>}
       </div>
     </div>

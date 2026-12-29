@@ -93,6 +93,7 @@ test('离线 Fork 首条和后续用户均排除本条，助手包含本条，�
   assert.equal(await f.storage.saveContext(f.sid,snapshot),true)
   const empty=await f.fork(target(f.first)),later=await f.fork(target(f.second)),answer=await f.fork(target(f.selected))
   const branches=[empty,later,answer]
+  assert.deepEqual(branches.map(row=>[row.lastPrompt,row.messageAt]),[[0,0],[time(1),time(5)],[time(8),time(9)]])
   assert.equal(new Set([f.sid,...branches.map(row=>uuid(row.id))]).size,4)
   assert.deepEqual(await f.api.workers(),[])
   for(const row of branches) {
@@ -105,6 +106,7 @@ test('离线 Fork 首条和后续用户均排除本条，助手包含本条，�
   for(const row of branches) {
     const saved=rows.find(r=>r.id===row.id)
     assert.equal(saved.title,title);assert.equal(saved.file,row.file);assert(!fs.existsSync(saved.file))
+    assert.deepEqual([saved.lastPrompt,saved.messageAt],[row.lastPrompt,row.messageAt])
     assert.equal(scopes.scopeGet({id:row.id}).projectId,f.projectId)
   }
   assert.deepEqual(await history.transcript(empty),[])

@@ -1,7 +1,8 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { mediaKind, pastedMediaPaths, fileMention, queuedDraft, pathOnlyHeader, imagePathText } = require('../src/attachmentPaths.mjs')
+const { audioHeader, audioPaths, mediaKind, pastedMediaPaths, fileMention, queuedDraft, pathOnlyHeader, imagePathText } = require('../src/attachmentPaths.mjs')
+const { countMessageText } = require('../src/messageCount.mjs')
 
 const cwd = 'D:\\项目\\src'
 
@@ -15,6 +16,23 @@ test('视频引用与图片和仅路径附件共存，撤回还原各自模式�
   assert.equal(draft.text,'参考动作')
   assert.deepEqual(draft.files.map(f=>[f.kind,f.pathOnly]), [['video',true],['video',false],['image',false]])
   assert.equal(draft.files[1].path,path)
+})
+
+test('音频引用与图像、视频和仅路径项混排，撤回保留模式，正文不统计附件', () => {
+  const photo = cwd + '\\图.png', video = cwd + '\\片段.mp4', audio = cwd + '\\录音 (1).WAV'
+  const section = `${audioHeader}\n${audio}\n/tmp/2.mp3`, only = `${pathOnlyHeader}\n/tmp/3.wav`
+  const text = `听听\n\n${fileMention(photo)}\n\n${section}\n\n视频引用\n${video}\n\n${only}`
+  assert.deepEqual(audioPaths(text), [audio, '/tmp/2.mp3'])
+  assert.deepEqual(audioPaths(`${section}\n\n普通正文`), [])
+  assert.deepEqual(audioPaths(`${section}\nrelative.flac`), [])
+  assert.deepEqual(audioPaths(only), [])
+  assert.equal(imagePathText(text, [{path:photo}, {path:video}]), `听听\n\n${section}\n\n${only}`)
+  const draft = queuedDraft([text])
+  assert.equal(draft.text, '听听')
+  assert.deepEqual(draft.files.map(f => [f.path, f.pathOnly]), [
+    ['/tmp/3.wav', true], [video, false], [audio, false], ['/tmp/2.mp3', false], [photo, false],
+  ])
+  assert.equal(countMessageText(`听听\n\n${section}`, true), 2)
 })
 
 test('关联图片只在画廊显示，保留正文、未读到的文件及手动路径', () => {

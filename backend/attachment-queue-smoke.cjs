@@ -3,12 +3,16 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http')
 const {randomUUID}=require('node:crypto'),{once}=require('node:events'),{setTimeout:delay}=require('node:timers/promises')
 const assert=require('node:assert/strict'),{profile,respond,text}=require('./fuse-smoke.cjs'),make=require('./omp.cjs')
-const {fileMention,videoHeader}=require('../src/attachmentPaths.mjs')
+const {audioHeader,fileMention,videoHeader}=require('../src/attachmentPaths.mjs')
+const {checkAudioStorage}=require('./attachment-wire-smoke.cjs'),responses=require('./summary-wire-smoke.cjs')
 const {execFileSync}=require('node:child_process')
 
 function mediaFixtures(cwd){
   const models=path.join(process.env.PI_CODING_AGENT_DIR,'models.yml'),config=JSON.parse(fs.readFileSync(models))
-  config.providers['demo-local'].models[0].input=['text','image']
+  const provider=config.providers['demo-local']
+  provider.models[0].input=['text','image']
+  config.providers['demo-audio']={...provider,api:'openai-responses',models:[{
+    ...provider.models[0],id:responses.model,name:responses.model,input:['text','image','audio']}]}
   fs.writeFileSync(models,JSON.stringify(config))
   const files=['queued video.mp4','queued audio.wav','withdrawn audio.wav'].map(name=>path.join(cwd,name))
   execFileSync('ffmpeg',['-nostdin','-v','error',
@@ -32,11 +36,14 @@ async function test(){
     try{
       let buf='';for await(const chunk of req)buf+=chunk
       const body=JSON.parse(buf)
-      const parts=body.messages.filter(m=>m.role==='user').flatMap(m=>
+      const parts=(body.messages||body.input).filter(m=>m.role==='user'||m.role==='developer').flatMap(m=>
         typeof m.content==='string'?[{text:m.content}]:m.content)
       received.push({user:parts.map(part=>part.text).join('\n'),
-        images:parts.filter(part=>part.type==='image_url').map(part=>part.image_url.url)})
-      const reply=()=>respond(res,body,text('OK'))
+        audio:parts.filter(part=>part.type==='input_audio').map(part=>part.audio_url),
+        images:parts.filter(part=>part.type==='image_url'||part.type==='input_image').map(part=>part.image_url.url||part.image_url)})
+      const reply=()=>body.input
+        ? responses.respond(res,()=>{},{deltas:responses.parts.map(()=>({promise:Promise.resolve()})),end:{promise:Promise.resolve()}}).catch(failure.reject)
+        : respond(res,body,text('OK'))
       if(hold){hold.resolve(reply);hold=null}
       else reply()
     }catch(error){failure.reject(error);res.writeHead(400).end()}
@@ -86,8 +93,10 @@ async function test(){
       if(queued===false||!mention||!content||sent.split(marker).length!==2)passed=false
     }
     stage='promote media and withdraw'
-    const tag='CHECK_media',message=`${tag}\n${fileMention(audio)}\n\n${videoHeader}\n${video}`
-    const cancel=`CHECK_withdrawn\n${fileMention(withdrawn)}`
+    const model={provider:'demo-audio',modelId:responses.model}
+    await rpc('set_model',model)
+    const tag='CHECK_media',message=`${tag}\n\n${audioHeader}\n${audio}\n\n${videoHeader}\n${video}`
+    const cancel=`CHECK_withdrawn\n\n${audioHeader}\n${withdrawn}`
     const reply=await busy(),index=received.length
     try{
       for(const item of [message,cancel])await rpc('prompt',{message:item,streamingBehavior:'followUp'})
@@ -106,27 +115,48 @@ async function test(){
     assert.equal(videos[0].video.sourcePath,video)
     assert.equal(audios.length,1)
     const preview=videos[0].video?.preview?.data
-    assert(preview&&audios[0].audio?.data,'Missing stored preview or audio')
+    const reference=audios[0].audio,original=fs.readFileSync(audio),url='data:audio/wav;base64,'+original.toString('base64')
+    assert(preview,'Missing stored video preview')
+    assert.equal(reference?.sourcePath,audio)
+    assert.equal(reference.mimeType,'audio/wav');assert.equal(reference.durationSeconds,1)
+    assert(!('data' in reference)&&!('blob' in reference))
     assert.equal(received.length-index,1,'Expected one request after promotion')
     const {user,images}=received[index]
+    assert(received[index].audio.length===1&&received[index].audio[0]===url,'Expected only the promoted WAV')
     assert(!user.includes('CHECK_withdrawn')&&!user.includes(path.basename(withdrawn)),'Withdrawn prompt reached provider')
     for(const token of [tag,'Preview grid: 6 frames','audio/wav'])assert.equal(user.split(token).length,2,`Expected one ${token}`)
     assert.equal(images.length,1)
     assert(images[0].startsWith('data:image/')&&images[0].endsWith(`,${preview}`),'Provider preview differs from history')
     console.log('followUp -> steer delivered once, video preview=1 audio=1 withdrawn=0')
+    for(const mode of ['followUp','steer']){
+      stage=`queued audio @mention via ${mode}`
+      const unhold=await busy(),before=received.length
+      assert.equal(received.at(-1).audio.length,0,'Historical audio was replayed')
+      try{await rpc('prompt',{message:`CHECK_${mode}_wave ${fileMention(audio)}`,streamingBehavior:mode})}
+      finally{unhold()}
+      await settledFiles()
+      assert.equal(received.length-before,1)
+      const current=received[before]
+      assert(current.user.includes(`CHECK_${mode}_wave`))
+      assert(current.audio.length===1&&current.audio[0]===url,`Missing or repeated ${mode} WAV`)
+    }
     stage='resume with queued media'
     await bridge.release({id})
+    checkAudioStorage(original)
     fs.unlinkSync(video);fs.unlinkSync(audio)
     await bounded(bridge.connect({id,cwd,sid:id}))
+    await rpc('set_model',model)
     const snapshot=await settledFiles()
     assert(snapshot.some(f=>f.path===video&&f.video?.preview?.data===preview),'Missing video snapshot after resume')
-    assert(snapshot.some(f=>f.path===audio&&f.audio?.data===audios[0].audio.data),'Missing audio after resume')
+    assert.deepEqual(snapshot.find(f=>f.path===audio)?.audio,reference)
     await rpc('prompt',{message:'Check restored attachments'})
     await settledFiles()
     const restored=received.at(-1)
     assert(restored.user.includes('Check restored attachments')&&restored.user.includes('audio/wav'))
+    assert(restored.user.includes('未附带原声')&&restored.user.includes(audio))
+    assert.equal(restored.audio.length,0,'Audio was replayed after resume')
     assert(restored.images.length===1&&restored.images[0].endsWith(`,${preview}`))
-    console.log('Queued media survived worker restart without the original source files')
+    console.log('Queued video preview and audio references survived restart without replaying audio')
     if(!passed)process.exitCode=1
   }finally{
     clearTimeout(timer)

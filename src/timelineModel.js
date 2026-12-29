@@ -1,6 +1,7 @@
 import { blocks, isNarration, isSwallowedText, messageText, thinkingText, thinkingStatus } from './ompMessage.js'
 import { headings } from '../backend/outline-headings.mjs'
 import { imagePathText, mentionFiles } from './attachmentPaths.mjs'
+import { chatSessionId, displayToolName } from './toolSummary.js'
 
 function resumeMarker(m) {
   if (m?.role !== 'custom' && !(m?.role === 'user' && m.attribution === 'agent')) return false
@@ -72,6 +73,18 @@ function groupPictures(owner, part, files, byIndex) {
   return true
 }
 
+// Scope the receipt index to this projection so paged history, rewinds and
+// concurrent chats cannot resolve a ticket from another transcript.
+function indexChatReceipt(results, result, call) {
+  const { ticket, source, sessionId } = result.details
+  if (source === 'agy' || result.isError || result.redacted || displayToolName(result.toolName || call?.name || '').replace(/^functions\./, '') !== 'forge_chat') return
+  const id = chatSessionId(sessionId)
+  if (!id) return
+  const targets = results.chatTargets ??= new Map()
+  const title = typeof call?.arguments?.title === 'string' ? call.arguments.title.trim() : ''
+  if (!targets.has(ticket) || title) targets.set(ticket, { sessionId: id, title })
+}
+
 // Projections hold indices, never snapshots of a streaming message. Token deltas
 // can update one mounted message without recomputing the whole conversation.
 export function project(store, cards, live, overrides) {
@@ -112,9 +125,13 @@ export function project(store, cards, live, overrides) {
       continue
     }
     turn.end = i
-    if (m.role === 'toolResult' && calls.has(m.toolCallId)) {
-      resultSlots.set(m.toolCallId, i)
-      continue
+    if (m.role === 'toolResult') {
+      const step = calls.get(m.toolCallId)
+      if (m.details?.ticket) indexChatReceipt(results, m, step && messages[step.index].content[step.split.block])
+      if (step) {
+        resultSlots.set(m.toolCallId, i)
+        continue
+      }
     }
     let part = { key: `m:${i}`, index: i }
     const files = mentionFiles(m)
@@ -271,6 +288,11 @@ export function project(store, cards, live, overrides) {
         group = null
         rows.push(part)
         continue
+      }
+      // tool_execution_end may precede the journal's matching toolResult.
+      if (call?.name?.endsWith('_chat') && !resultSlots.has(part.step)) {
+        const result = store.tools.get(part.step)?.result
+        if (result?.details?.ticket) indexChatReceipt(results, result, call)
       }
       part.agent = call?.type === 'toolCall' && ['task','subagent'].includes(call.name)
       work(part)

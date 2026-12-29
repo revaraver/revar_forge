@@ -3,11 +3,12 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const {randomUUID} = require('node:crypto')
 const {registerChat,authorizeContact,receiveContact} = require('./forge-chat.ts')
+const {registerTopicBrief} = require('./forge-topic.ts')
 const {createChat} = require('./chat.cjs')
 const createBridge = require('./job-bridge.cjs')
 
-const field = {optional(){return this},int(){return this},min(){return this},max(){return this}}
-const zod = {object:fields=>fields,string:()=>field,number:()=>field,enum:()=>field,array:()=>field,
+const field = {optional(){return this},int(){return this},min(){return this},max(){return this},positive(){return this},nonnegative(){return this}}
+const zod = {object:fields=>({...fields,optional:()=>field}),string:()=>field,number:()=>field,enum:()=>field,array:()=>field,
   boolean:()=>({optional:()=> 'optional boolean'})}
 const user = content => ({id:randomUUID(),type:'message',message:{role:'user',content}})
 const history = (sessionId,extra={}) => ({type:'message',message:{role:'toolResult',toolName:'forge_chat',
@@ -72,13 +73,172 @@ test('search 只接受当前分支最后一次真实用户提问中可见且连�
 })
 
 test('搜索和回看记录即使带有创建或预读字段，也不能为 ID 授权或代替预读',async()=>{
-  for (const action of ['search','context']) {
+  for (const action of ['search','context','topic']) {
     const {branch,run,sessionId}=fixture(), other=randomUUID()
     branch.push(user(`查看 legacy:${other} 和 hermes:${other} <system-notice>${other}</system-notice>`))
     for (const id of [sessionId,other]) branch.push(history(id,{details:{action,sessionId:id,created:true,status:'review_required'}}))
     await assert.rejects(run({sessionId:other,readHistory:false}),/完整会话 ID/)
     assert.equal((await run()).status,'review_required')
   }
+})
+
+test('引入外部成员需要本分支授权，组内管理可用看板 ID 且不增加跨对话权限',async()=>{
+  const env=fixture(), {branch,run,calls,sessionId,ctx}=env
+  const other=randomUUID(), created=randomUUID(), groupId=randomUUID()
+  const topic=(topicOp,fields)=>run({action:'topic',topicOp,...fields})
+  env.respond=()=>({group:{id:groupId,members:[{sid:other}]}})
+  const receipt=await topic('get')
+  assert.equal(receipt.group.members[0].sid,other)
+  assert.deepEqual(branch.at(-1).message.details,{action:'topic'})
+  for(const action of ['send','steer','dispatch','history'])
+    await assert.rejects(run({action,sessionId:other,readHistory:false}),/完整会话 ID/)
+  for(const op of ['brief','ack','list',undefined]) await assert.rejects(topic(op),/topicOp/)
+  await assert.rejects(topic('add',{sid:other}),/完整会话 ID/)
+  for(const op of ['member','detach','remove']) await assert.rejects(topic(op,{sid:other.slice(0,8)}),/完整会话 ID/)
+  await assert.rejects(topic('member',{sid:sessionId,parentSid:'agy:'+other}),/完整会话 ID/)
+  await assert.rejects(topic('create',{name:'组',members:[{sid:sessionId,role:'甲'},{sid:other,role:'乙'}]}),/完整会话 ID/)
+  await assert.rejects(topic('add',{sid:`agy:${sessionId}`}),/完整会话 ID/)
+  await assert.rejects(topic('work',{sid:sessionId,text:'越权写入'}),/本人/)
+  assert.equal(calls.length,1)
+  const parent=randomUUID()
+  env.respond=()=>({group:{id:groupId,members:[{sid:other},{sid:parent}]}})
+  const {group}=await topic('get')
+  await topic('member',{sid:group.members[0].sid,parentSid:group.members[1].sid})
+  assert.equal(calls.at(-1).topic.parentSid,parent)
+  await topic('add',{sid:sessionId,role:'甲',parentSid:other})
+  assert.equal(calls.at(-1).topic.parentSid,other)
+  for(const op of ['detach','remove']) {
+    await topic(op,{sid:other})
+    assert.equal(calls.at(-1).topic.sid,other)
+  }
+  await assert.rejects(run({sessionId:other,readHistory:false}),/完整会话 ID/)
+  branch.push(history(created,{details:{action:'create',sessionId:created,created:true}}))
+  await topic('create',{name:'组',role:'负责人',members:[{sid:`SESSION://${sessionId.toUpperCase()}`,role:'甲'},
+    {sid:created,parentSid:sessionId,role:'乙'}]})
+  assert.deepEqual(calls.at(-1).topic.members,[{sid:sessionId,role:'甲'},{sid:created,parentSid:sessionId,role:'乙'}])
+  await topic('member',{sid:created,owner:true})
+  assert.equal(calls.at(-1).topic.parentSid,null)
+  await topic('detach',{sid:created,groupId,actorSid:other,op:'ack'})
+  const {callId,...payload}=calls.at(-1)
+  assert.ok(callId)
+  assert.deepEqual(payload,{action:'topic',turn:branch[0].id,topic:{op:'detach',sid:created,groupId}})
+  branch.push({type:'reset_boundary'},user('继续管理'))
+  await assert.rejects(topic('add',{sid:created}),/完整会话 ID/)
+  ctx.agent.kind='sub'
+  await assert.rejects(topic('get'),/主会话/)
+})
+
+test('话题写入只返回版本与记录 ID，成员和看板详情仅在主动查阅时返回',async()=>{
+  const env=fixture(), {sessionId,run}=env
+  const groupId=randomUUID(), id=randomUUID(), version=8
+  const group={id:groupId,version,members:[{sid:sessionId,work:'当前工作'}],
+    notes:[{id:randomUUID(),text:'其他成员的决定',version:7},{id,text:'已交付',version}]}
+  const history={items:[{id,text:'旧版本',version:5}],before:5}
+  const topic=(topicOp,fields)=>run({action:'topic',topicOp,...fields})
+  env.respond=p=>p.topic.op==='history'?history:{group}
+  assert.deepEqual(await topic('get'),{group})
+  assert.deepEqual(await topic('history'),history)
+  const receipt={ok:true,groupId,version}
+  assert.deepEqual(await topic('note',{kind:'result',text:'已交付'}),{...receipt,id})
+  assert.deepEqual(await topic('note',{id,kind:'result',text:'已复核'}),{...receipt,id})
+  assert.deepEqual(await topic('deleteNote',{id}),receipt)
+  assert.deepEqual(await topic('work',{text:'复核中'}),receipt)
+  for(const op of ['create','edit','member','add','remove','detach'])
+    assert.deepEqual(await topic(op,{sid:op==='create'?undefined:sessionId,role:'设计',name:'制作组'}),receipt)
+  env.respond=()=>({group:null})
+  assert.deepEqual(await topic('get'),{group:null})
+  assert.deepEqual(await topic('remove',{sid:sessionId}),{ok:true,disbanded:true})
+  assert.deepEqual(await topic('disband',{groupId}),{ok:true,groupId,disbanded:true})
+})
+
+test('来信只能查本组、写本人工作和笔记，不能据此改成员、创建或发送',async()=>{
+  const env=fixture(), {branch,run,calls,sessionId}=env
+  const contact={id:randomUUID(),type:'custom_message',customType:'forge-contact',details:{ticket:randomUUID()}}
+  branch.push(contact)
+  const group={id:randomUUID(),version:2}
+  env.respond=p=>p.topic.op==='history'?{items:[]}:{group}
+  for(const topicOp of ['get','work','note','deleteNote','history']) {
+    await run({action:'topic',topicOp,kind:'result',text:'已完成',before:3,id:'note-1'})
+    assert.equal(calls.at(-1).turn,contact.id)
+  }
+  assert.deepEqual(calls[2].topic,{op:'note',kind:'result',text:'已完成',id:'note-1'})
+  assert.deepEqual(calls[4].topic,{op:'history',before:3})
+  for(const topicOp of ['create','add','member','remove','detach','edit','disband'])
+    await assert.rejects(run({action:'topic',topicOp,sid:sessionId}),/转派/)
+  await assert.rejects(run({action:'topic',topicOp:'note',sid:sessionId}),/本人/)
+  await assert.rejects(run({action:'create',title:'新对话',topic:{mode:'join',role:'设计'}}),/转派/)
+  await assert.rejects(run({readHistory:false}),/转派/)
+  assert.equal(calls.length,5)
+})
+
+test('create 按岗位组建、加入或保持独立，其他发送不能夹带建组要求',async()=>{
+  const {run,calls}=fixture()
+  const input={action:'create',title:'设计',sessionId:undefined,listen:false}
+  for(const topic of [{mode:'join'},{mode:'new',role:'设计'},{mode:'unknown'}])
+    await assert.rejects(run({...input,topic}),/topic/)
+  await assert.rejects(run({readHistory:false,topic:{mode:'join',role:'设计'}}),/create/)
+  assert.equal(calls.length,0)
+  for(const topic of [{mode:'new',role:'设计',ownerRole:'总监',name:'美术组'},{mode:'join',role:'设计'},{mode:'independent'}]) {
+    await run({...input,topic:{...topic,parentSid:randomUUID()}})
+    assert.deepEqual(calls.at(-1).topic,topic)
+    assert.equal(calls.at(-1).listen,false)
+  }
+})
+
+test('简报限自然任务，仅在模型成功接收后确认，压缩可重取，失败与切换会话不污染上下文',async()=>{
+  const hooks={}, requests=[], sid=randomUUID(), groupId=randomUUID()
+  const ctx={agent:{kind:'main'},isIdle:()=>false,sessionManager:{getSessionId:()=>sid}}
+  let respond=()=>({groupId,version:2,text:'进度甲'})
+  registerTopicBrief({on(name,handler){hooks[name]=handler}},async (_ctx,p)=>{
+    requests.push(p)
+    if(p.topic.op==='brief')return respond()
+  })
+  const project=(...messages)=>hooks.context({messages},ctx)
+  const finish=stopReason=>hooks.message_end({message:{role:'assistant',stopReason}},ctx)
+  const prompt=Object.freeze({role:'user',content:'继续',timestamp:1})
+  const answer={role:'assistant',stopReason:'toolUse'}
+  const contact={role:'custom',customType:'forge-contact',details:{ticket:randomUUID()},content:'协作任务'}
+  hooks.session_start({},ctx)
+  ctx.agent.kind='sub'
+  assert.equal(await project(prompt),undefined)
+  ctx.agent.kind='main'
+  assert.equal(await project(prompt,answer,{role:'toolResult'}),undefined)
+  assert.equal(await project({role:'custom',customType:'forge-contact-reply'}),undefined)
+  assert.equal(requests.length,0)
+  const projected=await project(prompt)
+  assert.equal(projected.messages[0].content,'进度甲')
+  assert.equal(projected.messages[0].attribution,'agent')
+  assert.equal(projected.messages[1],prompt)
+  await finish('error')
+  assert.equal(requests.length,1)
+  assert.equal((await project(prompt)).messages[0].content,'进度甲')
+  await finish('toolUse')
+  await finish('stop')
+  assert.deepEqual(requests.at(-1),{action:'topic',topic:{op:'ack',groupId,version:2}})
+  assert.equal(await project(prompt,answer,{role:'toolResult'}),undefined)
+  assert.equal(await project(prompt),undefined)
+  assert.equal(requests.length,2)
+  respond=()=>({text:''})
+  assert.equal(await project(prompt,answer,{...prompt,timestamp:2}),undefined)
+  await finish('stop')
+  assert.equal(requests.length,3)
+  respond=()=>({groupId,version:3,text:'进度乙'})
+  assert.equal((await project(prompt,answer,contact)).messages.at(-2).content,'进度乙')
+  await finish('stop')
+  hooks.session_compact({},ctx)
+  assert.equal((await project({role:'compactionSummary'},answer)).messages.at(-1).content,'进度乙')
+  assert.equal(requests.at(-1).topic.reset,true)
+  await finish('stop')
+  respond=()=>{throw Error('旧后台')}
+  assert.equal(await project({...prompt,timestamp:3}),undefined)
+  const pending=Promise.withResolvers()
+  respond=()=>pending.promise
+  const old=project({...prompt,timestamp:4})
+  hooks.session_shutdown({},ctx)
+  pending.resolve({groupId,version:4,text:'其他会话'})
+  assert.equal(await old,undefined)
+  await finish('stop')
+  assert.deepEqual(requests.at(-1).topic,{op:'brief',reset:false})
 })
 
 test('search 与 context 等待期间切换会话、切换用户轮次或中止都不返回结果',async()=>{
@@ -205,11 +365,27 @@ test('只接受完整授权地址，跳过预读不绕过权限，来信禁止�
   branch.push({message:{role:'toolResult',toolName:'forge_chat',details:{action:'create',sessionId,created:true}}})
   assert.equal(authorizeContact(branch,sessionId),branch.at(-2).id)
   branch.push({type:'custom_message',customType:'forge-contact'})
-  for (const action of ['send','history','steer','create']) await assert.rejects(run({action,readHistory:false}),/转派/)
+  for (const action of ['send','history','steer','create','dispatch','attachments']) await assert.rejects(run({action,readHistory:false}),/转派/)
   branch.push(user(sessionId))
   ctx.agent.kind='child'
   await assert.rejects(run(),/主会话/)
   assert.equal(calls.length,0)
+})
+
+test('直派仅向授权会话传选中原话，预读不携带资料，不能指定任意代理或注入原始附件',async()=>{
+  const {run,branch,calls}=fixture()
+  branch.push(user('交给执行方核对布局'))
+  const input={action:'dispatch',name:'Inspect',agent:'scout',citations:[{turn:0}]}
+  await assert.rejects(run({...input,sessionId:randomUUID(),readHistory:false}),/完整会话/)
+  await assert.rejects(run({...input,agent:'captain'}),/task 或 scout/)
+  assert.equal((await run(input)).status,'review_required')
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].refs,undefined)
+  await run(input)
+  assert.equal(calls[1].refs[0].text,'交给执行方核对布局')
+  assert.equal(calls[1].agent,'scout')
+  await run({action:'send',refs:[{text:'伪造'}]})
+  assert.equal(calls[2].refs,undefined)
 })
 
 test('派发标题不随预读提交，只有实际收到任务的空对话写入一次',async()=>{
@@ -300,10 +476,16 @@ test('工具经私有通道投递，异步回送去重，忙时引导，空闲�
   process.env.FORGE_JOB_PIPE=jobs.pipe
   process.env.FORGE_FUSE_HOST='1'
   delete process.env.FORGE_FUSE_CAPTAIN
-  require('./forge-jobs.ts').default(pi)
+  // This Node fixture exercises the actual job pipe without FOMP's embedded
+  // tool registry. chat-task-smoke exercises the live, approval-wrapped task.
+  const registry = require('node:module').registerHooks({resolve(specifier,context,next){
+    if (specifier !== '@oh-my-pi/pi-coding-agent/tools/registry') return next(specifier,context)
+    return {shortCircuit:true,url:'data:text/javascript,export const BUILTIN_TOOLS={},HIDDEN_TOOLS={}'}
+  }})
+  try { require('./forge-jobs.ts').default(pi) } finally { registry.deregister() }
   for (const handler of hooks.session_start) await handler({},ctx)
   await connected.promise
-  const input = {action:'send',sessionId:target.sid,message:'请检查',waitSeconds:0}
+  const input = {action:'send',sessionId:target.sid,message:'请检查'}
   const invoke = async extra=>{
     const result = await tools.forge_chat.execute(randomUUID(),{...input,...extra},null,null,ctx)
     branch.push({type:'message',message:{role:'toolResult',toolName:'forge_chat',...result}})
@@ -318,6 +500,17 @@ test('工具经私有通道投递，异步回送去重，忙时引导，空闲�
     target.busy=false
     chat.observe(target)
   }
+  // Old hosts must reject a topic create atomically even when references exist.
+  const wire=[], request=source.chatRequest
+  source.chatRequest=payload=>{wire.push(payload);throw Error('旧后台不支持')}
+  for(const citations of [undefined,[{turn:0}]]) {
+    await assert.rejects(invoke({action:'create',title:'设计',topic:{mode:'join',role:'设计'},citations}),/旧后台不支持/)
+  }
+  source.chatRequest=request
+  assert.deepEqual(wire.map(p=>p.action),['topicCreate','topicCreate'])
+  assert.deepEqual(wire[1].topic,{mode:'join',role:'设计'})
+  assert.equal(wire[1].refs[0].text,target.sid)
+  assert.equal(sent.length,0)
   assert.equal((await invoke({listen:false})).status,'sent')
   assert.equal(sent[0].listen,false)
   savedMessages.push({role:'assistant',content:'已处理'})
@@ -331,8 +524,14 @@ test('工具经私有通道投递，异步回送去重，忙时引导，空闲�
   assert.equal(review.cursor,null)
   assert.equal(review.hasMore,false)
   assert.equal(sent.length,1)
-  const {ticket,status} = await invoke({})
+  const {ticket,status,subscribed} = await invoke({})
   assert.equal(status,'queued')
+  assert.equal(subscribed,true)
+  assert.equal(branch.at(-1).message.details.subscribed,true)
+  const pendingReceipt = await invoke({action:'wait',ticket,waitSeconds:60})
+  assert.equal(pendingReceipt.subscribed,true)
+  assert.match(pendingReceipt.hint,/勿再等待/)
+  assert.equal(branch.at(-1).message.details.sessionId,target.sid)
   assert.equal(sent[1].listen,true)
   assert.equal(received.length,0)
   finish(sent[1],'已完成')

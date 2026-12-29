@@ -124,6 +124,9 @@ async function main() {
       else {
         assert(['queued','running'].includes(value.status),`Expected pending receipt, got ${value.status}`)
         assert.notEqual(value.ticket,first.receipt.ticket)
+        assert.equal(value.subscribed,true)
+        assert.deepEqual(await daemon.call('chatTarget',{sid:source,ticket:value.ticket}),{sessionId:target.id})
+        assert.equal(await daemon.call('chatTarget',{sid:target.id,ticket:value.ticket}),null)
       }
       current.receipt = value
       return text(current.ack)
@@ -141,7 +144,7 @@ async function main() {
       const args = {action:'send',sessionId:target.id,message:current.message,listen:current.listen,
         title:current===first ? dispatchTitle : '后续消息不得改名'}
       // The first send exercises the default preflight on a genuinely empty journal.
-      if (current===second) Object.assign(args,{readHistory:false,waitSeconds:0})
+      if (current===second) args.readHistory=false
       return tools(toolCall('chat_'+current.marker,'forge_chat',args))
     }
     if (last.includes(current.message)) {

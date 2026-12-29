@@ -92,9 +92,10 @@ function* archiveHistoryNewest(messages) {
   }
 }
 
-// No public broker method. The source is the worker owning the private pipe.
+// Contact and receipt access require the worker's private pipe. The desktop
+// can resolve a source + ticket to a navigation target only.
 // Keep receipts independent of UI tabs and worker restarts, for this daemon only.
-function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritProject,createEmpty,conversationSearch,
+function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritProject,createEmpty,conversationSearch,topics,
   historyPages = createHistoryPages(paths().sessions)}) {
   const tickets = new Map(), calls = new Map(), batches = new Map()
   function check(w,sid) {
@@ -163,16 +164,32 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
   async function history(source, p, sid) {
     const address = typeof p.sessionId === 'string' ? p.sessionId.trim().toLowerCase() : ''
     const explicitArchive = address.startsWith('agy:')
-    const ompOnly = p.ompOnly || address.startsWith('session://')
+    const scoped = p.topicGroupId !== undefined
+    if (scoped && (!uuid.test(p.topicGroupId) || explicitArchive || !topics)) throw Error('无法核对话题组权限')
+    if (p.evidence && !scoped) throw Error('执行证据只允许按本组权限查阅')
+    const ompOnly = scoped || p.ompOnly || address.startsWith('session://')
     const id = address.replace(/^(?:agy:|session:\/\/)/, '')
     if (!uuid.test(id) || (explicitArchive ? ompOnly : id === sid || group(id)))
       throw Error('请指定另一条普通对话或 Antigravity 对话的完整 ID')
+    const verify = () => {
+      check(source,sid)
+      if (scoped) topics.authorize(sid,id,p.evidence ? 'evidence' : 'history',p.topicGroupId)
+      if (!explicitArchive && group(id)) throw Error('目标不是普通对话或已由 Fuse 管理')
+    }
+    verify()
     const row = !explicitArchive && (await rows()).find(r => r.id === id && r.source === 'omp')
-    check(source, sid)
+    verify()
     if (!explicitArchive && (row ? typeof row.file !== 'string' : ompOnly || owners.has(id) || workers.has(id) || group(id)))
       throw Error('未找到该普通 OMP 对话，请检查完整 ID')
     // Bind cursors to the resolved source, even for an unqualified UUID.
     const sessionId = row ? id : `agy:${id}`
+    if (p.evidence) {
+      const result = await require('./topic-evidence.cjs').topicEvidence(historyPages,{
+        owner:`topic-evidence:${sid}:${randomUUID()}`,file:row.file,sessionId,cursor:p.cursor
+      })
+      verify()
+      return result
+    }
     const cursor = decodeHistoryCursor(p.cursor, sessionId)
     const archive = !row && require('./agy.cjs').agyRead({id:sessionId, textOnly:true})
     const newest = archive ? archiveHistoryNewest(archive.messages)
@@ -207,8 +224,7 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
       break
     }
     if (cursor && !found) throw Error('历史游标已失效，请从最新历史重新读取')
-    check(source, sid)
-    if (!explicitArchive && (group(id) || id === sid)) throw Error('目标不是普通对话或已由 Fuse 管理')
+    verify()
     pieces.reverse()
     return {
       sessionId,
@@ -230,9 +246,42 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
       // The original worker or its pipe may be gone. Keep the ticket queryable.
     }
   }
+  // Only an explicitly nominated recipient may be resumed for a final report.
+  // No report is sent by roster updates, board activity or receipt polling.
+  async function handoff(item,id,reply) {
+    const {route,sourceId,sessionId,ticket,title} = item
+    const eligible = () => !isShuttingDown() && !group(id) && topics.canReport(route,sourceId,sessionId,id)
+    item.delivery[id] = 'pending'
+    try {
+      if (!eligible()) throw Error('组员身份已变化')
+      let receiver = owners.get(id)
+      if (!receiver) {
+        const row = (await rows()).find(r => r.source === 'omp' && r.id === id)
+        if (!row || !eligible()) throw Error('收件人不可用')
+        receiver = owners.get(id)
+        if (!receiver) {
+          if (workers.has(id) || (await connect({id,sid:id,cwd:row.cwd})).sid !== id) throw Error('会话标识已变更')
+          receiver = owners.get(id)
+        }
+      }
+      check(receiver,id)
+      if (receiver.started) await receiver.started
+      check(receiver,id)
+      if (!eligible() || receiver.live || receiver.dictating || receiver.recovery.busy || receiver.compactQueue.holding)
+        throw Error('当前无法接收汇报')
+      await receiver.jobs.chatReply({ticket,sessionId,requestedBy:sourceId,title,status:'completed',reply})
+      item.delivery[id] = 'sent'
+    } catch (error) {
+      item.delivery[id] = 'failed'
+      item.reportErrors ??= {}
+      item.reportErrors[id] = error.message
+    }
+  }
   function finish(item,status,error,reply) {
     if (item.done) return
-    Object.assign(item,{status,error,reply,done:true})
+    const {route,sourceId,sessionId} = item
+    const ownReply = !route || (route.recipients.has(sourceId) && topics.canReport(route,sourceId,sessionId,sourceId))
+    Object.assign(item,{status,error,reply:ownReply ? reply : undefined,done:true})
     const batch = batches.get(item.target)
     if (batch) {
       batch.items.delete(item)
@@ -247,7 +296,10 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
     wake(item)
     delete item.listener
     // chatReply can start a model turn. Unsuccessful outcomes stay query-only.
-    if (source && status === 'completed' && reply) void sendReceipt(source,item)
+    if (status === 'completed' && reply) {
+      if (source && ownReply) void sendReceipt(source,item)
+      if (route) for (const id of route.ids) if (id !== sourceId) void handoff(item,id,reply)
+    }
     // Bound completed receipt retention, never evict work in progress.
     if (tickets.size > 256) for (const [id,old] of tickets) {
       if (old.done) { tickets.delete(id); calls.delete(old.key) }
@@ -333,9 +385,41 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
     if (target.compactQueue.holding || target.recovery.busy || target.recovery.state?.confirm)
       throw Error('目标正在压缩、处理压缩队列或恢复，未发送，请稍后再试')
     if (target.live || target.dictating) throw Error('目标在使用实时语音，未发送')
+    // Install membership before the first contact can start a model request.
+    if (created && p.topic) topics.attach(sourceId,sessionId,p.topic)
+    if (item.route) {
+      if (created) item.route.targetJoined = topics.reports(sourceId,sessionId,[],item.route.groupId).targetJoined
+      for (const id of item.route.ids) {
+        if (!topics.canReport(item.route,sourceId,sessionId,id)) throw Error('汇报对象已改变，请重新选择')
+      }
+    }
+    if (!created && p.listen !== false && p.action !== 'dispatch') {
+      const batch = batches.get(target)
+      if (batch && batch.sourceId !== sourceId) throw Error('其他对话正在等待该目标回复，请稍后再试')
+    }
+    if (!created) topics?.authorize(sourceId,sessionId,p.notice ? 'notice' : p.action,p.topicGroupId,true)
+    else if (topics && !topics.access(sourceId).write && p.topic?.mode !== 'join') throw Error('工程只读成员只能创建组内研究下级')
+    if (p.action === 'dispatch') {
+      target.admitting++
+      const admitted = Promise.withResolvers()
+      const {agent,name,message,refs} = p
+      const started = ({agentId,jobId}) => {
+        Object.assign(item,{agentId,jobId,status:'running'})
+        admitted.resolve()
+      }
+      const run = async () => {
+        try {
+          const result = await target.jobs.chatTask({ticket,sourceId,agent,name,message,refs},started)
+          if (result.agentId) item.agentId = result.agentId
+          finish(item,result.status,result.error,result.reply)
+        } catch (error) { finish(item,'failed',error.message) }
+        finally { target.admitting--; admitted.resolve() }
+      }
+      void run()
+      return admitted.promise
+    }
     if (p.listen !== false) {
       let batch = batches.get(target)
-      if (batch && batch.sourceId !== sourceId) throw Error('其他对话正在等待该目标回复，请稍后再试')
       if (!batch) {
         batch = {sourceId,items:new Set(),tracker:createReplyTracker(),unrelated:target.busy}
         batch.tracker.snapshot([{id:sessionId,busy:target.busy}])
@@ -349,6 +433,8 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
     target.admitting++
     try {
       const delivered = await target.jobs.chatMessage({ticket,sourceId,message:p.message,steer:p.action === 'steer',listen:p.listen,
+        ...(item.route && {reportTo:item.route.ids}), ...(p.notice && {notice:true}),
+        ...(p.refs && {refs:p.refs}),
         title:!created && !target.hasName ? p.title : undefined})
       if (delivered?.title && target.sid === sessionId) target.contactNamed(delivered.title)
       if (p.listen === false) finish(item,'sent')
@@ -357,7 +443,34 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
   }
   async function request(source,p,sid) {
     check(source,sid)
-    const {action,waitSeconds = 20} = p
+    if (p.action === 'topic') {
+      if (!['brief','ack'].includes(p.topic?.op) && (!p.turn || !p.callId)) throw Error('请先确认本轮话题组操作')
+      if (['create','add'].includes(p.topic?.op)) {
+        await topics.validate(p.topic,sid)
+        check(source,sid)
+      }
+      return topics.run(p.topic,sid)
+    }
+    if (p.action === 'topicReport') {
+      if (!['send','steer','dispatch','create'].includes(p.mode) || !topics ||
+          (p.mode === 'create' ? p.topic?.mode !== 'join' : p.topic !== undefined)) throw Error('汇报只适用于本组任务')
+      p = {...p,action:p.mode}
+    } else if (p.action === 'topicCreate') {
+      if (!p.topic?.mode) throw Error('请指定新对话的话题组关系')
+      p = {...p,action:'create'}
+    } else if (p.topic) throw Error('请使用话题组建对话接口')
+    if (p.action === 'forward') {
+      if (!['send','steer','create','dispatch'].includes(p.mode) || !p.refs?.length) throw Error('无效的跨对话引用')
+      p = {...p,action:p.mode}
+    }
+    if (p.notice) {
+      if (p.action !== 'send' || !p.topicGroupId || (p.reportTo !== undefined && (!Array.isArray(p.reportTo) || p.reportTo.length)))
+        throw Error('仅可向本组负责人发送无需回送的告知')
+      p = {...p,reportTo:[],listen:false,waitSeconds:0}
+    }
+    if (p.reportTo !== undefined && (!topics || !['send','steer','dispatch','create'].includes(p.action) ||
+        (p.action === 'create' && p.topic?.mode !== 'join'))) throw Error('汇报只适用于本组任务')
+    const {action,waitSeconds = action === 'wait' ? 20 : 0} = p
     if (!Number.isInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 60) throw Error('等待时间应为 0 到 60 秒')
     if (action === 'history' || action === 'search' || action === 'context') {
       if (!p.turn || !p.callId) throw Error('请先确认本轮对话授权')
@@ -372,14 +485,35 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
     } else {
       const created = action === 'create'
       if (typeof p.sessionId === 'string' && /^\s*agy:/i.test(p.sessionId)) throw Error('Antigravity 历史只读，不可发送消息或续聊')
-      if ((!created && !['send','steer'].includes(action)) || !p.callId || !p.turn || typeof p.message !== 'string' || !p.message.trim()) throw Error('请指定操作和非空消息')
+      if ((!created && !['send','steer','dispatch'].includes(action)) || !p.callId || !p.turn || typeof p.message !== 'string' || !p.message.trim()) throw Error('请指定操作和非空消息')
+      if (action === 'dispatch' && (!['task','scout'].includes(p.agent) || p.name !== undefined && !/^[A-Z][A-Za-z0-9]{0,31}$/.test(p.name))) throw Error('无效的普通子代理类型或名称')
       if (!created && (!uuid.test(p.sessionId) || p.sessionId === sid || group(p.sessionId))) throw Error('请指定另一条普通对话的完整 ID')
       const key = JSON.stringify([sid,p.turn,p.callId])
       item = calls.get(key)
       if (!item) {
         p = {...p,title:contactTitle(p.title,created)}
-        listen = p.listen === true
-        item = {key,sourceId:sid,sessionId:created ? randomUUID() : p.sessionId,created,ticket:randomUUID(),status:'queued',waiters:new Set()}
+        if (created) {
+          if (topics) {
+            const caller = topics.access(sid)
+            if (caller.grouped && !caller.research) throw Error('没有新建研究对话的权限')
+            if (!caller.write && p.topic?.mode !== 'join') throw Error('工程只读成员只能创建组内研究下级')
+          }
+          if (p.topic) p.topic = topics.plan(sid,p.topic)
+        } else {
+          if (p.topicGroupId !== undefined && (!topics || !uuid.test(p.topicGroupId))) throw Error('无法核对话题组权限')
+          const topicGroupId = topics?.authorize(sid,p.sessionId,p.notice ? 'notice' : action,p.topicGroupId)
+          if (topicGroupId) p.topicGroupId = topicGroupId
+        }
+        const sessionId = created ? randomUUID() : p.sessionId
+        let route
+        if (p.reportTo !== undefined) {
+          route = topics.reports(sid,sessionId,p.reportTo,p.topicGroupId,created)
+          p.topicGroupId = route.groupId
+          p.listen = !!route.ids.length
+        }
+        listen = route ? route.recipients.has(sid) : p.listen === true
+        item = {key,sourceId:sid,sessionId,created,ticket:randomUUID(),status:'queued',waiters:new Set(),
+          ...(route && {route,title:p.title,delivery:{}})}
         calls.set(key,item)
         tickets.set(item.ticket,item)
         const admission = deliver(source,item,p).catch(error => finish(item,'failed',error.message))
@@ -391,7 +525,12 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
       }
     }
     const waiting = () => !item.done && owners.get(item.sessionId)?.dialogs.size
-    if (action !== 'status' && !item.done && !waiting() && waitSeconds) {
+    // A second wait must not take over an armed callback. Explicit inline
+    // waits still suppress the callback only if they consume the final reply.
+    const subscribed = item.listener === source
+    const inline = action === 'wait' && p.listen === false
+    if (action !== 'status' && waitSeconds && !item.done && (!subscribed || inline) && !waiting() &&
+        (!item.route || item.route.recipients.has(sid))) {
       const {promise,resolve} = Promise.withResolvers()
       const timer = setTimeout(resolve,waitSeconds*1000)
       item.waiters.add(resolve)
@@ -401,8 +540,15 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
     // Only the original call can arm delivery, once it returns without a result.
     if (listen && !item.done) item.listener = source
     const {ticket,sessionId,status,reply,error,created} = item
-    return {ticket,sessionId,link:`session://${sessionId}`,created,status:waiting() ? 'waiting' : status,reply,error}
+    return {ticket,sessionId,link:`session://${sessionId}`,created,status:waiting() ? 'waiting' : status,reply,error,
+      ...(item.listener === source && {subscribed:true}),
+      ...(item.route && {reportTo:item.route.ids,delivery:{...item.delivery},reportErrors:item.reportErrors}),
+      ...(item.agentId && {agentId:item.agentId,jobId:item.jobId})}
   }
-  return {request,observe,closed}
+  function chatTarget({sid,ticket}) {
+    const item = tickets.get(ticket)
+    return item && item.sourceId === sid ? {sessionId:item.sessionId} : null
+  }
+  return {request,observe,closed,chatTarget}
 }
 module.exports = {createChat,publicReply,HISTORY_PAGE_CHARS}

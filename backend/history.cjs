@@ -6,6 +6,9 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createInterface } = require('node:readline');
 const { Worker, parentPort, workerData } = require('node:worker_threads');
+const { createHash } = require('node:crypto');
+const { scan: scanClock } = require('./prompt-times.cjs');
+const { messageTimes } = require('./message-clock.mjs');
 const run = promisify(execFile);
 const prefix = 4096, tail = 32768;
 
@@ -57,13 +60,20 @@ async function openHistoryFile(file, legacyAgent, expected) {
   } catch (error) { await handle.close(); throw error; }
 }
 
-async function sample(file, stat, legacyAgent) {
+// A rewrite can keep the same event IDs. Check the old header and tail before
+// using the cached branch as the parent of newly appended messages.
+function edges(head, end) {
+  return createHash('sha256').update(head).update(end).digest('base64');
+}
+
+async function sample(file, stat, legacyAgent, previous) {
   const handle = await openHistoryFile(file, legacyAgent, stat);
   try {
     const size = stat.size;
     const bytes = Buffer.allocUnsafe(Math.min(size, prefix + tail));
     const split = size > bytes.length;
     const head = await handle.read(bytes, 0, split ? prefix : bytes.length, 0);
+    if (head.bytesRead !== (split ? prefix : bytes.length)) return;
     const lines = bytes.toString('utf8', 0, head.bytesRead).split('\n');
     if (split) lines.pop();
     const first = parse(lines[0]);
@@ -79,6 +89,7 @@ async function sample(file, stat, legacyAgent) {
         typeof header.cwd !== 'string' || !header.cwd) return;
     if (split) {
       const {bytesRead} = await handle.read(bytes, prefix, tail, size - tail);
+      if (bytesRead !== tail) return;
       const end = bytes.toString('utf8', prefix, prefix + bytesRead);
       lines.push(...end.slice(end.indexOf('\n') + 1).split('\n'));
     }
@@ -98,15 +109,42 @@ async function sample(file, stat, legacyAgent) {
       turn = Date.parse(entry.timestamp) || Number(m.timestamp) || turn;
     }
     const {id, cwd, parentSession, branchOf, continuationOf} = header;
+    const end = split ? bytes.subarray(prefix) : bytes;
+    let clock, prior;
+    if (previous?.row.id !== id) previous = undefined;
+    if (previous) {
+      if (previous.size === size && previous.row.updated === stat.mtimeMs && previous.changed === stat.ctimeMs) {
+        clock = previous.clock;
+      } else if (previous.clock?.edge && previous.size < size) {
+        const n = Math.min(prefix, previous.size), offset = previous.size - n;
+        let old;
+        const base = size - end.length;
+        if (offset >= base) old = end.subarray(offset - base, previous.size - base);
+        else {
+          const buf = Buffer.allocUnsafe(n);
+          if ((await handle.read(buf, 0, n, offset)).bytesRead === n) old = buf;
+        }
+        if (old && edges(bytes.subarray(0,n), old) === previous.clock.edge) prior = previous.clock;
+      }
+    }
+    if (!clock) {
+      clock = await scanClock(handle, size, end, prior);
+      if (!clock) return;
+      if (clock.leaf && bytes.at(-1) === 10) {
+        clock.size = size;
+        clock.edge = edges(bytes.subarray(0,prefix), end.subarray(-prefix));
+      }
+    }
     const title = snippet((first?.type === 'title' && first.title) || rename || header.title ||
       (legacyAgent ? summary || prompt || preview : '新对话'), 120);
     const reference = branchOf || parentSession;
     const parent = typeof reference === 'string' ? (path.basename(reference).match(/_([0-9a-f-]{36})\.jsonl$/i)?.[1] || reference) : reference?.sessionId;
     return {
       row: {id, cwd, file, source: 'omp', title: title || '未命名会话', preview,
-        parent: typeof parent === 'string' ? parent : undefined, updated: stat.mtimeMs,
-        created: Date.parse(header.timestamp) || stat.birthtimeMs, size, model, stopReason, forkTrigger:header.forkTrigger},
-      turn, continuationOf, size, changed: stat.ctimeMs, queries: new Map()
+        parent: typeof parent === 'string' ? parent : undefined, updated: stat.mtimeMs, ...messageTimes(clock),
+        created: (typeof header.timestamp === 'number' ? header.timestamp : Date.parse(header.timestamp)) || previous?.row.created || stat.birthtimeMs,
+        size, model, stopReason, forkTrigger:header.forkTrigger},
+      clock, turn, continuationOf, size, changed: stat.ctimeMs, queries: new Map()
     };
   } finally { await handle.close(); }
 }
@@ -146,7 +184,7 @@ function latest(records, shared) {
     if (old && shared) shared.add(record.row.id);
     if (!old || old.row.updated < record.row.updated) byId.set(record.row.id, record);
   }
-  return [...byId.values()].sort((a,b) => b.row.updated - a.row.updated);
+  return [...byId.values()].sort((a,b) => (b.row.messageAt || b.row.created || 0) - (a.row.messageAt || a.row.created || 0));
 }
 
 function asMessage(entry) {
@@ -397,7 +435,10 @@ function createProjectIndex(root, legacyAgent, storage, {strict = false} = {}) {
         if (!stat.isFile()) return;
         let r = primary ? cache.get(file) : storage?.record(file,stat) || cache.get(file);
         if (!r || stat.mtimeMs !== r.row.updated || stat.size !== r.size || stat.ctimeMs !== r.changed ||
-            (strict && (r.stat.dev !== stat.dev || r.stat.ino !== stat.ino))) r = await sample(file, stat, legacyAgent);
+            (strict && (r.stat.dev !== stat.dev || r.stat.ino !== stat.ino))) {
+          const previous = primary ? storage.record?.(file, stat) || r : r;
+          r = await sample(file, stat, legacyAgent, previous);
+        }
         if (r && strict) r.stat = stat;
         if (r) next.set(file, r);
       } catch (err) { if (strict || !['ENOENT','EACCES','EPERM','EBUSY'].includes(err.code)) throw err; }

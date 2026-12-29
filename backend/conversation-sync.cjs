@@ -7,7 +7,7 @@ const {stamp}=require('./conversation-bundle.cjs')
 if(parentPort && workerData?.conversationIndex) {
   const {initialize}=require('./conversation-index.cjs')
   const {saveContext,readContext}=require('./compaction-context-store.cjs')
-  let db,queue=Promise.resolve(),failures=new Map()
+  let db,queue=Promise.resolve(),failures=new Map(),startup=true
   const primary=require('./conversation-primary.cjs')
   async function run({action,text,full,id,ids,blobs,stop,expected,empty,snapshot,query,fork}) {
     if(action==='close')return db?.close()
@@ -42,9 +42,21 @@ if(parentPort && workerData?.conversationIndex) {
       if(blobs&&!failures.size&&!cancelled())primary.collectBlobs(db,workerData,cancelled)
       return errors
     }
-    const {sources,errors,failures:current}=await db.sync(workerData,full)
+    const snapshotResult=await db.sync(workerData,full)
+    const {errors,failures:current}=snapshotResult
     failures=current
-    return {sources,stats:db.stats(),failures,error:errors.slice(0,3).join(' · '),pending:errors.length}
+    // Only the first, full checkpoint precedes all checkout, pin and native
+    // admissions. Never migrate a conversation underneath an active worker.
+    if(startup && workerData.primary && !errors.length) {
+      try {
+        if(await require('./audio-maintenance.cjs').applyPending(db,workerData)) snapshotResult.sources=db.sources()
+      } catch(error) {
+        snapshotResult.sources=db.sources()
+        console.warn('保留音频清理请求，下次启动重试',error.message)
+      }
+    }
+    startup=false
+    return {sources:snapshotResult.sources,stats:db.stats(),failures,error:errors.slice(0,3).join(' · '),pending:errors.length}
   }
   parentPort.on('message',request=>{
     queue=queue.then(async()=>{

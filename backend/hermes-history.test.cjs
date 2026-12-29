@@ -76,7 +76,7 @@ test('only public text reaches previews or transcripts, including NUL-prefixed m
   const before = fs.readFileSync(file)
   const [row] = await history.list()
   assert.deepEqual(row, {source:'hermes', id, title:'请求 第二段', preview:'请求 第二段', cwd:'D:/example',
-    created:start*1000, updated:(start+13)*1000, lastPrompt:start*1000+5125})
+    created:start*1000, updated:(start+13)*1000, messageAt:(start+13)*1000, lastPrompt:start*1000+5125})
   assert.deepEqual(await history.get({id}), row)
   const data = await history.read({id})
   assert.deepEqual(data.messages, [
@@ -114,8 +114,8 @@ test('compression folds protected copies and carriers while forks and resets kee
   })
   const rows = await history.list()
   assert.deepEqual(rows.map(x => x.id).sort(), [id,'hermes:'+branch,'hermes:'+reset])
-  assert.deepEqual(rows[0], {source:'hermes', id, title:'现名', preview:'开头', cwd:'', created:start*1000,
-    updated:(start+30)*1000, lastPrompt:(start+7)*1000})
+  assert.deepEqual(rows.at(-1), {source:'hermes', id, title:'现名', preview:'开头', cwd:'', created:start*1000,
+    updated:(start+30)*1000, messageAt:(start+7)*1000, lastPrompt:(start+7)*1000})
   assert.deepEqual((await history.read({id})).messages.map(x => x.content), ['开头','答复','继续','完成','继续'])
   assert.equal(await history.get({id:'hermes:'+tip}), null)
   assert.deepEqual((await history.read({id:'hermes:'+branch})).messages.map(x => x.content), [branch])
@@ -255,6 +255,19 @@ test('hidden, archived, background and non-conversation rows cannot be opened by
   }
 })
 
+test('undated legacy messages use activity only if the session also has no creation time', async t => {
+  const {seed,history} = fixture(t)
+  const other = '20260101_120200_bbbbbb'
+  seed((session,message) => {
+    session(root,{started_at:null,last_activity_at:start+20})
+    session(other,{last_activity_at:start+30})
+    for (const key of [root,other]) message(key,'user','旧记录',0,{timestamp:null})
+  }, `CREATE TABLE sessions(id TEXT PRIMARY KEY, started_at REAL, last_activity_at REAL);
+      CREATE TABLE messages(session_id TEXT, role TEXT, content TEXT, timestamp REAL);`)
+  const rows = await history.list()
+  assert.deepEqual(rows.map(row=>[row.id,row.lastPrompt,row.messageAt,row.created]),
+    [[id,0,(start+20)*1000,0],['hermes:'+other,0,0,start*1000]])
+})
 test('older stores recover slash commands and steer text without the model scaffolding', async t => {
   const {seed, history} = fixture(t)
   seed((session, message) => {

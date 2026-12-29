@@ -10,7 +10,7 @@ import { CommandMenu, SideQuestions, mentionAt, rememberCommand, useCommands } f
 import { effortLabels as efforts } from './agentStatus.mjs'
 import { commandWait, goalCommand, invocation, parseCommand, switchMode } from './commandCatalog.js'
 import { useDraft } from './commandDrafts.js'
-import { fileMention, mediaKind, pastedMediaPaths, pathOnlyHeader, queuedDraft, videoHeader } from './attachmentPaths.mjs'
+import { audioHeader, fileMention, mediaKind, pastedMediaPaths, pathOnlyHeader, queuedDraft, videoHeader } from './attachmentPaths.mjs'
 
 const number = value => typeof value === 'number' ? value.toLocaleString('zh-CN') : '—'
 const imageAttachments = images => (images || []).map(image => ({ name: '图片', image }))
@@ -482,10 +482,15 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
         // File and extension commands split only at a literal space. A newline
         // immediately after the name would send the raw invocation as prose.
         const delimiter = call && !call.args ? ' ' : '\n\n'
-        const mentions = [...new Set(media.filter(f => f.kind !== 'video').map(f => fileMention(f.path)))].join('\n')
-        const videos = [...new Set(media.filter(f => f.kind === 'video').map(f => f.path))]
+        const imagesByPath = new Set(), audio = new Set(), videos = new Set()
+        for (const file of media) {
+          if (file.kind === 'audio') audio.add(file.path)
+          else if (file.kind === 'video') videos.add(file.path)
+          else imagesByPath.add(fileMention(file.path))
+        }
         const message = [action.params.message, refs, paths.length && `附件路径\n${paths.join('\n')}`,
-          mentions, videos.length && `${videoHeader}\n${videos.join('\n')}`, only.length && `${pathOnlyHeader}\n${only.join('\n')}`].filter(Boolean).join(delimiter)
+          [...imagesByPath].join('\n'), audio.size && [audioHeader, ...audio].join('\n'),
+          videos.size && [videoHeader, ...videos].join('\n'), only.length && `${pathOnlyHeader}\n${only.join('\n')}`].filter(Boolean).join(delimiter)
         const images = files.filter(f => f.image && !f.pathOnly).map(f => f.image)
         const preview = !call || call.command.name === 'queue'
         const cleared = preview && !separate && latest.current === draft

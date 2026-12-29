@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto'
-import { mediaKind, pathOnlyHeader, videoPaths } from '../src/attachmentPaths.mjs'
+import { audioPaths, mediaKind, pathOnlyHeader, videoPaths } from '../src/attachmentPaths.mjs'
+import { transientAudio, restoreAudio } from './forge-audio.mjs'
 import { bindVideoTools, registerVideo, videoContext } from './forge-video.mjs'
+import { bindChatTasks } from './chat-task.ts'
 import { BUILTIN_TOOLS, HIDDEN_TOOLS } from '@oh-my-pi/pi-coding-agent/tools/registry'
 
 bindVideoTools({BUILTIN_TOOLS, HIDDEN_TOOLS})
+bindChatTasks(BUILTIN_TOOLS)
 
 const key = path => path.replaceAll('\\', '/').toLowerCase()
 const fingerprint = data => createHash('sha256').update(data).digest('hex')
@@ -13,58 +16,105 @@ const fingerprint = data => createHash('sha256').update(data).digest('hex')
 // so withdrawn items and historical text can never trigger a filesystem read.
 function registerInputFiles(pi) {
   const inputs = new Map()
-  let prepared
+  let prepared, detach
   const clear = () => { inputs.clear(); prepared = undefined }
   pi.on('agent_end', clear)
-  pi.on('session_shutdown', clear)
-  pi.on('input', async ({text}, ctx) => {
-    if (ctx.agent.kind !== 'main' || !text) return
+  pi.on('session_shutdown', () => { clear(); detach?.() })
+  pi.on('message_end', ({message}) => { if (message.role === 'assistant') prepared = undefined })
+  function capture(text, ctx, extractFileMentions) {
     prepared = undefined
-    const videos = videoPaths(text)
+    const media = audioPaths(text)
+    media.push(...videoPaths(text))
     let prompt = text
     if (text.includes('@')) {
-      // Intercept typed @video mentions before the built-in idle prompt handler
-      // persists them. Leave ordinary @files and non-mention text untouched.
-      const {extractFileMentions} = await import('@oh-my-pi/pi-coding-agent/utils/file-mentions')
-      const mentioned = new Set(extractFileMentions(text).filter(path => mediaKind(path) === 'video'))
-      if (mentioned.size) prompt = text.replace(/(^|[\s([{<"'`])@("[^"]+"|'[^']+'|[^\s@]+)/g, (match, prefix, token) => {
-        const path = extractFileMentions('@' + token)[0]
-        if (!mentioned.has(path)) return match
-        videos.push(path)
-        return prefix + token
+      // Match OMP's token boundaries without consuming a neighbouring quote.
+      // Only intercept media whose original would otherwise be copied.
+      prompt = text.replace(/@("[^"]+"|'[^']+'|[^\s@]+)/g, (match, token, offset) => {
+        if (offset && !/[\s([{<"'`]/.test(text[offset - 1])) return match
+        const path = extractFileMentions(match)[0]
+        const kind = mediaKind(path)
+        if (kind !== 'audio' && kind !== 'video') return match
+        media.push(path)
+        return token
       })
     }
     const queuedMentions = !ctx.isIdle() && prompt.includes('@')
-    if (videos.length || queuedMentions) inputs.set(prompt, { videos, queuedMentions })
+    if (media.length || queuedMentions) inputs.set(prompt, { media, queuedMentions })
+    return prompt
+  }
+  pi.on('input', async ({text}, ctx) => {
+    if (ctx.agent.kind !== 'main' || !text) return
+    const extract = text.includes('@') && (await import('@oh-my-pi/pi-coding-agent/utils/file-mentions')).extractFileMentions
+    const prompt = capture(text, ctx, extract)
     if (prompt !== text) return { text: prompt }
   })
+  // Task assignments and steps call AgentSession.prompt directly, bypassing
+  // RPC input. Intercept this child's own session before native @ expansion.
+  pi.on('session_start', async (_, ctx) => {
+    if (ctx.agent.kind !== 'sub') return
+    const child = pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session
+    if (child?.sessionManager !== ctx.sessionManager) return
+    const {extractFileMentions} = await import('@oh-my-pi/pi-coding-agent/utils/file-mentions')
+    const prompt = child.prompt
+    const wrapped = (text, options) => prompt.call(child, capture(text, ctx, extractFileMentions), options)
+    child.prompt = wrapped
+    detach = () => { if (child.prompt === wrapped) child.prompt = prompt }
+  })
   pi.on('before_agent_start', async ({prompt}, ctx) => {
-    if (ctx.agent.kind !== 'main' || !prompt) return
+    if (!prompt) return
     // Changing active tools can restart preparation for the same submission.
     if (prepared?.prompt === prompt) return prepared.result
     if (!inputs.size) return
     const {extractFileMentions, generateFileMentionMessages} = await import('@oh-my-pi/pi-coding-agent/utils/file-mentions')
     const requested = new Set()
-    for (const [text, { videos, queuedMentions }] of inputs) {
+    for (const [text, { media, queuedMentions }] of inputs) {
       if (prompt !== text && !(`\n\n${prompt}\n\n`).includes(`\n\n${text}\n\n`)) continue
       inputs.delete(text)
-      for (const path of videos) requested.add(path)
+      for (const path of media) requested.add(path)
       if (queuedMentions) for (const path of extractFileMentions(text)) requested.add(path)
     }
-    if (!requested.size) return
-    const {persistSessionMediaFile} = await import('@oh-my-pi/pi-coding-agent/utils/media-file')
-    const [mention] = await generateFileMentionMessages([...requested], ctx.cwd, {
-      keepMediaFile: (path, kind) => mediaKind(path) === 'video' ? undefined : persistSessionMediaFile(path, kind, ctx.sessionManager),
-      signal: ctx.signal
-    })
-    if (!mention) return
+    // Omit keepMediaFile for both audio and video. Process one at a time so
+    // even large batches never retain rejected recordings until the end.
+    const files = []
+    for (const path of requested) {
+      const [mention] = await generateFileMentionMessages([path], ctx.cwd, {signal:ctx.signal})
+      if (ctx.signal?.aborted) return
+      if (!mention) {
+        if (mediaKind(path) === 'audio') files.push({path, skippedReason:'binary', content:'无法读取音频原文件，请检查路径后重新附加。'})
+        continue
+      }
+      for (const file of mention.files) {
+        if (file.audio) file.audio = transientAudio(ctx, file.audio)
+        files.push(file)
+      }
+    }
+    if (!files.length) return
     // Hook messages are journalled as custom entries. Restore the native role
     // only for context conversion, keeping a single snapshot across retries.
-    const result = {message: {customType:'forge-file-mention', display:true, attribution:'user',
-      content:mention.files.map(f => f.path).join('\n'), details:{files:mention.files}}}
+    const result = {message: {customType:'forge-file-mention', display:true, attribution:ctx.agent.kind === 'sub' ? 'agent' : 'user',
+      content:files.map(f => f.path).join('\n'), details:{files}}}
     prepared = {prompt,result}
     return result
   })
+}
+
+// Only an active, in-memory reference can supply bytes. Old native and Forge
+// entries can contain inline audio or blob references. Never replay either.
+function projectAudio(message, ctx) {
+  let files
+  for (const [index, file] of message.files.entries()) {
+    if (!file.audio) continue
+    const {audio, ...entry} = file
+    const restored = audio.forgeAudio && restoreAudio(ctx, audio)
+    if (restored) entry.audio = {...restored,forgeAudio:audio.forgeAudio}
+    else {
+      const reason = audio.omitted || '历史附件仅保留引用，本次未附带原声。此提示不表示当时读取失败。'
+      entry.content = file.content ? `${file.content}\n${reason}` : reason
+    }
+    files ??= message.files.slice()
+    files[index] = entry
+  }
+  return files ? {...message, files} : message
 }
 
 // OMP's @file route stores previews under fileMention, whereas the CLI also
@@ -72,7 +122,7 @@ function registerInputFiles(pi) {
 // actually supplied a native video for that file in this very request.
 export function registerMedia(pi,discover) {
   registerInputFiles(pi)
-  registerVideo(pi,discover)
+  const prepareMedia = registerVideo(pi,discover)
   const previews = new Map()
   pi.on('context', ({ messages }, ctx) => {
     previews.clear()
@@ -83,6 +133,7 @@ export function registerMedia(pi,discover) {
       if (original.role === 'custom' && original.customType === 'forge-file-mention' && Array.isArray(original.details?.files)) {
         message = {role:'fileMention', timestamp:original.timestamp, files:original.details.files}
       }
+      if (message.role === 'fileMention') message = projectAudio(message, ctx)
       message = prepare(message)
       if (message !== original) {
         next ??= messages.slice()
@@ -156,4 +207,5 @@ export function registerMedia(pi,discover) {
     })
     if (changed) return { ...payload, messages }
   })
+  return prepareMedia
 }

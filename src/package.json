@@ -1,0 +1,7 @@
+{
+  "name": "revar-forge-renderer",
+  "private": true,
+  "dependencies": {
+    "katex": "0.19.4"
+  }
+}

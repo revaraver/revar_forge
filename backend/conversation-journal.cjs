@@ -1,6 +1,7 @@
 'use strict'
 
 const { TextDecoder } = require('node:util')
+const { visible } = require('./message-clock.mjs')
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const nonempty = value => typeof value === 'string' && value.trim() !== ''
@@ -12,12 +13,6 @@ function parentUuid(ref) {
   if (uuid.test(ref)) return ref
   const match = /(?:^|[/\\_])([0-9a-f-]{36})\.jsonl$/i.exec(ref)
   return match && uuid.test(match[1]) ? match[1] : null
-}
-
-function visible(value) {
-  return !value.hidden && !value.redacted && !value.private && !value.isPrivate && !value.synthetic &&
-    value.display !== false && (value.visibility === undefined || value.visibility === 'public') &&
-    (value.attribution === undefined || value.attribution === 'user')
 }
 
 function publicText(entry, message = entry.message, check) {

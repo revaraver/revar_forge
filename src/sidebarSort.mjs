@@ -32,7 +32,10 @@ export function sidebarLayout(layout) {
 }
 
 export function updatedTime(session, activity) {
-  return Math.max(session.updated || 0, activity.updated || 0) || session.created || 0
+  // Only older histories lack messageAt. A zero clock means an empty conversation,
+  // whose creation date must survive later file writes and task status changes.
+  return Math.max(session.messageAt ?? session.updated ?? 0, session.lastPrompt || 0,
+    activity?.messageAt || 0, activity?.lastPrompt || 0) || session.created || 0
 }
 
 export function promptTime(session, activity, historical) {
@@ -66,65 +69,28 @@ export function linkFuseEntries(entries, links) {
     captain.fuseRank = rank
     captain.fuseActive = captain.busy || captain.waiting || (!!captain.worker && live)
     captain.root = root
-    if (captain.fuseActive) root.familyActive = true
   }
 }
 
-// A pending dialog can outlive a busy snapshot. Neither completion nor an
-// unread/error badge represents ongoing work. Fuse activity protects the head
-// without changing its own status, filters or clock.
-const activeEntry = row => row.busy || row.waiting || row.familyActive
 const displayKey = row => row.session?.id ?? row.key
 
-// Start with the normal time order. Previously displayed active rows must
-// remain in sequence. Each other row has an earliest allowed gap in that
-// sequence, just after the last active row formerly above it.
-function protectOrder(sorted, previous, active, time) {
-  if (!previous?.length || sorted.length < 2) return sorted
-  const tied = sorted.some((row, i) => i > 0 && time(row) === time(sorted[i - 1]))
-  if (!tied && !sorted.some(active)) return sorted
-  const current = new Map(sorted.map(row => [displayKey(row), row]))
-  const guards = [], earliest = new Map(), rank = tied ? new Map() : null
-  for (const key of previous) {
-    const row = current.get(key)
-    if (!row) continue
-    if (rank) rank.set(row, rank.size)
-    earliest.set(row, guards.length)
-    if (active(row)) guards.push(row)
-  }
-  // Worker snapshots may change input order even when the clocks are tied.
-  const ordered = rank
-    ? sorted.slice().sort((a,b) => time(b) - time(a) || (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size))
-    : sorted
-  if (!guards.length) return ordered
-
-  // Visit newest first. Once a guard is encountered, all remaining rows
-  // can let it pass. Skip already passed guards, compressing repeated walks.
-  const gaps = Array.from({ length: guards.length + 1 }, () => [])
-  const next = gaps.map((_, i) => i)
-  for (const row of ordered) {
-    let i = earliest.get(row) ?? 0
-    if (guards[i] === row) {
-      next[i] = i + 1
-      continue
-    }
-    while (next[i] !== i) {
-      next[i] = next[next[i]]
-      i = next[i]
-    }
-    gaps[i].push(row)
-  }
-  guards.forEach((guard, i) => gaps[i].push(guard))
-  return gaps.flat()
+// History and worker snapshots may arrive in a different order. Only a tie
+// uses the previous display, so new messages can pass any running row.
+function stableTies(sorted, previous, time) {
+  if (!previous?.length || !sorted.some((row, i) => i && time(row) === time(sorted[i - 1]))) return sorted
+  const rank = new Map()
+  for (const key of previous) rank.set(key, rank.size)
+  return sorted.slice().sort((a, b) => time(b) - time(a) ||
+    (rank.get(displayKey(a)) ?? rank.size) - (rank.get(displayKey(b)) ?? rank.size))
 }
 
 // Build a fresh snapshot per render. The caller publishes only committed
 // orders, never intermediate renders or the raw order of incoming sessions.
 export function sidebarOrder(sortBy, previous) {
   const next = new Map()
-  function arrange(scope, sorted, active = activeEntry, time = row => row.updated) {
+  function arrange(scope, sorted, time = row => row.updated) {
     if (sortBy !== 'default' && sortBy !== 'last_updated') return sorted
-    const rows = protectOrder(sorted, previous?.get(scope), active, time)
+    const rows = stableTies(sorted, previous?.get(scope), time)
     next.set(scope, rows.map(displayKey))
     return rows
   }
@@ -286,7 +252,7 @@ export function projectForest(groups, projects, groupBy, sortBy, order, display)
     if (fixed) list.sort(byRank)
     else {
       list.sort((a, b) => latest(b) - latest(a))
-      if (display) list = display.arrange(`folders:${parent}`, list, node => node.all.some(activeEntry), latest)
+      if (display) list = display.arrange(`folders:${parent}`, list, latest)
     }
     return list
   }

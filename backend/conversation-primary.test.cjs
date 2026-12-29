@@ -3,6 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict')
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
 const {randomUUID,randomBytes}=require('node:crypto')
 const {hash}=require('./conversation-bundle.cjs')
+const {DatabaseSync}=require('node:sqlite')
 const start=require('./conversation-sync.cjs')
 const primary=require('./conversation-primary.cjs')
 const encode=row=>JSON.stringify(row)+'\n'
@@ -38,6 +39,46 @@ async function fixture(t,extra='') {
   }
   return {root,opts,id,file,frozen,digest,image,open,close,direct}
 }
+test('旧归档、活动副本与回收重启统一按当前分支的真实消息计时',async t=>{
+  const entry=(id,parentId,role,timestamp,content,extra)=>encode({type:'message',id,parentId,
+    timestamp:'2030-01-01T00:00:00Z',message:{role,timestamp,content,...extra}})
+  const f=await fixture(t,entry('q','m','user',100,'提问')+entry('a','q','assistant',200,'答复',{stopReason:'stop'})+
+    entry('tool','a','assistant',300,[{type:'text',text:'查询中'},{type:'toolCall'}],{stopReason:'stop'})+
+    entry('output','tool','toolResult',400,'长结果'.repeat(24000))+
+    entry('comment','output','assistant',500,[{type:'text',text:'进度',textSignature:'{"phase":"commentary"}'}])+
+    entry('notice','comment','user',600,'<system-notice>后台通知</system-notice>')+
+    entry('aborted','notice','assistant',700,'未完成',{stopReason:'aborted'})+
+    entry('other','aborted','user',800,'别的分支')+encode({type:'model_usage',id:'usage',parentId:'other',activeLeafId:'aborted'}))
+  const initial=await f.open(), work=initial.catalog()[0].row.file
+  const times=row=>[row.lastPrompt,row.messageAt]
+  assert.deepEqual(times(initial.catalog()[0].row),[100,200])
+  await f.close()
+  // Simulate the older metadata-only catalog. Only SQLite has the journal.
+  const db=new DatabaseSync(path.join(f.opts.dataDir,'conversations.sqlite'))
+  try {db.exec(`UPDATE sources SET row_json=json_remove(row_json,'$.clock','$.row.messageAt','$.row.lastPrompt')`)}
+  finally {db.close()}
+  const storage=await f.open(),api=require('./history.cjs')({storage})
+  const current=async()=>times((await api.projectRows())[0])
+  assert.deepEqual(await current(),[100,200])
+  assert(!fs.existsSync(work))
+  await storage.checkout(f.id)
+  assert.deepEqual(await current(),[100,200])
+  fs.appendFileSync(work,entry('image','aborted','user',900,[{type:'image',data:'photo'}]))
+  assert.deepEqual(await current(),[900,900])
+  fs.appendFileSync(work,entry('late','image','assistant',850,'稍早开始的答复',{stopReason:'stop'}))
+  assert.deepEqual(await current(),[900,900])
+  fs.appendFileSync(work,entry('reply','late','assistant',1000,[{type:'thinking',thinking:'推理'},{type:'text',text:'完成'}],{stopReason:'end_turn'}))
+  assert.deepEqual(await current(),[900,1000])
+  fs.appendFileSync(work,entry('agent','reply','user',1100,'代发',{attribution:'agent'})+
+    entry('progress','agent','assistant',1200,'工作中',{phase:'commentary'})+
+    encode({type:'title_change',id:'rename',parentId:'progress',title:'改名'}))
+  assert.deepEqual(await current(),[900,1000])
+  await storage.sweepIdle()
+  assert(!fs.existsSync(work),storage.status().error)
+  await f.close()
+  const reopened=await f.open()
+  assert.deepEqual(times(reopened.catalog()[0].row),[900,1000])
+})
 test('镜像一次切换到主库，离线无原件，恢复子代理、图片及附件，显式回收后可重新签出',async t=>{
   const f=await fixture(t),s=await f.open()
   assert.equal(s.status().mode,'sqlite',s.status().error)

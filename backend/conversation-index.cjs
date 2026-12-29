@@ -7,6 +7,7 @@ const {randomUUID}=require('node:crypto')
 const {ConversationStore}=require('./conversation-store.cjs')
 const {captureCheckpoint,stamp,uuid}=require('./conversation-bundle.cjs')
 const {sample}=require('./history.cjs')
+const {readMessageTime,messageTimes}=require('./message-clock.mjs')
 const extra=`CREATE TABLE IF NOT EXISTS sources(
   id TEXT PRIMARY KEY REFERENCES chats ON DELETE CASCADE, file TEXT NOT NULL UNIQUE,
   stamp TEXT NOT NULL, row_json TEXT NOT NULL) STRICT;
@@ -37,6 +38,36 @@ class NativeIndex extends ConversationStore {
   sources() {
     return this._sql.all`SELECT s.*,c.project FROM sources s JOIN chats c USING(id)`
   }
+  // Older snapshots have no message times. The active-event index already
+  // resolves rewinds. Read just the candidate envelopes for visibility, image
+  // prompts and stop reasons, without restoring journals or task sidecars.
+  backfillClocks(sources,errors,failures) {
+    const sql=this._sql
+    const missing=sql.all`SELECT s.id,s.file AS path,f.id AS file FROM sources s JOIN files f ON f.chat=s.id AND f.sid=s.id
+      WHERE json_extract(s.row_json,'$.row.messageAt') IS NULL OR json_extract(s.row_json,'$.row.lastPrompt') IS NULL`
+    if(missing.length)this._transaction(()=>{
+      for(const {id,path:journal,file} of missing) {
+        const source=sources.get(journal),record=JSON.parse(source.row_json),clock={lastPrompt:0,lastReply:0}
+        try {
+          for(const event of sql.iterate`SELECT role,start,len FROM events WHERE file=${file} AND active=1
+            AND (role='user' OR (role='assistant' AND body IS NOT NULL)) ORDER BY row DESC`) {
+            if(event.role==='user'?clock.lastPrompt:clock.lastReply)continue
+            readMessageTime(clock,JSON.parse(this._range(file,event.start,event.len)))
+            if(clock.lastPrompt && clock.lastReply)break
+          }
+        } catch(error) {
+          errors.push(`${path.basename(source.file)} · ${error.message}`)
+          failures.set(id,error.message)
+          continue
+        }
+        Object.assign(record.row,messageTimes(clock))
+        record.clock=clock
+        source.row_json=JSON.stringify(record)
+        sql.run`UPDATE sources SET row_json=${source.row_json} WHERE id=${id}`
+      }
+    })
+    this.clocksReady=!failures.size
+  }
   // A v3 header is a complete zero-message OMP journal. Publish it through
   // the same block store as a checkpoint, without checking out a working file.
   async createEmpty({sessionDir,dataDir}, {id,cwd,title,created,restore}) {
@@ -53,7 +84,7 @@ class NativeIndex extends ConversationStore {
     const bytes=Buffer.from(JSON.stringify(header)+'\n')
     const journal=require('./conversation-journal.cjs').inspectJournal(bytes)
     const size=bytes.length, current=JSON.stringify([size,created,created])
-    const row={id,cwd,file,source:'omp',title:title||'新对话',created,updated:created,size}
+    const row={id,cwd,file,source:'omp',title:title||'新对话',created,updated:created,size,lastPrompt:0,messageAt:0}
     const record={row,turn:0,size,changed:created}
     const sql=this._sql
     return this._transaction(()=>{
@@ -71,7 +102,8 @@ class NativeIndex extends ConversationStore {
   }
   async commitFile(file,stat,members,blobDir,source) {
     const sql=this._sql, current=stamp(stat)
-    const record=source?.stamp===current ? JSON.parse(source.row_json) : await sample(file,stat)
+    const prior=source && JSON.parse(source.row_json)
+    const record=source?.stamp===current ? prior : await sample(file,stat,undefined,prior)
     if(!record)throw Error('无法识别主日志')
     const {row}=record,id=uuid(row.id),project=members['sid:'+id]??null
     if(source && source.id!==id)throw Error('同一路径的会话 UUID 已改变')
@@ -134,6 +166,7 @@ class NativeIndex extends ConversationStore {
     const members=memberships(dataDir),errors=[],failures=new Map()
     this.reconcileDeletes(dataDir,sessionDir)
     const byFile=new Map(this.sources().map(r=>[r.file,r]))
+    if(!this.clocksReady)this.backfillClocks(byFile,errors,failures)
     const live=new Set(journals(sessionDir))
     for(const file of live) {
       try {

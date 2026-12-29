@@ -54,6 +54,9 @@ test('目录缺失时不创建文件；沿用原索引的续接、分支和全�
     assert.ok(!('sid' in row) && !('held' in row))
   }
   assert.equal(rows.find(r => r.originalId === 'child').parent, 'legacy:current')
+  const current = rows.find(r => r.originalId === 'current')
+  assert.equal(current.lastPrompt, Date.parse('2099-01-01T00:00:00Z'))
+  assert.equal(current.messageAt, current.lastPrompt)
   assert.deepEqual(await history.search({text:'续接标题'}), ['legacy:current'])
   assert.deepEqual(await history.search({text:'  NEEDLE  '}), ['legacy:current'])
   for (const text of ['废弃分支', '过期', ' ']) assert.deepEqual(await history.search({text}), [])

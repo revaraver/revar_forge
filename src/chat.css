@@ -268,6 +268,11 @@
 .oc-tool-line .oc-tool-caret:hover { background: transparent; }
 .oc-tool-line:hover .oc-tool-caret, .oc-tool-line.oc-tool-open .oc-tool-caret { opacity: 1; color: var(--subtext); }
 .oc-tool-line a { font-family: var(--oc-mono); font-size: calc(var(--ui-size) - 0.5px); color: var(--subtext); }
+.oc-tool-line > a[data-forge-ref^="session://"] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-family: inherit; }
+.oc-chat-report { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; margin: 0 0 5px 14px; font-size: var(--compact-size); overflow-wrap: anywhere; }
+.oc-chat-report > :not(:first-child) { max-width: 100%; padding: 1px 6px; border-radius: 5px; background: var(--surface); color: var(--subtext); }
+.oc-chat-report > a[data-forge-ref] { color: var(--accent); }
+.oc-chat-report > a:hover { text-decoration: underline; }
 .or-badge { display:inline-flex; align-items:center; justify-content:center; font:600 9.5px/1 var(--oc-mono); padding:2px 3.5px; border-radius:3px; background:color-mix(in srgb, var(--muted) 18%, transparent); color:var(--subtext); flex:none; letter-spacing:-.02em; }
 .or-badge[data-ext=ts] { color:#5b9cf6; background:#5b9cf61f; }
 .or-badge[data-ext=jsx] { color:#61dafb; background:#61dafb1f; font-size:11px; padding:1px 3px; }

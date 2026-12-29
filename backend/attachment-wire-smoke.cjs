@@ -3,9 +3,24 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http')
 const {randomUUID}=require('node:crypto'),{once}=require('node:events'),{execFileSync}=require('node:child_process')
 const assert=require('node:assert/strict'),{profile,respond,text}=require('./fuse-smoke.cjs'),make=require('./omp.cjs')
-const {fileMention,pathOnlyHeader}=require('../src/attachmentPaths.mjs')
+const {audioHeader,fileMention,pathOnlyHeader}=require('../src/attachmentPaths.mjs')
 const strata=path.join(__dirname,'..','plugins','migrated-omp','extensions','strata-native-video.ts')
 const responses=require('./summary-wire-smoke.cjs')
+// Check every physical session file, including extensionless media blobs. A
+// hydrated RPC history alone cannot tell inline data from a persisted blob.
+function checkAudioStorage(original,agent=process.env.PI_CODING_AGENT_DIR){
+  const encoded=original.toString('base64')
+  let journal=false
+  for(const entry of fs.readdirSync(agent,{recursive:true,withFileTypes:true})){
+    if(!entry.isFile())continue
+    const file=path.join(entry.parentPath,entry.name),bytes=fs.readFileSync(file)
+    assert.doesNotMatch(file,/\.wav$/i,`Unexpected audio sidecar: ${file}`)
+    assert(!bytes.includes(original)&&!bytes.includes(encoded),`Original recording persisted in ${file}`)
+    if(file.endsWith('.jsonl')&&bytes.includes('forgeAudio'))journal=true
+  }
+  assert(journal,'Audio reference absent from the session journal')
+}
+
 async function test(){
   const root=process.cwd(),base=fs.mkdtempSync(path.join(os.tmpdir(),'forge-media-wire-')),cwd=path.join(base,'project'),dataDir=path.join(base,'data'),id=randomUUID()
   let bridge,requestError
@@ -59,7 +74,11 @@ async function test(){
     const msgs=(await rpc('get_messages')).messages
     const attachedFiles=msgs.flatMap(m=>m.role==='fileMention'?m.files:m.customType==='forge-file-mention'?m.details.files:[])
     assert(attachedFiles.some(f=>f.video?.metadata&&f.video.sourcePath===files[1]&&f.video.preview?.data))
-    assert(attachedFiles.some(f=>f.audio?.data&&f.audio.sourcePath))
+    const reference=attachedFiles.find(f=>f.path===files[2])?.audio
+    assert.equal(reference?.sourcePath,files[2])
+    assert.equal(reference.mimeType,'audio/wav')
+    assert.equal(reference.durationSeconds,1)
+    assert(!('data' in reference)&&!('blob' in reference))
     await rpc('set_model',{provider:'demo-local',modelId:'demo-strata'})
     const media=await ask('Check preserved media')
     assert.equal(media.videos,plugin?1:0);assert.equal(media.images,plugin?1:2)
@@ -81,13 +100,30 @@ async function test(){
     const plain=await ask('Check text fallback')
     assert.equal(plain.model,'demo-worker');assert.equal(plain.images+plain.videos+plain.audio,0)
     await rpc('set_model',{provider:'demo-audio',modelId:responses.model})
-    const audio=await ask('Check preserved audio')
-    assert.equal(audio.model,responses.model);assert.equal(audio.audio,1)
-    const data=attachedFiles.find(f=>f.audio).audio.data
-    assert(audio.parts.some(p=>p.type==='input_audio'&&JSON.stringify(p).includes(data)),'Provider did not receive the original WAV data')
-    console.log('OMP media history and model switching OK')
+    const historical=await ask('Check audio references after model change')
+    assert.equal(historical.model,responses.model);assert.equal(historical.audio,0)
+    assert(historical.parts.some(p=>p.text?.includes('audio/wav')&&p.text.includes('未附带原声')))
+    const originalWav=fs.readFileSync(files[2]),url='data:audio/wav;base64,'+originalWav.toString('base64')
+    for(const message of [`Listen.\n\n${audioHeader}\n${files[2]}`,`Listen again @${path.basename(files[2])}.`,fileMention(files[2])]){
+      const current=await ask(message)
+      assert.equal(current.audio,1,'Expected only the current attachment')
+      assert(current.parts.some(p=>p.type==='input_audio'&&p.audio_url===url),'Provider did not receive the original WAV data')
+    }
+    const pathOnly=await ask(`${pathOnlyHeader}\n${files[2]}`)
+    assert.equal(pathOnly.audio,0)
+    const entries=(await rpc('get_messages')).messages.flatMap(m=>m.role==='fileMention'?m.files:m.customType==='forge-file-mention'?m.details.files:[])
+    const recordings=entries.filter(f=>f.audio)
+    assert.equal(recordings.length,4)
+    for(const {audio} of recordings){
+      assert.equal(audio.sourcePath,files[2]);assert.equal(audio.durationSeconds,1)
+      assert(!('data' in audio)&&!('blob' in audio))
+    }
+    await bridge.release({id});bridge=null
+    checkAudioStorage(originalWav)
+    console.log('OMP media history, transient WAV delivery, path-only mode and session storage OK')
   }finally{
     try{await bridge?.release({id})}finally{server.close();server.closeAllConnections();process.chdir(root);fs.rmSync(base,{recursive:true,force:true,maxRetries:6})}
   }
 }
-test().catch(e=>{console.error(String(e.stack||e).slice(0,600));process.exitCode=1})
+module.exports={checkAudioStorage}
+if(require.main===module)test().catch(e=>{console.error(String(e.stack||e).slice(0,600));process.exitCode=1})

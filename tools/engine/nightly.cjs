@@ -93,6 +93,7 @@ async function assemble(stable, target, { version, notes, previous }, base) {
   for (const file of ['desktop.cjs', 'preload.cjs', 'panel-preload.cjs', 'artwork/brand/revar_forge.ico',
     'src/attachmentPaths.mjs', 'LICENSE', 'Notice', 'README.md']) copy(file)
   for (const license of ['GoogleSansFlex-OFL.txt', 'SmileySans-OFL.txt']) copy('src/fonts/' + license, 'dist-v2/assets/' + license)
+  copy('src/node_modules/katex/LICENSE', 'dist-v2/assets/KaTeX-LICENSE.txt')
   const pkg = pack.application(root, target, copy, true)
   write(join(target, 'package.json'), { ...pkg, version, forgeBase: base.from, forgeNotes: notes, forgePreviousNotes: previous })
   fs.writeFileSync(join(target, 'backend/locations.cjs'), "'use strict'\nmodule.exports=require('./engine.cjs').activate()\n")

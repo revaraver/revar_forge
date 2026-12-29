@@ -1,10 +1,12 @@
 import { thinkingText } from './ompMessage.js'
 
 const chatActions = {
-  create: '新建对话', send: '发送消息', steer: '引导对话', status: '查询回复', wait: '等待回复', history: '读取历史'
+  create: '新建对话', send: '发送消息', steer: '引导对话', dispatch: '直派子代理',
+  status: '查询回复', wait: '等待回复', history: '读取历史', topic: '话题组'
 }
 const operations = {
   read: ['分析', '查看文件'], edit: ['编辑', '编辑文件'], write: ['写入', '写入文件'],
+  forge_audio_read: ['读取', '读取音频片段'], forge_video_read: ['读取', '读取视频片段'],
   apply_patch: ['编辑', '编辑文件'], fuse_deliver: ['交付', '交付文件'],
   grep: ['搜索', '搜索代码'], find: ['查找', '查找代码'], glob: ['查找', '查找文件'],
   bash: ['运行', '执行命令'], exec: ['运行', '执行命令'], shell: ['运行', '执行命令'], powershell: ['运行', '执行命令'],
@@ -461,21 +463,72 @@ export function displayToolName(name) {
   return name.replace(/^(functions\.)?orbit_(chat|workspace)$/, '$1forge_$2')
 }
 
+export function chatSessionId(value) {
+  const id = typeof value === 'string' && value.trim().replace(/^session:\/\//i,'').toLowerCase()
+  return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) ? id : ''
+}
+
+function chatReport(action, args, details) {
+  if (!['send','steer','create','dispatch'].includes(action) || details.status === 'review_required') return
+  if (args.notice === true) return {label:'仅告知负责人，不回送'}
+  // Only the receipt knows which roles, aliases and explicit IDs refer to the same session.
+  const resolved = Array.isArray(details.reportTo)
+  const recipients = resolved ? details.reportTo : args.reportTo
+  if (!Array.isArray(recipients)) return
+  if (!recipients.length) return {label:'不回送最终汇报'}
+  return {label:resolved ? '最终汇报给' : '拟汇报给', recipients}
+}
+
 export function toolSummary(name, args = {}, result, rawIntent = '') {
   const op = displayToolName(name).replace(/^functions\./,'')
   if (op === 'forge_chat') {
     const details = result && typeof result === 'object' ? result.details || result : {}
     const action = args.action || details.action
-    const label = Object.hasOwn(chatActions,action) ? chatActions[action] : '联系对话'
-    const state = {review_required:'已读取前文，尚未发送',sent:'已投递，不监听回复',queued:'排队中',running:'处理中',waiting:'等待用户操作',completed:'已回复',cancelled:'已取消',failed:'失败',interrupted:'未确认回复'}
-    const target = [args.title, details.sessionId, args.sessionId, args.ticket, details.ticket].map(firstLine).find(Boolean)
+    if (action === 'topic') {
+      const labels = {get:'查看话题组',create:'创建话题组',edit:'设置话题组',add:'添加组员',member:'调整成员关系',detach:'解除上下级',remove:'移出组员',disband:'解散话题组',work:'更新工作进展',note:'更新共享看板',deleteNote:'移除看板记录',history:'查看话题组历史',
+        permissions:'配置成员权限',grant:'临时授权指挥',revoke:'收回指挥权',respond:'回应审查意见'}
+      const verb = Object.hasOwn(labels,args.topicOp) ? labels[args.topicOp] : chatActions.topic
+      return {verb, category:chatActions.topic, detail:firstLine(args.name || args.role || args.sid), files:[], diff:null}
+    }
+    const label = action === 'history' && args.evidence ? '查阅执行证据' : Object.hasOwn(chatActions,action) ? chatActions[action] : '联系对话'
+    const report = chatReport(action, args, details)
+    const state = {review_required:'已读取前文，尚未发送',sent:report ? '已投递' : '已投递，不监听回复',queued:'排队中',running:'处理中',waiting:'等待用户操作',completed:'已回复',cancelled:'已取消',failed:'失败',interrupted:'未确认回复'}
+    const query = action === 'wait' || action === 'status'
+    const ticket = query && details.source !== 'agy' ? details.ticket || args.ticket : undefined
+    // A bare history ID can resolve to an Antigravity archive. Only the receipt
+    // identifies the source. A wait/status ticket never identifies a session.
+    const address = details.sessionId || (!query && args.sessionId)
+    const sessionId = details.source === 'agy' || (action === 'history' && !details.sessionId) ? '' : chatSessionId(address)
+    const target = sessionId || ticket ? { sessionId, ticket, title: firstLine(args.title) } : null
     const progress = action === 'history' && typeof details.hasMore === 'boolean'
       ? (details.hasMore ? '还有更早' : '已到最早') : state[details.status]
     const archive = action === 'history' && details.source === 'agy'
-    const detail = [archive && 'Antigravity 只读',progress,target].filter(Boolean).join(' · ')
-    return {verb:label, category:label, detail, files:[], diff:null}
+    const agent = action === 'dispatch' && [firstLine(args.name), firstLine(args.agent)].filter(Boolean).join(' ')
+    let quotes = 0, attachments = 0
+    if (Array.isArray(args.citations)) {
+      for (const citation of args.citations) {
+        const count = Array.isArray(citation?.files) ? citation.files.length : 0
+        if (citation && (citation.quote ?? !count)) quotes++
+        attachments += count
+      }
+    }
+    const subscribed = !report && details.subscribed === true && ['queued','running','waiting'].includes(details.status)
+    const detail = [firstLine(args.targetRole),archive && 'Antigravity 只读',progress,subscribed && '完成后自动回送',agent,quotes && `${quotes} 段原话`,
+      attachments && `${attachments} 个附件`,!target && (firstLine(address) || firstLine(args.title))].filter(Boolean).join(' · ')
+    return {verb:label, category:label, detail, target, report, files:[], diff:null}
   }
   const [verb, category] = operations[op] || (op.endsWith('comfy_txt2img') ? ['生成','生成图片'] : ['调用',name])
+  if (op === 'forge_audio_read' || op === 'forge_video_read') {
+    const meta = result?.details || {}
+    const start = meta.start_seconds ?? args.start_seconds ?? 0
+    const end = meta.end_seconds ?? args.end_seconds
+    const span = Number.isFinite(end) ? `${start}–${end} 秒` : ''
+    const audioOnly = op === 'forge_audio_read' || (args.modalities?.length === 1 && args.modalities[0] === 'audio')
+    const label = args.action === 'metadata' ? '媒体信息' : audioOnly ? '音频' : '视频'
+    const omitted = Array.isArray(meta.forgeAudioRefs) && meta.forgeAudioRefs.some(ref=>ref?.omitted)
+    const detail = [label,args.action !== 'metadata' && span,omitted && '超限未附加'].filter(Boolean).join(' · ')
+    return {verb,category,detail,intent:formatIntent(rawIntent || args.i),files:typeof args.path === 'string' ? [args.path] : [],diff:null}
+  }
   const files = []
   const isSearchOp = op === 'grep' || op === 'find' || op === 'glob'
   let embeddedRange = ''
@@ -590,7 +643,7 @@ export function collectTurnFileChanges(row, store, results) {
   return { files, additions, deletions }
 }
 
-const readOps = new Set(['read', 'grep', 'find', 'glob', 'web_search'])
+const readOps = new Set(['read', 'forge_audio_read', 'forge_video_read', 'grep', 'find', 'glob', 'web_search'])
 const editOps = new Set(['edit', 'write', 'apply_patch', 'fuse_deliver'])
 const runOps = new Set(['bash', 'exec', 'shell', 'powershell', 'eval'])
 
@@ -607,7 +660,7 @@ export function describeTurnFocus(row, store, results, activeTodoTitle = '') {
         const info = toolSummary(block.name || tool?.toolName || '工具', tool?.args || block.arguments || {}, result || tool?.result, block.intent || tool?.intent || block.arguments?.i)
         if (info.intent) return info.intent
         const file = info.files[0]?.split(/[\\/]/).filter(Boolean).at(-1)
-        const subject = file ? `${file}${info.range ? ' ' + info.range : ''}` : info.detail
+        const subject = file ? `${file}${info.range ? ' ' + info.range : ''}` : info.target?.title || info.detail
         const prefix = part.live ? '正在' : '已'
         return subject ? `${prefix}${info.verb} ${subject}` : `${prefix}${info.category}`
       }

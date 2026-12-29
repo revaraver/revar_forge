@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { rowIndex } from './historyPages.mjs'
 
 const MAX_PAGE = 40
 const margin = 450
@@ -53,17 +54,24 @@ function center(row, scroll, target) {
 // Antigravity's latest turn uses 75cqh minus its reserved 50px and a 48px
 // tail. Forge has 17px of flow padding. Measure the available scroll viewport.
 const TAIL_CLEARANCE = 31
-const RESUME_DISTANCE = 70
+const RESUME_DISTANCE = 2
 
-export default function useTimelineWindow(sid, items, target, setTarget, history, rememberReading) {
+export default function useTimelineWindow(sid, items, target, setTarget, history, rememberReading, unreadIndex, unreadKey, answerKey) {
   const scroll = useRef(null), flow = useRef(null), list = useRef(null), runway = useRef(null)
   const storageKey = `forge.chat.scroll.${sid}`
   const [saved] = useState(() => {
+    if (unreadIndex != null) return null
     const record = JSON.parse(localStorage.getItem(storageKey) || 'null')
     return record?.key ? record : null
   })
   const anchor = useRef(saved), follow = useRef(!saved), handled = useRef(null)
   const replyTop = useRef(null)
+  const opening = useRef(true), bypass = useRef(null), automatic = useRef(null)
+  const restoreIndex = unreadIndex ?? (saved && rowIndex(saved.key))
+  const restoring = opening.current && !target && restoreIndex != null && !!history?.gaps.some(gap => gap.from <= restoreIndex && restoreIndex < gap.to)
+  useLayoutEffect(() => {
+    if (restoring && !history.error) history.reveal(restoreIndex).catch(() => {}) // history exposes the retry UI
+  }, [history, restoring, restoreIndex])
   const lastScrollTop = useRef(0), lastMaxScroll = useRef(0), programmaticTop = useRef(null)
   const tail = useRef(null)
   const [above, setAbove] = useState(!!saved)
@@ -79,7 +87,7 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
   }, [items])
   const place = key => positions.get(key) ?? -1
   const pending = target && handled.current !== target
-  const wanted = pending ? target.key : windowKey
+  const wanted = pending ? target.key : opening.current && unreadKey ? unreadKey : windowKey
   let index = wanted ? place(wanted) : -1
   if (index < 0 && anchor.current && !follow.current) {
     index = place(anchor.current.key)
@@ -95,6 +103,9 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
     lastMaxScroll.current = Math.max(0, node.scrollHeight - node.clientHeight)
   }
   const jump = useCallback(() => {
+    opening.current = false
+    bypass.current = answerKey
+    automatic.current = null
     follow.current = true
     anchor.current = null
     replyTop.current = null
@@ -107,7 +118,7 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
       node.scrollTop = node.scrollHeight
       recordProgrammatic(node)
     }
-  }, [setTarget, rememberReading])
+  }, [setTarget, rememberReading, answerKey])
   function atBottom(node) {
     // Allow fractional layout rounding, but respect even a one-line scroll up.
     return end === items.length && node.scrollHeight - node.scrollTop - node.clientHeight <= 2
@@ -171,6 +182,7 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
     for (let el=event.target; el && el!==node; el=el.parentElement) {
       if (el.scrollTop > 0 && el.scrollHeight > el.clientHeight) return
     }
+    automatic.current = null
     follow.current = false
     anchor.current = saveAnchor(node, list.current)
     setAbove(true)
@@ -193,8 +205,10 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
     replyTop.current = null
     const deltaTop = curTop - lastScrollTop.current
     const clampedByShrink = maxScroll < lastMaxScroll.current - 1 && curTop >= maxScroll - 2
+    if (deltaTop && !clampedByShrink) automatic.current = null
     if (deltaTop < 0 && !clampedByShrink) follow.current = false
     else if (deltaTop > 0 && end === items.length && maxScroll - curTop <= RESUME_DISTANCE) {
+      bypass.current = answerKey
       follow.current = true
     }
     lastScrollTop.current = curTop
@@ -219,7 +233,30 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
           list.current.offsetHeight < node.clientHeight + 3 * margin) {
         setPage(Math.min(MAX_PAGE, page * 2))
       }
+      if (restoring) return
+      if (opening.current && !target && unreadKey) {
+        const row = rows[place(unreadKey) - start]
+        if (!row) return
+        center(row, node, { offset: 8 })
+        if (!atBottom(node)) {
+          follow.current = false
+          anchor.current = { key: unreadKey, offset: 8 }
+          setWindowKey(unreadKey)
+          setAbove(true)
+        }
+        recordProgrammatic(node)
+      }
+      opening.current = false
+      if (automatic.current && items[place(automatic.current)]?.progress) {
+        // A streaming text block acquired a tool call. Resume progress following.
+        automatic.current = null
+        anchor.current = null
+        follow.current = true
+        setWindowKey(null)
+        setAbove(false)
+      }
       if (target && handled.current !== target) {
+        automatic.current = null
         const slot = place(target.key)
         const row = rows[slot - start]
         if (!row) return
@@ -242,7 +279,18 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
           onScroll()
         }
       } else if (follow.current) {
-        node.scrollTop = node.scrollHeight
+        const answer = answerKey && bypass.current !== answerKey && rows[place(answerKey) - start]
+        const bottom = node.scrollHeight - node.clientHeight
+        const offset = 14
+        const limit = answer && node.scrollTop + answer.getBoundingClientRect().top - node.getBoundingClientRect().top - offset
+        if (answer && bottom - Math.max(0, limit) > RESUME_DISTANCE) {
+          node.scrollTop = Math.max(0, limit)
+          follow.current = false
+          automatic.current = answerKey
+          anchor.current = { key: answerKey, offset: answer.getBoundingClientRect().top - node.getBoundingClientRect().top }
+          setWindowKey(answerKey)
+          setAbove(true)
+        } else node.scrollTop = node.scrollHeight
         recordProgrammatic(node)
       } else if (anchor.current) {
         const held = anchor.current
@@ -280,7 +328,7 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
     position()
     // Prepending a virtual slice or an all-hidden page may leave the reader
     // at the edge without another scroll event. Continue until there is room.
-    if (!follow.current && node.clientHeight && node.scrollTop < margin && !pending &&
+    if (!restoring && !follow.current && node.clientHeight && node.scrollTop < margin && !pending &&
         (start > 0 || (history?.earliest && !history.loading && !history.error))) {
       const frame = requestAnimationFrame(() => {
         if (!follow.current && node.scrollTop < margin) older()
@@ -299,11 +347,17 @@ export default function useTimelineWindow(sid, items, target, setTarget, history
     observer.observe(scroll.current)
     observer.observe(flow.current)
     const save = () => {
+      if (opening.current) return
       if (follow.current || !anchor.current) localStorage.removeItem(storageKey)
-      else localStorage.setItem(storageKey, JSON.stringify(anchor.current))
+      else {
+        const held = anchor.current
+        const line = list.current?.querySelector('.ot-unread')
+        const offset = held.offset + (line?.parentElement.dataset.unit === held.key ? line.offsetHeight : 0)
+        localStorage.setItem(storageKey, JSON.stringify({ ...held, offset }))
+      }
     }
     window.addEventListener('pagehide', save)
     return () => { observer.disconnect(); window.removeEventListener('pagehide', save); save() }
   }, [storageKey])
-  return { scroll, flow, list, runway, start, end, jump, above, onScroll, onWheel }
+  return { scroll, flow, list, runway, start, end, jump, above, onScroll, onWheel, restoring }
 }

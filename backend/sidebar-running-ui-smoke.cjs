@@ -66,7 +66,8 @@ function install({ base, cwd }) {
   const minute = 60000, now = Date.now()
   // A Forge directory named git must not cause a suffix on the imported git project.
   const forgeCwd = agy ? `${base}/git` : cwd
-  const session = (id, age) => ({ id, sid: id, title: id, source: 'omp', cwd: forgeCwd, created: now - 60 * minute, updated: now - age * minute })
+  const session = (id, age) => ({ id, sid: id, title: id, source: 'omp', cwd: forgeCwd, created: now - 60 * minute,
+    updated: now - age * minute, messageAt: now - age * minute })
   function recentHistory() {
     const project = 'dir:' + cwd.replaceAll('\\', '/').toLowerCase()
     localStorage.setItem('forge.sidebar.v1', JSON.stringify({
@@ -77,8 +78,8 @@ function install({ base, cwd }) {
     // A recent reply can bring a day-old prompt into the one-hour window.
     const row = (id, age, update = age) => ({ ...session(id, update), created: now - 48 * 60 * minute, lastPrompt: now - age * minute })
     return [row('发布计划', 2), row('其他工作区', 2), row('昨日构建', 25 * 60, 1),
-      { ...row('旧记录', 26 * 60), lastPrompt: undefined, file: `${base}/old.jsonl` },
-      row('调整侧栏图标', 8), { ...session('新建草稿', 4), created: now - 17 * minute }, row('检查搜索结果', 35, 6),
+      { ...row('旧记录', 26 * 60), updated: now, lastPrompt: undefined, file: `${base}/old.jsonl` },
+      row('调整侧栏图标', 8), { ...session('新建草稿', 1), messageAt: 0, created: now - 4 * minute }, row('检查搜索结果', 35, 6),
       ...Array.from({ length: 32 }, (_, i) => row(`界面评审 ${i + 1}`, 90 + 40 * i)), row('整理项目目录', 23 * 60)]
   }
   const history = recent ? recentHistory() : fuse ? [session('Alpha', 7), session('Zulu', 8), session('Root', 9), session('B', 10)]
@@ -168,11 +169,26 @@ function install({ base, cwd }) {
   function step(action, id, age) {
     const frame = (type, fields) => emit({ type: 'rpc', id, frame: { type, ...fields } })
     switch (action) {
-      case 'refresh': {
+      case 'touch': case 'message': {
         const row = history.find(row => row.id === id)
-        row.updated = age ? now - age * minute : Date.now()
+        row.updated = Date.now()
+        if (action === 'touch') row.preview = `Metadata ${row.updated}`
+        else row.messageAt = age ? now - age * minute : row.updated
         emit({ type: 'reloadList' })
-        return `最近更新 · ${new Date(row.updated).toLocaleString()}`
+        return action === 'touch' ? row.preview : `最近消息 · ${new Date(row.messageAt).toLocaleString()}`
+      }
+      case 'tool':
+        frame('message_update', { assistantMessageEvent: { type: 'thinking_delta', delta: 'Thinking' } })
+        frame('message_end', { message: { role: 'assistant', content: [{ type: 'text', text: 'Checking' },
+          { type: 'toolCall', id: 'check', name: 'read', arguments: {} }], stopReason: 'toolUse', timestamp: Date.now() } })
+        frame('tool_execution_start', { toolCallId: 'check', toolName: 'read', args: {} })
+        frame('tool_execution_end', { toolCallId: 'check', toolName: 'read' })
+        break
+      case 'prompt': {
+        observer.disconnect()
+        const timestamp = now - age * minute
+        frame('message_start', { message: { role: 'user', attribution: 'user', content: 'Continue', timestamp } })
+        return `最近消息 · ${new Date(timestamp).toLocaleString()}`
       }
       case 'start':
         worker(id, true)
@@ -187,14 +203,12 @@ function install({ base, cwd }) {
         worker(id, true)
         break
       case 'complete':
-        frame('message_end', { message: { role: 'assistant', content: 'Done', stopReason: 'stop' } })
+        frame('message_end', { message: { role: 'assistant', content: 'Done', stopReason: 'stop', timestamp: Date.now() } })
         frame('agent_end', { isTerminal: true })
         frame('session_settled')
         worker(id, false)
         break
       case 'release':
-        // Settlement without a new message must expose B's newer clock immediately.
-        observer.disconnect()
         if (fuse) {
           links.find(link => link.sid === id).status = 'cancelled'
           emit({ type: 'fuse', id: 'Root' })
@@ -220,12 +234,12 @@ function install({ base, cwd }) {
     return { rows, errors, sort: nav?.querySelector('.on-sort')?.title,
       expanded: toggle?.getAttribute('aria-expanded'), running: toggle?.hasAttribute('data-running') }
   }
-  // Catch transient overtakes between assertions too. The virtualizer positions
-  // rows with transforms, so check their actual vertical positions.
+  // Until the first real prompt, even a transient jump from a tool or reload
+  // would move B above the other conversation under the pointer.
   const observer = new MutationObserver(() => {
     const names = snapshot().rows.filter(row => row.visible).sort((a, b) => a.top - b.top).map(row => row.name)
     if (names.includes('B') && names.at(-1) !== 'B') {
-      errors.push(`B overtook a running session: ${names.join(' > ')}`)
+      errors.push(`B moved without a message: ${names.join(' > ')}`)
       observer.disconnect()
     }
   })
@@ -283,13 +297,16 @@ async function exercise(page, fuse, latest) {
   }
   if (!fuse) {
     await check('initial', ['A busy', 'B'])
-    await check('refresh', ['A busy', 'B'], 'B', 6)
+    await check('touch', ['A busy', 'B'], 'B')
     await check('start', ['A busy', 'B busy'], 'B')
+    await check('tool', ['A busy', 'B busy'], 'B')
     await check('wait', ['A busy', 'B waiting'], 'B')
     await check('resume', ['A busy', 'B busy'], 'B')
-    await check('complete', ['A busy', 'B unread'], 'B')
+    await check('prompt', ['B busy', 'A busy'], 'B', 6)
+    await check('prompt', ['A busy', 'B busy'], 'A', 5)
+    await check('complete', ['B unread', 'A busy'], 'B')
     await check('release', ['B unread', 'A'], 'A')
-    await check('refresh', ['A', 'B unread'], 'A')
+    await check('message', ['A', 'B unread'], 'A', -1)
   } else {
     const folded = ['Root', 'B'], family = ['Root', 'Zulu', 'Alpha busy']
     await check('initial', folded)
@@ -297,14 +314,15 @@ async function exercise(page, fuse, latest) {
     const status = name => page.locator('.forge-nav .on-session').filter({has:page.getByText(name,{exact:true})}).locator('time')
     assert.equal(await status('Zulu').textContent(), '已完成')
     assert.equal(await status('Alpha').textContent(), '运行中')
-    await check('refresh', [...family, 'B'], 'B', 6)
-    await check('refresh', [...family, 'B'], 'Zulu', 5)
-    await check('refresh', [...family, 'B'], 'Alpha', 4)
+    await check('touch', [...family, 'B'], 'B')
+    await check('message', [...family, 'B'], 'Zulu', 5)
+    await check('message', [...family, 'B'], 'Alpha', 4)
     await check('toggle', folded)
-    await check('refresh', folded, 'B', 3)
+    await check('touch', folded, 'B')
     await check('toggle', [...family, 'B'])
     await check('start', [...family, 'B busy'], 'B')
-    await check('complete', [...family, 'B unread'], 'B')
+    await check('prompt', ['B busy', ...family], 'B', 3)
+    await check('complete', ['B unread', ...family], 'B')
     await check('release', ['B unread', 'Root', 'Zulu', 'Alpha'], 'Alpha')
     assert.equal(await status('Alpha').textContent(), '已取消')
     assert.match(await page.locator('.forge-nav .on-fuse-toggle').getAttribute('title'), /无运行中的任务/)
@@ -438,7 +456,7 @@ async function exerciseRecent(page, shot) {
   const originalRow = nav.locator('.on-row:not([data-shortcut]) .on-open').filter({hasText:first[0]})
   assert.equal(await titles.first().textContent(), '昨日构建')
   assert.equal(await recentRow.locator('time').textContent(), '2分')
-  const clock = await page.evaluate(id => window.sidebarSmoke.step('refresh',id),first[0])
+  const clock = await page.evaluate(id => window.sidebarSmoke.step('message',id),first[0])
   await recentRow.getByText('刚刚',{exact:true}).waitFor()
   assert.deepEqual((await titles.allTextContents()).slice(0, first.length), first)
   for (const row of [recentRow, originalRow, nav.locator('[data-shortcut="session"] .on-open')]) {
@@ -463,7 +481,7 @@ async function exerciseRecent(page, shot) {
   await hours.selectOption('24')
   await count(38)
 
-  // Keep the pointer outside the list so hover locking cannot mask a running-row swap.
+  // Both running chats follow actual messages until the pointer enters the list.
   const pair = first.slice(0,2)
   const recentButton = id => list.locator(`.on-recent-row[data-session-id="${id}"]`)
   const step = (action,id,age) => page.evaluate(args => window.sidebarSmoke.step(...args),[action,id,age])
@@ -480,29 +498,34 @@ async function exerciseRecent(page, shot) {
     await recentButton(id).getByText('运行中',{exact:true}).waitFor()
     await expectPair(pair)
   }
+  const reversed = [pair[1],pair[0]]
+  async function message(id, age) {
+    const clock = await step('message',id,age)
+    await page.waitForFunction(([id,clock]) => document.querySelector(`.on-recent-row[data-session-id="${id}"]`)?.title.includes(clock),[id,clock])
+  }
   for (let i=1;i<=5;i++) {
-    const id = pair[i%2]
-    const updated = await step('refresh',id,-i)
-    await page.waitForFunction(([id,clock]) => document.querySelector(`.on-recent-row[data-session-id="${id}"]`)?.title.includes(clock),[id,updated])
-    await expectPair(pair)
+    await message(pair[i%2],-i)
+    await expectPair(i%2 ? reversed : pair)
   }
   const switchTo = name => nav.locator(`.space-card[aria-label="${name}"]`).click()
   await switchTo('全部')
   await count(39)
-  await expectPair([pair[1],pair[0]])
+  await expectPair(reversed)
   await switchTo('开发')
   await count(38)
-  await expectPair(pair)
-  await recentButton(pair[0]).hover()
+  await expectPair(reversed)
+  await recentButton(pair[1]).hover()
+  await message(pair[0],-6)
+  await expectPair(reversed)
   for (const id of pair) {
     await step('release',id)
     await recentButton(id).locator('.os-busy').waitFor({state:'detached'})
-    await expectPair(pair)
+    await expectPair(reversed)
   }
   await hours.hover()
-  await titles.first().filter({hasText:pair[1]}).waitFor()
-  await expectPair([pair[1],pair[0]])
-  console.log('最近对话 · 双任务交替更新、工作区独立顺序、悬停和结束重排 passed')
+  await titles.first().filter({hasText:pair[0]}).waitFor()
+  await expectPair(pair)
+  console.log('最近对话 · 双任务新消息排序、工作区切换、悬停保护和移出重排 passed')
 
   await toggle.click()
   await list.waitFor({ state: 'hidden' })
@@ -546,7 +569,7 @@ async function exerciseRecent(page, shot) {
   assert.equal(await tree.evaluate(el => el.scrollTop), top, 'Recent list scrolled the project tree')
   await locateOriginal(page, list.getByText('整理项目目录', { exact: true }), '整理项目目录')
   assert.deepEqual(await page.evaluate(() => window.sidebarSmoke.snapshot().errors), [])
-  console.log('最近对话 · 工作区、最近更新时间、折叠、调整高度、独立滚动和定位 passed')
+  console.log('最近对话 · 工作区、最近消息、折叠、调整高度、独立滚动和定位 passed')
 }
 
 async function test() {

@@ -13,11 +13,16 @@ function order(entries, mode, field, meta) {
   return rows.sort(sidebar.sidebarCompare(mode, field)).map(row => row.key)
 }
 
-test('update and prompt clocks are independent and neither sort promotes busy sessions', () => {
+test('message and prompt clocks ignore task progress and storage changes, including empty chats', () => {
   const { updatedTime, promptTime } = sidebar
-  const session = { created: 10, updated: 40, lastPrompt: 20 }
-  assert.equal(updatedTime(session, { updated: 50 }), 50)
-  assert.equal(updatedTime(session, { updated: 30 }), 40)
+  const session = { created: 10, updated: 80, messageAt: 40, lastPrompt: 20 }
+  assert.equal(updatedTime(session, { updated: 90 }), 40)
+  assert.equal(updatedTime(session, { lastPrompt: 50, messageAt: 30 }), 50)
+  assert.equal(updatedTime(session, { lastPrompt: 50, messageAt: 60, updated: 95 }), 60)
+  assert.equal(updatedTime(session, { lastPrompt: 30, messageAt: 35 }), 40)
+  assert.equal(updatedTime({ ...session, lastPrompt: 45 }), 45)
+  assert.equal(updatedTime({ created: 10, updated: 80, messageAt: 0 }, { updated: 90 }), 10)
+  assert.equal(updatedTime({ created: 10, updated: 40, lastPrompt: 20 }, { updated: 90 }), 40)
   assert.equal(promptTime(session, { lastPrompt: 30 }, 25), 30)
   assert.equal(promptTime(session, { lastPrompt: 15 }, 25), 25)
   assert.equal(promptTime(session, { lastPrompt: 15 }, 12), 20)
@@ -212,84 +217,23 @@ function listView(mode, scope = 'none') {
 }
 
 for (const mode of ['default', 'last_updated']) {
-  test(`${mode}: starting, streaming, waiting and settling below an active row never pass it`, () => {
+  test(`${mode}: only prompts and replies pass running or waiting rows`, () => {
     const show = listView(mode)
     const a = { ...entry('A', 20), busy: true }
-    const idle = entry('idle', 30)
-    assert.deepEqual(show([a, entry('B', 10), idle]), ['idle', 'A', 'B'])
-    let time = 40
-    for (const state of [{busy:true}, {busy:true}, {busy:true, waiting:true}, {waiting:true}, {completed:true, unread:true}, {error:'failed'}]) {
-      const b = { ...entry('B', time++), ...state }
-      assert.deepEqual(show([b, idle, {...a}]), ['idle', 'A', 'B'])
+    const session = { messageAt: 10, updated: 40 }
+    const b = activity => ({ ...activity, ...entry('B', sidebar.updatedTime(session, activity)) })
+    assert.deepEqual(show([a, b({})]), ['A', 'B'])
+    for (const state of [{busy:true}, {waiting:true}, {completed:true}, {error:'failed'}]) {
+      assert.deepEqual(show([b({...state, updated:50}), a]), ['A', 'B'])
     }
-    // A itself can rise above the idle row. Then B can pass that idle row too.
-    a.updated = 50
-    assert.deepEqual(show([entry('B', 60), a, idle]), ['A', 'B', 'idle'])
-    a.busy = false
-    assert.deepEqual(show([a, idle, entry('B', 60)]), ['B', 'A', 'idle'])
-  })
-
-  test(`${mode}: concurrent turns release independently and use the last display, not the initial order`, () => {
-    const show = listView(mode)
-    const a = entry('A', 40), x = entry('X', 30), b = entry('B', 20), c = entry('C', 10)
-    const rows = [a, x, b, c]
-    assert.deepEqual(show(rows), ['A', 'X', 'B', 'C'])
-    a.busy = b.busy = c.busy = true
-    b.updated = 60
-    c.updated = 70
-    assert.deepEqual(show(rows), ['A', 'B', 'C', 'X'])
-    x.updated = 80
-    assert.deepEqual(show(rows), ['A', 'B', 'C', 'X'])
-    b.busy = false
-    assert.deepEqual(show(rows), ['A', 'C', 'X', 'B'])
-    a.busy = false
-    assert.deepEqual(show(rows), ['C', 'X', 'B', 'A'])
-    c.busy = false
-    assert.deepEqual(show(rows), ['X', 'C', 'B', 'A'])
+    assert.deepEqual(show([a, b({lastPrompt:30})]), ['B','A'])
+    a.updated = 35
+    assert.deepEqual(show([b({lastPrompt:30}), a]), ['A','B'])
+    assert.deepEqual(show([{...a, busy:false, waiting:true}, b({messageAt:40})]), ['B','A'])
   })
 }
 
-test('all four-row time permutations and active sets select the newest eligible row at each step', () => {
-  function permutations(items) {
-    if (!items.length) return [[]]
-    return items.flatMap(key => permutations(items.filter(x => x !== key)).map(rest => [key, ...rest]))
-  }
-  const previous = ['A','B','C','D']
-  for (const newest of permutations(previous)) {
-    for (let mask = 0; mask < 16; mask++) {
-      const busy = key => !!(mask & (1 << previous.indexOf(key)))
-      const sorted = newest.map((key, i) => ({...entry(key, 4-i), busy:busy(key)}))
-      const display = sidebar.sidebarOrder('default', new Map([['none',previous]]))
-      const actual = keys(display.arrange('none',sorted))
-      // Reference rule: eligible rows end at the first remaining active row.
-      const remaining = previous.slice(), expected = []
-      while (remaining.length) {
-        const first = remaining.findIndex(busy)
-        const eligible = first < 0 ? remaining : remaining.slice(0,first+1)
-        const pick = newest.find(key => eligible.includes(key))
-        expected.push(pick)
-        remaining.splice(remaining.indexOf(pick),1)
-      }
-      assert.deepEqual(actual, expected, `time ${newest}, busy ${previous.filter(busy)}`)
-    }
-  }
-})
-
-test('pending dialogs can overlap busy or stand alone, while terminal badges release the order', async () => {
-  const { visibleActivity } = await import('../src/activityState.js')
-  const show = listView('default')
-  const a = entry('A', 20), b = entry('B', 10)
-  assert.deepEqual(show([a,b]), ['A','B'])
-  b.updated = 30
-  for (const busy of [true, false]) {
-    const status = visibleActivity(undefined, {busy, pending:['dialog']})
-    assert.equal(status.waiting, true)
-    assert.deepEqual(show([b, {...a, ...status}]), ['A','B'])
-  }
-  assert.deepEqual(show([{...a, unread:true, completed:true, error:'failed'}, b]), ['B','A'])
-})
-
-test('ties survive snapshot permutations, new rows use their clock and missing guards disappear', () => {
+test('ties survive snapshot permutations and fresh rows use their own clock', () => {
   const show = listView('last_updated')
   const a = {...entry('draft', 20), session:{id:'tab'}, busy:true}, b = entry('B', 10)
   assert.deepEqual(show([a,b]), ['draft','B'])
@@ -298,22 +242,22 @@ test('ties survive snapshot permutations, new rows use their clock and missing g
   assert.deepEqual(show([b,connected]), ['saved','B'])
   b.updated = 40
   const fresh = entry('new', 30)
-  assert.deepEqual(show([b,fresh,connected]), ['new','saved','B'])
+  assert.deepEqual(show([b,fresh,connected]), ['B','new','saved'])
   assert.deepEqual(show([fresh,b]), ['B','new'])
 })
 
 test('pin, project and filtered views have independent orders and manual ranks freeze visible slots', () => {
-  const a = {...entry('A', 10), busy:true}, b = entry('B', 60), hidden = entry('hidden', 50)
-  const c = {...entry('C', 20), busy:true}, d = entry('D', 40), pin = entry('pin', 80)
+  const a = {...entry('A', 60), busy:true}, b = entry('B', 60), hidden = entry('hidden', 50)
+  const c = {...entry('C', 40), busy:true}, d = entry('D', 40), pin = entry('pin', 80)
   const prior = new Map([['left',['A','B']], ['right',['C','D']], ['pinned',['pin']]])
   const view = sidebar.sidebarOrder('default', prior)
   const groups = new Map([
     ['left',view.arrange('left',[b,a])], ['right',view.arrange('right',[d,c])],
     ['pinned',view.arrange('pinned',[pin])],
   ])
-  const all = [b,hidden,d,c,a]
+  const all = [b,a,hidden,d,c]
   const slots = sidebar.displaySlots(all, groups)
-  assert.deepEqual(keys(slots), ['A','hidden','C','D','B'])
+  assert.deepEqual(keys(slots), ['A','B','hidden','C','D'])
   assert.deepEqual(order(all, 'custom', 'order', sidebar.saveOrder({}, slots, 'order')), keys(slots))
   assert.deepEqual(keys(view.arrange('pinned',[b,a,pin].sort(sidebar.sidebarCompare('default')))), ['pin','B','A'])
   const filtered = sidebar.sidebarOrder('default')
@@ -332,7 +276,7 @@ test('creation, prompt and manual sort ignore active rows even with a previous d
   }
 })
 
-test('an active descendant protects every sibling level, including when it is not the newest row', () => {
+test('newer messages pass running descendants at every sibling level, equal clocks keep their order', () => {
   const projects = new Map([
     ['branch',{parentKey:'root'}], ['side',{parentKey:'root'}],
     ['A',{parentKey:'branch'}], ['B',{parentKey:'branch'}], ['otherChild',{parentKey:'other'}],
@@ -355,16 +299,16 @@ test('an active descendant protects every sibling level, including when it is no
     }
     const original = [['root','other'],['branch','side'],['A','B']]
     assert.deepEqual(levels(), original)
+    b.updated = side.updated = other.updated = 50
+    assert.deepEqual(levels(), original)
     b.updated = 60
     side.updated = 70
     other.updated = 80
-    assert.deepEqual(levels(), original)
-    a.busy = false
     assert.deepEqual(levels(), [['other','root'],['side','branch'],['B','A']])
   }
 })
 
-test('Fuse captains protect their head and project without contributing timestamps or changing dispatch order', () => {
+test('Fuse captains keep dispatch order without changing the head clock or blocking newer conversations', () => {
   const show = listView('last_updated', 'pinned')
   let previous
   function render(status, state, updated) {
@@ -391,10 +335,10 @@ test('Fuse captains protect their head and project without contributing timestam
   const initial = ['idle','head','other']
   assert.deepEqual(render('completed', {}, 20), initial)
   for (const status of ['starting','running','recovering']) {
-    assert.deepEqual(render(status, {worker:{}}, 50), initial)
+    assert.deepEqual(render(status, {worker:{}}, 50), ['other','idle','head'])
   }
-  assert.deepEqual(render('completed', {busy:true}, 50), initial)
-  assert.deepEqual(render('completed', {waiting:true}, 50), initial)
+  assert.deepEqual(render('completed', {busy:true}, 50), ['other','idle','head'])
+  assert.deepEqual(render('completed', {waiting:true}, 50), ['other','idle','head'])
   assert.deepEqual(render('completed', {worker:{}}, 50), ['other','idle','head'])
   assert.deepEqual(render('completed', {}, 20), initial)
   assert.deepEqual(render('running', {}, 50), ['other','idle','head'])

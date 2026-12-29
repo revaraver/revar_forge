@@ -25,17 +25,29 @@ export function mentionFiles(message) {
   if (kind && typeof path === 'string') return [{ path, [kind]: message.details }]
 }
 
+export const audioHeader = '音频引用'
 export const videoHeader = '视频引用'
 
-// OMP automatically copies @-mentioned videos. Keep the path separate so the
-// media extension can generate the same preview without retaining the file.
+// OMP keeps a session copy of @-mentioned audio and video. Only recognize the
+// composer's trailing blocks, so a path in ordinary prose stays just text.
+function referencePaths(section, header, kind) {
+  if (!section?.startsWith(header + '\n')) return []
+  const files = section.split('\n').slice(1)
+  return files.every(path => /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(path) && mediaKind(path) === kind) ? files : []
+}
+
 export function videoPaths(text) {
   if (!text?.includes(videoHeader + '\n')) return []
   const parts = text.split('\n\n')
-  const section = parts.at(parts.at(-1).startsWith(pathOnlyHeader + '\n') ? -2 : -1)
-  if (!section?.startsWith(videoHeader + '\n')) return []
-  const files = section.split('\n').slice(1)
-  return files.every(path => /^(?:[a-z]:[\\/]|\/(?!\/))/i.test(path) && mediaKind(path) === 'video') ? files : []
+  return referencePaths(parts.at(parts.at(-1).startsWith(pathOnlyHeader + '\n') ? -2 : -1), videoHeader, 'video')
+}
+
+export function audioPaths(text) {
+  if (!text?.includes(audioHeader + '\n')) return []
+  const parts = text.split('\n\n')
+  if (parts.at(-1).startsWith(pathOnlyHeader + '\n')) parts.pop()
+  if (referencePaths(parts.at(-1), videoHeader, 'video').length) parts.pop()
+  return referencePaths(parts.at(-1), audioHeader, 'audio')
 }
 
 // Older prompts and explicitly attached files use a final list of @ mentions.
@@ -45,13 +57,14 @@ export function imagePathText(text, images) {
   const parts = text.split('\n\n')
   let index = parts.length - (parts.at(-1).startsWith(pathOnlyHeader + '\n') ? 2 : 1)
   const paths = new Set(images.map(file => file.path))
-  const videos = videoPaths(text)
+  const videos = referencePaths(parts[index], videoHeader, 'video')
   if (videos.length) {
     const rest = videos.filter(path => !paths.has(path))
     if (rest.length) parts[index] = [videoHeader, ...rest].join('\n')
     else parts.splice(index, 1)
     index--
   }
+  if (referencePaths(parts[index], audioHeader, 'audio').length) index--
   if (index >= 0) {
     const lines = parts[index].split('\n')
     if (lines.every(line => /^@"(?:[a-z]:[\\/]|\/)[^"\r\n]+"$/i.test(line))) {
@@ -88,9 +101,10 @@ export function queuedDraft(items) {
       parts.pop()
     }
     take(true)
-    const videos = videoPaths(parts.at(-1))
-    if (videos.length) {
-      for (const path of videos) files.push({name:path.split(/[\\/]/).at(-1), path, kind:'video', pathOnly:false})
+    for (const [header, kind] of [[videoHeader, 'video'], [audioHeader, 'audio']]) {
+      const paths = referencePaths(parts.at(-1), header, kind)
+      if (!paths.length) continue
+      for (const path of paths) files.push({name:path.split(/[\\/]/).at(-1), path, kind, pathOnly:false})
       parts.pop()
     }
     take(false)

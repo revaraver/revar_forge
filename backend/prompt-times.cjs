@@ -3,24 +3,21 @@
 const { withHistoryFile } = require('./sql-history-reader.cjs')
 const { Worker, parentPort, workerData } = require('node:worker_threads')
 
-const visible = v => v && !v.hidden && !v.redacted && !v.synthetic && v.display !== false
-
-function milliseconds(value) {
-  if (typeof value === 'string' && value.trim()) value = Number.isFinite(+value) ? +value : Date.parse(value)
-  if (Number.isFinite(value)) return value
-}
+const { readMessageTime } = require('./message-clock.mjs')
 
 // Journal entries follow their parents. Walking backwards only needs the ID
 // of the next ancestor. Missing parentId means a linear (v1) journal, whereas
 // an explicit null ends the branch, even if other roots precede it.
-async function scan(handle, size) {
-  let wanted
-  const parts = []
+async function scan(handle, size, tail, previous, restored) {
+  const clock = {lastPrompt:0, lastReply:0}
+  const originalSize = size, parts = []
+  let wanted, selected = false, found = false, fallback
   while (size > 0) {
-    const length = Math.min(size, 64 * 1024)
-    const block = Buffer.allocUnsafe(length)
+    const block = tail || Buffer.allocUnsafe(Math.min(size, 64 * 1024))
+    const length = block.length
     size -= length
-    if ((await handle.read(block, 0, length, size)).bytesRead !== length) return // file replaced or truncated
+    if (!tail && (await handle.read(block, 0, length, size)).bytesRead !== length) return // file replaced or truncated
+    tail = undefined
     let end = length
     while (end > 0) {
       const start = block.lastIndexOf(10, end - 1) + 1
@@ -40,17 +37,30 @@ async function scan(handle, size) {
       let entry
       try { entry = JSON.parse(line.toString()) } catch { continue } // incomplete append
       if (!entry?.type || entry.type === 'session' || entry.type === 'title') continue
-      if (wanted !== undefined && entry.id !== wanted) continue
-      const m = entry.message
-      if (entry.type === 'message' && m?.role === 'user' && m.attribution !== 'agent' &&
-          visible(entry) && visible(m) && (!Array.isArray(m.content) || m.content.some(visible))) {
-        return milliseconds(m.timestamp) ?? milliseconds(entry.timestamp) ?? null
+      if (entry.id === undefined && !['message','custom_message','compaction','branch_summary','reset_boundary'].includes(entry.type)) continue
+      if (!selected) {
+        selected = true
+        wanted = clock.leaf = restored ?? (entry.activeLeafId === undefined ? entry.id : entry.activeLeafId)
+        if (wanted === null) return clock
       }
-      wanted = entry.parentId
-      if (wanted === null) return null
+      if (!found && (entry.activeLeafId === undefined || entry.activeLeafId === entry.id)) fallback ??= entry.id
+      if (wanted === undefined || entry.id === wanted) {
+        found = true
+        readMessageTime(clock, entry)
+        wanted = entry.parentId
+        if (wanted === null || (clock.lastPrompt && clock.lastReply)) return clock
+      }
+      // Only an append continuing the previously selected branch can reuse it.
+      if (previous && size + start === previous.size && wanted === previous.leaf) {
+        clock.lastPrompt ||= previous.lastPrompt
+        clock.lastReply ||= previous.lastReply
+        return clock
+      }
     }
   }
-  return null
+  // An invalid late-usage pointer falls back to the last self-selected leaf.
+  if (!found && fallback !== undefined && restored === undefined) return scan(handle, originalSize, undefined, undefined, fallback)
+  return clock
 }
 
 async function readTime({file, size, updated, changed, legacyAgent}) {
@@ -61,7 +71,8 @@ async function readTime({file, size, updated, changed, legacyAgent}) {
         if (stat.size !== size || ((legacyAgent || updated != null) && stat.mtimeMs !== updated) ||
             ((legacyAgent || changed != null) && stat.ctimeMs !== changed)) return
       }
-      return scan(handle, size)
+      const clock = await scan(handle, size)
+      if (clock) return clock.lastPrompt || null
     })
   } catch (error) {
     if (!['ENOENT', 'EACCES', 'EPERM', 'EBUSY'].includes(error.code)) throw error
@@ -129,3 +140,4 @@ module.exports = async function promptTimes(rows, ids) {
   pending = batch.catch(() => {})
   return batch
 }
+module.exports.scan = scan

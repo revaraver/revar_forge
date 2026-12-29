@@ -46,15 +46,18 @@ function summaryRows(sidebar, strict) {
     return Array.from(rows, row => {
       const info = summaryInfo(row.raw_summary, !!sidebar)
       const created = info.createdAt || info.createdTime || 0
+      const updated = sqlTime(row.last_modified_time) || info.createdTime || created
+      const lastPrompt = info.lastUserInputTime || sqlTime(row.last_user_input_time)
+      // Old catalogs expose only last_modified_time. Never let later edits
+      // override a known prompt or creation date on a richer summary.
+      const messageAt = lastPrompt || (created ? 0 : updated)
       return {
         id: `agy:${row.conversation_id}`,
         source: 'agy',
         title: row.title?.trim() || row.preview?.trim().slice(0, 80) || '未命名对话',
         preview: row.preview || '',
         cwd: workspace(row.workspace_uris),
-        updated: sqlTime(row.last_modified_time) || info.createdTime || created,
-        lastPrompt: info.lastUserInputTime || sqlTime(row.last_user_input_time) || created,
-        created,
+        updated, lastPrompt, messageAt, created,
         isAutomation: info.isAutomation ?? false,
         isPlugin: info.isPlugin ?? false,
         cloud: info.cloud ?? false,
@@ -74,11 +77,11 @@ function agyList(options) {
   for (const { id, updated } of memoBrains(root, { known, onError })) {
     rows.push({
       id: `agy:${id}`, source: 'agy', title: id.slice(0, 8), preview: '', cwd: '',
-      updated, lastPrompt: 0, created: 0, isAutomation: false, isPlugin: false, cloud: false
+      updated, lastPrompt: 0, messageAt: updated, created: 0, isAutomation: false, isPlugin: false, cloud: false
     })
   }
   if (strict && !rows.length && !fs.existsSync(summaries)) throw Error('未找到 Antigravity 历史数据库。')
-  rows.sort((a, b) => b.updated - a.updated)
+  rows.sort((a, b) => (b.messageAt || b.created) - (a.messageAt || a.created))
   return sidebar ? { rows, sidebar:sidebar.view } : rows
 }
 

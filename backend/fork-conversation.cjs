@@ -5,6 +5,7 @@ const {randomUUID}=require('node:crypto')
 const {Worker,parentPort,workerData}=require('node:worker_threads')
 const {captureJournal,hash,imageRefs,safeName}=require('./conversation-bundle.cjs')
 const {inspectJournal}=require('./conversation-journal.cjs')
+const {readMessageTime,messageTimes}=require('./message-clock.mjs')
 const {relative}=require('./conversation-primary.cjs')
 const {forkJournal}=require('./fork-journal.cjs')
 
@@ -87,8 +88,18 @@ function prepare(sessionDir,params,db) {
     if(item.name.startsWith(stem+'/'))item.name=safeName('files/'+name.slice(0,-6)+item.name.slice(stem.length))
     else if(!item.name.startsWith('blobs/'))throw Error('分支附件位置无效')
   }
-  const row={id,cwd,file:dest,source:'omp',title:journal.title,parent:sid,created,updated:created,size:bytes.length}
-  return {record:{row,turn:params.target.timestamp,size:bytes.length,changed:created},entries,stamp}
+  // A fork at a prompt excludes that prompt. Use the copied branch itself.
+  const clock={lastPrompt:0,lastReply:0}
+  for(let i=journal.events.length-1;i>=0;i--) {
+    const event=journal.events[i]
+    const prompt=event.role==='user' && !clock.lastPrompt
+    const reply=event.role==='assistant' && event.text && !clock.lastReply
+    if(!event.active || (!prompt && !reply))continue
+    readMessageTime(clock,JSON.parse(bytes.subarray(event.offset,event.offset+event.length)))
+    if(clock.lastPrompt && clock.lastReply)break
+  }
+  const row={id,cwd,file:dest,source:'omp',title:journal.title,parent:sid,created,updated:created,size:bytes.length,...messageTimes(clock)}
+  return {record:{row,clock,turn:row.messageAt,size:bytes.length,changed:created},entries,stamp}
 }
 
 // Execute inside the single SQLite writer. Reuse immutable parts of existing

@@ -66,6 +66,9 @@ test('安装目录允许修改和恢复插件，后台数据及指向它的链�
   assert.match((await write(config)).error, /允许修改/)
   api.saveChangeScope({ ...ref, scope: 'session', value: { ...value, readOnly: true } })
   assert.match((await write(config)).error, /只读/)
+  for (const tool of ['forge_audio_read','forge_video_read']) {
+    assert.deepEqual(await request({phase:'before',tool,key:tool,args:{path:'track.ogg'}}),{})
+  }
 })
 
 test('独立分支保留只读与路径保护，失败回滚不影响源设置', t=>{

@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { mediaKind } from '../src/attachmentPaths.mjs'
 import { astraVideo } from './responses-compat.mjs'
+import { transientVideoResult } from './forge-audio.mjs'
+import { audioTool, registerAudioRead } from './forge-audio-read.mjs'
 
 const tool = 'forge_video_read'
 const noAudio = '当前模型通道未声明支持音频输入，无法读取原声。请使用 frames 查看画面。'
@@ -17,13 +19,16 @@ export function bindVideoTools({BUILTIN_TOOLS, HIDDEN_TOOLS}) {
   const read = BUILTIN_TOOLS.read, video = HIDDEN_TOOLS.video_read
   BUILTIN_TOOLS.read = session => {
     const keep = session.keepMediaFile
-    session.keepMediaFile = (path, kind) => kind === 'video' || mediaKind(path) === 'video' ? undefined : keep?.(path, kind)
+    session.keepMediaFile = (path, kind) => kind === 'audio' || kind === 'video' || mediaKind(path) === 'video' ? undefined : keep?.(path, kind)
     return read(session)
   }
   HIDDEN_TOOLS.video_read = session => {
     const resolve = session.resolveVideoAttachment
     session.resolveVideoAttachment = id => resolve?.(id) ?? sources.get(session.sessionManager)?.get(id)
-    return video(session)
+    const instance = video(session)
+    const execute = instance.execute.bind(instance)
+    instance.execute = async (...args) => transientVideoResult(session,await execute(...args))
+    return instance
   }
 }
 
@@ -33,12 +38,13 @@ function mediaBlock(type, url) {
 }
 
 export function registerVideo(pi,discover) {
+  registerAudioRead(pi)
   const z = pi.zod
   const dimensions = {width:z.number().int().positive(),height:z.number().int().positive()}
   const text = text => ({type:'text',text})
   pi.registerTool({
     name:tool, label:'读取视频片段', approval:'read', defaultInactive:true, loadMode:'essential', strict:false,
-    description:'让模型直接看视频、听对话。使用当前会话的 video_id，只有路径时先用文件工具 read 打开视频取得 ID。所选片段会发给模型，仅本地处理时勿用。metadata 查时长、尺寸、帧率和音轨。动作 read 指定起止秒数和 modalities，听原声选 audio，看画面选 frames，可同时选。预览图无声。画面要指定 frames.fps，可按原图像素 crop 后缩放到 size。长视频分段看，需要时回看。',
+    description:'让模型直接看视频、听对话。使用当前会话的 video_id，只有路径时先用文件工具 read 打开视频取得 ID。所选片段会发给模型，仅本地处理时勿用。metadata 查时长、尺寸、帧率和音轨。动作 read 指定起止秒数和 modalities，听原声选 audio，看画面选 frames，可同时选。预览图无声。画面要指定 frames.fps，可按原图像素 crop 后缩放到 size。每段最多 120 秒、64 帧。音频只随当次请求发送，逐批记下听取结论，未发送的片段分批重读。',
     parameters:z.object({action:z.enum(['metadata','read']),video_id:z.string(),start_seconds:z.number().optional(),end_seconds:z.number().optional(),
       modalities:z.array(z.enum(['frames','audio'])).optional(),frames:z.object({fps:z.number().positive(),
         crop:z.object({x:z.number().int().nonnegative(),y:z.number().int().nonnegative(),...dimensions}).optional(),size:z.object(dimensions).optional()}).optional()}),
@@ -53,7 +59,9 @@ export function registerVideo(pi,discover) {
         if (typeof meta === 'string') throw Error(meta)
         return {content:[text(JSON.stringify(meta))],details}
       }
-      const {start_seconds:startSeconds,end_seconds:endSeconds,modalities:requested=[],frames} = args
+      const {start_seconds:startSeconds,end_seconds:endSeconds,modalities:requested=[]} = args
+      // Some routes fill optional frame settings even for audio-only calls.
+      const frames = requested.includes('frames') ? args.frames : undefined
       const skipAudio = requested.includes('audio') && !ctx.model.input.includes('audio')
       const modalities = skipAudio ? requested.filter(m=>m!=='audio') : requested
       if (skipAudio && !modalities.length) return {content:[text(noAudio)],details:{...details,frameCount:0,hasAudio:false}}
@@ -73,11 +81,12 @@ export function registerVideo(pi,discover) {
   // Magpie writes only text/image to models.yml. Reuse the worker's cached
   // catalog and remember the original input for manual catalog refreshes.
   const inputs = new WeakMap()
-  pi.on('before_agent_start', async (_event,ctx) => {
-    if (ctx.agent.kind !== 'main') return
+  async function prepareMedia(ctx) {
+    if (!['main','sub'].includes(ctx.agent.kind)) return
     const model = ctx.model
-    const enabled = astraVideo(model)
-    if (enabled) {
+    const responses = ['openai-responses','openai-codex-responses','azure-openai-responses'].includes(model?.api)
+    const enabled = astraVideo(model) && ctx.agent.kind === 'main'
+    if (responses && (model.provider === 'magpie' || astraVideo(model))) {
       if (!inputs.has(model)) inputs.set(model,model.input)
       const declared = model.provider === 'magpie' && (await discover(ctx)).get(model.id)?.modalities?.input
       const audio = Array.isArray(declared) ? declared.includes('audio') :
@@ -87,8 +96,15 @@ export function registerVideo(pi,discover) {
       }
     }
     const active = pi.getActiveTools()
-    if (enabled !== active.includes(tool)) await pi.setActiveTools(enabled ? [...active,tool] : active.filter(name=>name!==tool))
-  })
+    const audio = responses && model.input.includes('audio') && active.includes('read')
+    let next = active
+    for (const [name,on] of [[tool,enabled],[audioTool,audio]]) {
+      if (on !== active.includes(name)) next = on ? [...next,name] : next.filter(item=>item!==name)
+    }
+    if (next !== active) await pi.setActiveTools(next)
+  }
+  pi.on('before_agent_start', (_event,ctx) => prepareMedia(ctx))
+  return prepareMedia
 }
 
 export function videoContext(ctx) {

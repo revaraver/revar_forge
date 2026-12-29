@@ -133,7 +133,16 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
   const {Recovery,settings,outputOverflow}=require('./recovery.cjs')
   const recoverySettings=settings(dataDir)
   const fuse=require('./fuse.cjs').createFuse({dataDir,broadcast,workers,owners,connect:p=>api.connect(p)})
+  const rows = ()=>call ? call('projectRows') : require('./history.cjs')({ompPath}).projectRows()
+  const topics = require('./topics.cjs').createTopics({dataDir,broadcast})
+  async function validate(p,actorSid) {
+    const ids=p.op==='add' ? [p.sid] : [actorSid || p.sid,...(p.members || []).map(m=>m.sid)]
+    const missing=new Set(ids.filter(id=>!owners.has(id)))
+    if(missing.size)for(const row of await rows())if(row.source==='omp')missing.delete(row.id)
+    if(missing.size || ids.some(id=>fuse.group(id)))throw Error('只能加入已保存的普通 Forge 对话，请刷新列表后重试')
+  }
   const chat = require('./chat.cjs').createChat({owners,workers,group:fuse.group,isShuttingDown,conversationSearch,
+    rows,topics:{...topics,validate},
     createEmpty:storage?.primary ? (source,id,cwd,title)=>{
       const scopes=require('./scopes.cjs')({dataDir,broadcast,storage})
       const {projectId}=scopes.scopeGet({id:source})
@@ -144,8 +153,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       const {projectId}=scopes.scopeGet({id:source})
       if(projectId)scopes.projectEdit({action:'assign',id,projectId})
     },
-    connect:p=>call ? call('connect',p) : api.connect(p),
-    rows:()=>call ? call('projectRows') : require('./history.cjs')({ompPath}).projectRows()})
+    connect:p=>call ? call('connect',p) : api.connect(p)})
 
   class Worker {
     decoder = new Decoder()
@@ -168,7 +176,8 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       this.claim(sid)
       this.recovery=new Recovery(this,recoverySettings)
       fuse.attach(this)
-      this.chatRequest = (payload,sid) => chat.request(this,payload,sid)
+      this.chatRequest = (payload,sid) => payload.action === 'topic' && payload.topic?.op === 'access'
+        ? topics.access(fuse.group(sid)?.rootSid || sid) : chat.request(this,payload,sid)
     }
 
     claim(sid) {
@@ -888,7 +897,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     // --thinking outranks even a manual choice saved on the active branch.
     // SQLite also opens brand-new, header-only conversations with --resume.
     const env={...engineEnv(),...agentDirectories(agent,dataDir),...plugin.env,
-      FORGE_CHANGE_WORKER:id,FORGE_APPROVAL_MODE:config.approvalMode||'yolo',
+      FORGE_CHANGE_WORKER:id,FORGE_APPROVAL_MODE:config.approvalMode||'yolo',FORGE_TOPIC_ACCESS:'1',
       COMFY_SESSION_ID:sid,COMFY_WORKSPACE:plugin.env.FORGE_PLUGIN_WORK_DIR||cwd}
     delete env.FORGE_DEFAULT_EFFORT
     if(!captain && start && config.thinkingLevel && (!start.resume || scopes.isEmptyJournal(start.journal,sid))) {
@@ -972,6 +981,13 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
   }
   const api={
     ...fuse.api,
+    chatTarget:chat.chatTarget,
+    async topics(p){
+      if(p.op==='forget')return topics.forget(p.sid)
+      if(['brief','ack'].includes(p.op))throw Error('仅限对话读取自己的同步进度')
+      if(['create','add'].includes(p.op))await validate(p)
+      return topics.run(p)
+    },
     nativeModes(){return [...modes.values()]},
     recoverySettings(params){
       const value=recoverySettings(params)
@@ -997,6 +1013,10 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         if(error)throw error
         const {stdout}=await execute(ompPath,['session','lease','--json','--',sid],{env:engineEnv(),windowsHide:true,timeout:20000})
         checkOwnership(JSON.parse(stdout),sid)
+        Object.defineProperty(mode,'chatRequest',{value:payload=>{
+          if(payload.action!=='topic'||payload.topic?.op!=='access')throw Error('原生模式只支持查询自身工具权限')
+          return topics.access(sid)
+        }})
         const jobs=await require('./job-bridge.cjs')(mode,broadcast,recordContext)
         // Keep the channel private when sending terminal metadata to the UI.
         Object.defineProperty(mode,'jobs',{value:jobs})

@@ -11,6 +11,7 @@ const bundle = buildSync({
     export { updateTool } from '../src/timelineFrames.js'
     export { READ_MS, trackStep, trackThinking, finishSteps } from '../src/stepTiming.js'
     export { ChatMessage, publicThinking, messageText } from '../src/ChatMessage.jsx'
+    export { SessionDirectory } from '../src/ReferenceLinks.jsx'
     export { toolSummary, diffStats, extractDiffHunks, buildSingleToolReview, collectTurnFileChanges, formatWorkedFor, describeTurnFocus, describeGroup } from '../src/toolSummary.js'
   ` },
   platform: 'node', format: 'cjs', bundle: true, write: false,
@@ -240,6 +241,87 @@ test('正文流中误吞为无摘要思考块的片段自动恢复为连续正�
   assert.doesNotMatch(privHtml, /私密内容/)
 })
 
+test('跨对话回执优先显示侧栏标题，悬停保留会话 ID、状态，只有已订阅的回执提示回送', () => {
+  const sessionId = '01abcdef-1111-2222-3333-123456abcdef'
+  const ticket = '01abcdef-4444-5555-6666-0123456789ab'
+  const directory = new Map([[sessionId, {source:'omp', title:'侧栏新标题'}]])
+  function render(args, details) {
+    const call = {type:'toolCall', name:'forge_chat', id:'send', arguments:args}
+    const message = {role:'assistant', content:[call]}
+    const resultMap = new Map([['send', {role:'toolResult', toolName:call.name, details}]])
+    return renderToStaticMarkup(createElement(loaded.exports.SessionDirectory.Provider, {value:directory},
+      createElement(ChatMessage, {message, resultMap})))
+  }
+  const args = {action:'send', title:'派发时标题', sessionId}
+  const receipt = {sessionId, ticket, status:'queued'}
+  const card = render(args, {...receipt, subscribed:true})
+  assert.match(card, new RegExp(`data-forge-ref="session://${sessionId}" title="[^"]*侧栏新标题[^"]*${sessionId}[^"]*排队中[^"]*">侧栏新标题</a>`))
+  const visible = card.replace(/<[^>]+>/g, '')
+  assert.match(visible, /已发送消息.*排队中.*完成后自动回送/)
+  assert.doesNotMatch(visible, /派发时标题|查看对话|01abcdef/)
+  assert.doesNotMatch(render(args, receipt), /自动回送/)
+  assert.doesNotMatch(render(args, {...receipt, status:'completed'}), /自动回送/)
+  const history = {action:'history', sessionId}
+  assert.doesNotMatch(render(history), /data-forge-ref/)
+  const archive = render(history, {source:'agy', sessionId:`agy:${sessionId}`})
+  assert.match(archive, /Antigravity 只读/)
+  assert.doesNotMatch(archive, /data-forge-ref|侧栏新标题/)
+})
+
+test('派发卡区分任务接收者和最终汇报对象，按回执中的实际会话展示可跳转标题', () => {
+  const sourceSid = '11111111-1111-2222-3333-123456abcdef'
+  const worker = '22222222-1111-2222-3333-123456abcdef'
+  const owner = '33333333-1111-2222-3333-123456abcdef'
+  const directory = new Map([[sourceSid,{title:'发起方'}],[worker,{title:'执行方'}],[owner,{title:'组长'}]])
+  function render(action, options, details) {
+    const message = {role:'assistant',content:[{type:'toolCall',name:'forge_chat',id:'assign',arguments:{action,...options}}]}
+    const resultMap = details && new Map([['assign',{role:'toolResult',details:{sessionId:worker,status:'queued',...details}}]])
+    return renderToStaticMarkup(createElement(loaded.exports.SessionDirectory.Provider,{value:directory},
+      createElement(ChatMessage,{message,resultMap,sourceSid})))
+  }
+  const requested = {reportTo:['self','owner','parent','组长岗',owner]}
+  const pending = render('create',requested)
+  assert.match(pending.replace(/<[^>]+>/g,''),/拟汇报给.*发起方.*负责人.*直属上级.*组长岗/)
+  for (const action of ['send','steer','create','dispatch']) {
+    const html = render(action,requested,{reportTo:[sourceSid,owner],subscribed:true})
+    assert.match(html.replace(/<[^>]+>/g,''),/执行方.*最终汇报给.*发起方.*组长/)
+    assert.deepEqual([...html.matchAll(/data-forge-ref="session:\/\/([^"]+)"/g)].map(m=>m[1]),[worker,sourceSid,owner])
+    assert.doesNotMatch(html,/组长岗|直属上级|完成后自动回送/)
+  }
+  const others = render('send',{reportTo:['owner']},{reportTo:[owner],subscribed:false})
+  assert.match(others,/最终汇报给.*组长/s)
+  assert.doesNotMatch(others,/发起方|不监听回复/)
+  assert.match(render('steer',{notice:true},{reportTo:[],status:'sent'}),/仅告知负责人，不回送/)
+  assert.match(render('dispatch',{reportTo:[]},{reportTo:[]}),/不回送最终汇报/)
+  assert.doesNotMatch(render('send',requested,{status:'review_required'}),/汇报给/)
+  assert.doesNotMatch(render('send',requested,{status:'failed'}),/汇报给/)
+  assert.doesNotMatch(render('send',{},{}),/汇报给|不回送/)
+})
+
+test('等待和查询只配对本时间线的对话回执，兼容旧工具与尚未写入消息的执行结果', () => {
+  const sessionId = '12345678-1111-2222-3333-123456789abc'
+  const ticket = '87654321-4444-5555-6666-123456789abc'
+  const send = {role:'assistant',content:[{type:'toolCall', name:'functions.orbit_chat', id:'send', arguments:{action:'create', title:'派发任务'}}]}
+  const receipt = {role:'toolResult', toolName:'functions.orbit_chat', toolCallId:'send', details:{sessionId, ticket, status:'running'}}
+  function render(action, messages, tools = new Map()) {
+    const message = {role:'assistant',content:[{type:'toolCall', name:'forge_chat', id:'query', arguments:{action, ticket}}]}
+    const store = {messages:[...messages, message], steps:new Map([['query', Infinity]]), tools, finished:new Map()}
+    const {results, rows} = project(store, [], true, new Map())
+    const row = rows.find(row => row.step === 'query')
+    return renderToStaticMarkup(createElement(ChatMessage, {message, process:{live:row.live, inTray:true}, resultMap:results}))
+  }
+  for (const [action, label] of [['wait','正在等待回复'], ['status','正在查询回复']]) {
+    const html = render(action, [send, receipt])
+    assert.match(html, new RegExp(`data-forge-ref="session://${sessionId}" title="[^"]*${label}[^"]*">派发任务</a>`))
+    assert.ok(!html.includes(ticket))
+    assert.match(render(action, [send], new Map([['send', {result:{details:receipt.details}}]])), />派发任务<\/a>/)
+    assert.match(render(action, [receipt]), new RegExp(`>${sessionId}</a>`))
+    assert.doesNotMatch(render(action, []), /data-forge-ref|87654321/)
+    assert.doesNotMatch(render(action, [{...receipt, toolName:'orbit_chat_extra'}]), /data-forge-ref/)
+  }
+  assert.doesNotMatch(render('context', [send, receipt]), /data-forge-ref/)
+})
+
 test('文件创建与编辑统计绿红增减行，并按轮次聚合更改文件汇总', () => {
   const writeInfo = toolSummary('write', { path: 'src/streamReveal.jsx', content: 'a\nb\nc\n' })
   assert.deepEqual(writeInfo.diff, { additions: 3, deletions: 0 })
@@ -329,6 +411,16 @@ test('用户图片渲染在文本气泡上方，且流式渐隐仅作用于实�
   const liveHtml = renderToStaticMarkup(createElement(ChatMessage, { message: assistantMsg, animate: true }))
   const paragraph = liveHtml.match(/<p>(.*?)<\/p>/)[1]
   assert.equal(paragraph.replace(/<\/?span>/g, ''), assistantMsg.content[0].text)
+})
+
+test('音频工具在同一行保留可见文件名、试听区间和省略提示', () => {
+  const call={type:'toolCall',id:'listen',name:'forge_audio_read',arguments:{action:'read',path:'D:/samples/tone.ogg',start_seconds:20,end_seconds:40}}
+  const message={role:'assistant',content:[call]}
+  const html=renderToStaticMarkup(createElement(ChatMessage,{message}))
+  assert.match(html,/<span>音频 · 20–40 秒<\/span>/)
+  assert.match(html,/tone\.ogg/)
+  const attachment={role:'fileMention',files:[{path:'tone.wav',audio:{omitted:'本批音频已超出合计限制'}}]}
+  assert.match(renderToStaticMarkup(createElement(ChatMessage,{message:attachment})),/本批音频已超出合计限制/)
 })
 
 test('read 路径中的行号后缀拆分、工具 intent 标题优先及总耗时格式化', () => {
@@ -505,4 +597,49 @@ test('glob 多路径分号参数不误判 #L1-limit 行号、过滤通配符路�
   assert.match(taskHtml, /共享背景提示词/)
   assert.match(taskHtml, /Identify the cache expiration rules/)
   assert.match(taskHtml, /查看子代理/)
+})
+
+test('多行公式在逐字输出和历史回复中都只在闭合后排版', () => {
+  const formulas = [String.raw`\frac{330}{2918.64}=\boxed{0.1131}`,
+    String.raw`2918.64+114\times7.18=3737.16`, String.raw`\frac{330}{3737.16}=\boxed{0.0883}`]
+  const content = formulas.map(tex => `\\[\n${tex}\n\\]`).join('\n\n')
+  const render = stream()
+  for (let i = 1; i <= content.length; i++) {
+    const text = content.slice(0, i)
+    const html = render({type:'text',text})
+    assert.equal((html.match(/class="katex-display"/g) || []).length, text.split('\\]').length - 1, text)
+  }
+  const html = renderToStaticMarkup(createElement(ChatMessage, {message:{role:'assistant',content}}))
+  assert.deepEqual(Array.from(html.matchAll(/<annotation encoding="application\/x-tex">(.*?)<\/annotation>/g), m => m[1]), formulas)
+  assert.equal(html.match(/class="mfrac"/g).length, 2)
+  assert.equal(html.match(/class="katex-stretchy fbox"/g).length, 2)
+})
+
+test('四种定界符支持上下标、引用、多行、表格和不完整输入', () => {
+  const render = stream()
+  const source = '行内 $a_i*b_i$ 和 \\(x^2\\)\r\n\r\n> $$\r\n> x+y\r\n> $$\r\n\r\n\\[z\\]'
+  const html = render({type:'text',text:source})
+  assert.equal(html.match(/class="math-inline"/g).length, 2)
+  assert.equal(html.match(/class="math-display"/g).length, 2)
+  assert.match(html, /<blockquote>.*katex-display/s)
+  assert.match(render({type:'text',text:'| 公式 |\n|---|\n| $x$ |'}), /<td>.*math-inline/s)
+  for (const text of ['\\[\n\\frac{a_i}{', '\\(x_1 + x_2', '$$\nx^2\n$', '$$\nx^2', '$x^2']) {
+    const partial = render({type:'text',text})
+    assert.doesNotMatch(partial, /class="katex"/)
+    assert.ok(partial.includes(text), text)
+  }
+})
+
+test('金额、转义、代码、未知命令和不受信任的 HTML 保持安全', () => {
+  const render = stream()
+  const text = '报价 $33 到 $100、$20.50，$x$。\\$y\\$。`$z$`\n\n```latex\n\\[\\frac{1}{2}\\]\n```'
+  const html = render({type:'text',text})
+  assert.match(html, /报价 \$33 到 \$100、\$20.50，<span class="math-in-text" data-math-source="\$x\$">/)
+  assert.match(html, /title="复制公式（LaTeX）"/)
+  assert.equal(html.match(/class="katex"/g).length, 1)
+  assert.match(html, /\$y\$。<code>\$z\$<\/code>/)
+  assert.ok(html.includes('\\[\\frac{1}{2}\\]'))
+  const invalid = render({type:'text',text:String.raw`\[\unknown{<script>}\] $\href{https://example.org}{link}$ $\includegraphics{x}$`})
+  assert.ok(invalid.includes('\\[\\unknown{&lt;script&gt;}\\]'))
+  assert.doesNotMatch(invalid, /<script|<a |<img /)
 })

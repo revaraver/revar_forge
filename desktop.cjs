@@ -555,7 +555,18 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
     case 'removeArchivedConversation':case 'prepareConversation':case 'prepareHistory':throw Error('仅供桌面端内部使用');
     case 'deleteSession':{
       if(w!==mainWindow||desktopPlan.state||windowReloads.size||processControls.has(p.id))throw Error('正在处理其他窗口或进程操作，请稍后重试');
-      return deletion.remove(p);
+      const result=await deletion.remove(p);
+      try{await call('topics',{op:'forget',sid:p.id})}
+      catch(error){if(error.message!=='未知操作 topics')console.warn('清理话题组成员失败',error.message)}
+      return result;
+    }
+    case 'topics':{
+      if(p.op==='forget'||w!==mainWindow)throw Error('请从主窗口管理话题组');
+      if(!['list','get','history'].includes(p.op)&&(desktopPlan.stopping||deletion.busy))throw Error('正在关闭或删除会话，请稍后重试');
+      try{return await call(method,p)}catch(error){
+        if(error.message!=='未知操作 topics')throw error;
+        throw Error('话题组需要新版后台，请在任务空闲后完整重启 Forge');
+      }
     }
     case 'processPermissions':{
       // An older daemon can still speak protocol 2 without supporting this query.
@@ -578,7 +589,7 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
         }
       }
       return {home:os.homedir(),defaultWork:standalone?loc.work:os.homedir(),privateAgent,ompPath,dataDir,standalone,version:require('./package.json').version,reloaded,canDeleteSession:true,clientUpdates:true,
-        shellFallback:standalone?process.forgeShellFallback:undefined,
+        topics:true,shellFallback:standalone?process.forgeShellFallback:undefined,
         ompResourceMigration:standalone && require('./backend/omp-resources.cjs').migrationAvailable,
         archiveSources:standalone?archiveSources():undefined};
     }

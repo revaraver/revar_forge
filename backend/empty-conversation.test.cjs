@@ -44,6 +44,7 @@ test('空项目重开后新建会话，立即从 SQL 读取空历史，再次重
   assert.equal(second.storage.catalog().length,0)
   const row=await second.api.createEmptyConversation({cwd:root,projectId:leaf,template:{theme:'dark'}})
   assert.equal(row.projectId,leaf);assert(!fs.existsSync(row.file));assert.deepEqual(fs.readdirSync(legacyDir),[])
+  assert.deepEqual([row.lastPrompt,row.messageAt],[0,0])
   const db=new DatabaseSync(path.join(dataDir,'conversations.sqlite'),{readOnly:true})
   try{
     const actual=db.prepare('SELECT project,cwd,raw_bytes FROM chats WHERE id=?').get(row.id)
@@ -53,15 +54,42 @@ test('空项目重开后新建会话，立即从 SQL 读取空历史，再次重
   assert.deepEqual((await second.read(row.id)).messages,[])
   await assert.rejects(second.read(randomUUID()),/未找到/)
   await assert.rejects(second.read(leaf),/未找到/)
-  const {read,storage,api}=await open()
+  const {read,storage,api,history}=await open()
   assert.deepEqual(api.scopeGet({id:row.id}).config,{fontSize:19,theme:'dark'})
   assert.deepEqual((await read(row.id)).messages,[])
   assert.equal(await storage.checkout(row.id),row.file)
   assert.equal(JSON.parse(fs.readFileSync(row.file,'utf8')).id,row.id)
+  const [checked]=await history.projectRows()
+  assert.deepEqual([checked.created,checked.lastPrompt,checked.messageAt],[row.created,0,0])
   fs.appendFileSync(row.file,JSON.stringify({type:'message',id:'first',parentId:null,message:{role:'user',content:'首次联系'}})+'\n')
   await storage.sweepIdle();assert(!fs.existsSync(row.file),storage.status().error)
   assert.deepEqual((await read(row.id)).messages,[{role:'user',text:'首次联系'}])
   assert.equal(storage.catalog().length,1)
+})
+
+test('话题组可以绑定跨项目未启动对话，拒绝无效成员，移出或解散不删除对话',async t=>{
+  const {root,dataDir,open}=await environment(t)
+  const {api,storage,history}=await open()
+  const projectId=api.projectEdit({action:'create',name:'客户端',cwd:root}).projectId
+  const a=await api.createEmptyConversation({cwd:root,projectId,title:'程序'})
+  const b=await api.createEmptyConversation({cwd:root,title:'美术'})
+  const events=[]
+  const bridge=require('./omp.cjs')({dataDir,storage,modes:new Map(),broadcast:e=>events.push(e.type),call:method=>{
+    assert.equal(method,'projectRows')
+    return history.projectRows()
+  }})
+  const create={op:'create',sid:a.id,role:'程序',name:'客户端'}
+  await assert.rejects(bridge.topics({...create,members:[{sid:randomUUID(),role:'失效'}]}),/已保存/)
+  assert.deepEqual(await bridge.topics({op:'list'}),{groups:[]})
+  const {group}=await bridge.topics({...create,members:[{sid:b.id,role:'美术'}]})
+  assert.equal(group.members.find(m=>m.sid===b.id).parentSid,a.id)
+  await bridge.topics({op:'remove',groupId:group.id,sid:b.id})
+  await bridge.topics({op:'disband',groupId:group.id})
+  assert.deepEqual(events,['topicsChanged','topicsChanged','topicsChanged'])
+  assert.deepEqual(await bridge.workers(),[])
+  assert.deepEqual(new Set((await history.projectRows()).map(row=>row.id)),new Set([a.id,b.id]))
+  assert.equal(api.scopeGet({id:a.id}).projectId,projectId)
+  assert(!fs.existsSync(a.file)&&!fs.existsSync(b.file))
 })
 
 test('旧后台用已有工作区导入空会话，保留原时间和目录，归档回收后可读可恢复',async t=>{

@@ -6,11 +6,16 @@ import { registerEffort, providersOf } from './forge-effort.mjs'
 import { applyAuxiliaryEffort, checkLevel, gatewayDepths, managedDepths, nativeDepths, routeOf, withDepths } from './effort.mjs'
 import { childQueue } from './forge-child-queue.ts'
 import { registerChat, receiveContact, receiveContactReply } from './forge-chat.ts'
+import { registerTopicBrief } from './forge-topic.ts'
+import { registerTopicAccess } from './forge-topic-access.mjs'
+import { dispatchChatTask, registerTaskReferences } from './chat-task.ts'
 import { registerMedia } from './forge-media.mjs'
+import { registerAudio } from './forge-audio.mjs'
 import { adaptResponses, relayInstructions } from './responses-compat.mjs'
 import { registerCompactionCapture } from './compaction-capture.mjs'
 import { generateTitle, titleSuggestionInput } from './forge-title.ts'
 import { jobOutput } from './job-output.mjs'
+import { registerAudioRecovery } from './forge-audio-recovery.mjs'
 
 // Keep the private worker pipe out of the environment inherited by shell tools.
 const endpoint = process.env.FORGE_JOB_PIPE
@@ -25,8 +30,14 @@ export default function (pi) {
   const effort = registerEffort(pi,(id,selection)=>{
     if (socket?.writable) socket.write(JSON.stringify({type:'childEffort',id,selection})+'\n')
   })
+  registerTaskReferences(pi)
+  const prepareMedia = registerMedia(pi,effort.discover)
+  registerAudio(pi)
+  // Only updated daemons advertise access checks. Child threads inherit the
+  // capability but not the private pipe. Native modes and Fuse use it too.
+  const checkTopicWrite = process.env.FORGE_TOPIC_ACCESS === '1'
+    ? registerTopicAccess(pi,(ctx,payload)=>hostRequest('chat',ctx,payload)) : undefined
   if (!endpoint) return
-  registerMedia(pi,effort.discover)
   registerCompactionCapture(pi, () => socket)
   // Each Forge worker has its own FOMP registry. Only project the summary
   // target onto the active model. Never set the chat model or write models.yml.
@@ -127,6 +138,8 @@ export default function (pi) {
   const z = pi.zod
   let recovering = false
   const previousCalls = new Set<string>()
+  const repeatable = new Set(['read','forge_audio_read','forge_video_read','find','grep','glob','wait','todo','web_search'])
+  registerAudioRecovery(pi, () => { recovering = true })
   function signature(event) {
     const args = JSON.stringify(event.input ?? null, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])) : value)
@@ -156,10 +169,10 @@ export default function (pi) {
     }
   })
   pi.on('tool_call',event=>{
-    if(recovering && previousCalls.has(signature(event)))return {block:true,reason:'断流前已执行过相同调用，请先核对已有结果，勿重复执行。'}
+    if(recovering && previousCalls.has(signature(event)))return {block:true,reason:'恢复前已执行过相同调用，请先核对已有结果，勿重复执行。'}
   })
   pi.on('tool_result',event=>{
-    if(!['read','find','grep','glob','wait','todo','web_search'].includes(event.toolName))previousCalls.add(signature(event))
+    if(!repeatable.has(event.toolName))previousCalls.add(signature(event))
   })
   const waiting = new Map()
   async function hostRequest(type,ctx,payload,signal?) {
@@ -168,7 +181,8 @@ export default function (pi) {
     const result=Promise.withResolvers<any>()
     const chat=type==='chat'
     const abort=()=>result.reject(Error('已停止等待，已发出的消息不会撤回'))
-    const limit=chat?75000:payload.action==='dispatch'?65000:payload.action==='deliver'?35000:8000
+    const background=chat && payload.action==='topic' && !payload.callId
+    const limit=background?800:chat?75000:payload.action==='dispatch'?65000:payload.action==='deliver'?35000:8000
     const warning=chat?'等待对话响应超时，请核对目标，勿重复发送':'等待 Fuse 响应超时，请核对任务树'
     const timeout=ctx.setTimeout(()=>result.reject(Error(warning)),limit)
     waiting.set(request,{...result,sid})
@@ -178,9 +192,30 @@ export default function (pi) {
       return await result.promise
     }finally{ctx.clearTimer(timeout);waiting.delete(request);signal?.removeEventListener('abort',abort)}
   }
+  let enableChat
   if(process.env.FORGE_FUSE_HOST==='1') {
     registerFuse(pi,(ctx,payload)=>hostRequest('fuse',ctx,payload),effort)
-    if(process.env.FORGE_FUSE_CAPTAIN!=='1')registerChat(pi,(ctx,payload,signal)=>hostRequest('chat',ctx,payload,signal))
+    if(process.env.FORGE_FUSE_CAPTAIN!=='1') {
+      registerTopicBrief(pi,(ctx,payload)=>hostRequest('chat',ctx,payload))
+      enableChat=registerChat(pi,(ctx,payload,signal)=>{
+        // Older daemons silently discard extra send fields. A distinct wire
+        // action makes them reject the whole request before delivering any text.
+        const wire=payload.reportTo !== undefined || payload.notice ? {...payload,action:'topicReport',mode:payload.action} :
+          payload.action==='create' && payload.topic ? {...payload,action:'topicCreate'} :
+          payload.refs?.length ? {...payload,action:'forward',mode:payload.action} : payload
+        return hostRequest('chat',ctx,wire,signal)
+      })
+    }
+  }
+  // Idle contacts and receipts start a turn without before_agent_start. Both
+  // hooks update the active tool list, so apply them in normal prompt order.
+  async function prepareContact(ctx,matches) {
+    if (ctx.isIdle()) {
+      await prepareMedia(ctx)
+      if (!matches()) throw Error('会话已切换，未发送')
+      await enableChat?.(ctx)
+    }
+    if (!matches()) throw Error('会话已切换，未发送')
   }
   const cancelPending = () => {
     for (const request of waiting.values()) request.reject(Error('revar_forge 工作区通道已关闭'))
@@ -306,8 +341,27 @@ export default function (pi) {
           if(manager.getSessionName()||typeof manager.setSessionName!=='function'||process.env.FORGE_FUSE_CAPTAIN==='1')return reply({value:null})
           const applied=await manager.setSessionName(id,'auto','forge-auto-title')
           reply({value:applied&&matches()?manager.getSessionName():null})
+        } else if(type==='chatTask') {
+          if (compacting?.signal && !compacting.signal.aborted) throw Error('目标正在压缩，未派发')
+          const policy = await hostRequest('fuse',ctx,{action:'policy'})
+          if (!matches()) throw Error('目标对话已切换，未派发')
+          if (policy.enabled && (policy.paused || policy.exhausted || !['auto','direct'].includes(policy.strategy)))
+            throw Error('目标 Fuse 策略或预算不允许直派普通子代理')
+          if (checkTopicWrite) {
+            const denied = await checkTopicWrite(ctx)
+            if (denied) throw Error(denied.reason)
+            if (!matches()) throw Error('目标对话已切换，未派发')
+          }
+          const controller = new AbortController()
+          const abort = () => controller.abort()
+          channel.once('close',abort)
+          try {
+            const value = await dispatchChatTask(pi,ctx,id,matches,started=>reply({started}),controller.signal)
+            reply({value})
+          } finally { channel.off('close',abort) }
         } else if(type==='chatMessage') {
           if(compacting?.signal && !compacting.signal.aborted)throw Error('目标正在压缩，请稍后发送')
+          await prepareContact(ctx,matches)
           reply({value:await receiveContact(pi,ctx,id,matches)})
         } else if (type === 'chatReply') {
           const ticket = id?.ticket
@@ -321,7 +375,7 @@ export default function (pi) {
           }
           let delivery = chatReplies.get(ticket)
           if (!delivery) {
-            delivery = receiveContactReply(pi,ctx,id).catch(error => {
+            delivery = prepareContact(ctx,matches).then(()=>receiveContactReply(pi,ctx,id)).catch(error => {
               chatReplies.delete(ticket)
               throw error
             })
@@ -343,7 +397,7 @@ export default function (pi) {
             if(message?.role!=='assistant'||!Array.isArray(message.content))continue
             for(const b of message.content)if(b.type==='toolCall'){
               tools=true
-              if(!['read','find','grep','glob','wait','todo','web_search'].includes(b.name))previousCalls.add(signature({toolName:b.name,input:b.arguments}))
+              if(!repeatable.has(b.name))previousCalls.add(signature({toolName:b.name,input:b.arguments}))
             }
           }
           const {role,timestamp,model,provider,stopReason}=last

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
 
 const key = 'forge.chat.reading'
 const listeners = new Set()
@@ -32,14 +32,15 @@ export function useReadingMarks() {
 
 // A visit belongs to the main selection, not to a mounted timeline. Reloading
 // a worker, restoring focus or choosing another shortcut to it keeps the visit.
-export function useReadingVisit(id, unread, toast) {
-  useLayoutEffect(() => {
-    if (visit?.id === id) return
+export function useReadingVisit(id, state, acknowledge, toast) {
+  const unreadAt = state?.unread && !state.error ? state.unreadAt || 0 : null
+  const current = useMemo(() => {
     const mark = snapshot()[id]
     // Restoring the last session at startup isn't a deliberate return to it.
     const resumeLater = !!visit && mark === 'later'
-    visit = { id, toast, resumeLater, tracking: unread || mark === 'partial' || resumeLater }
-  }, [id, unread, toast])
+    return { id, toast, resumeLater, tracking: mark === 'partial', opening: mark === 'later' ? null : unreadAt }
+  }, [id])
+  useLayoutEffect(() => { visit = current }, [current])
   useLayoutEffect(() => {
     function sync(event) {
       if (event.key && event.key !== key) return
@@ -50,31 +51,51 @@ export function useReadingVisit(id, unread, toast) {
     window.addEventListener('storage', sync)
     return () => window.removeEventListener('storage', sync)
   }, [])
+  return { current, unreadAt, acknowledge }
 }
 
-function syncPosition() {
-  if (!visit.tracking || visit.above == null) return
-  if (snapshot()[visit.id] === 'later' && !visit.resumeLater) return
-  visit.resumeLater = false
-  setMark(visit.id, visit.above ? 'partial' : undefined)
+function syncPosition(current) {
+  if (!current.tracking || current.above == null || document.hidden || !document.hasFocus()) return
+  if (snapshot()[current.id] === 'later' && !current.resumeLater) return
+  current.resumeLater = false
+  current.tracking = current.above
+  setMark(current.id, current.above ? 'partial' : undefined)
 }
 
-// Capture focus acknowledgements too. The unread flag may be set and cleared
-// between two React commits, or before the history has finished loading.
-export function beginReading(id) {
-  if (visit?.id !== id) return
-  visit.tracking = true
-  syncPosition()
-}
-
-export function useReadingPosition(id, visible, above) {
+export function useReadingPosition(id, visible, above, reading) {
+  const { current, unreadAt, acknowledge } = reading || {}
   useEffect(() => {
-    if (!visible || visit?.id !== id) return
-    const current = visit
+    if (!visible || !current) return
     current.above = above
-    syncPosition()
+    if (unreadAt == null) syncPosition(current)
     return () => { current.above = undefined }
-  }, [id, visible, above])
+  }, [current, visible, above, unreadAt])
+  useEffect(() => {
+    if (!visible || !current) return
+    let timer
+    function stop() { clearTimeout(timer) }
+    function start() {
+      stop()
+      if (document.hidden || !document.hasFocus()) return
+      if (unreadAt == null && !current.resumeLater) return syncPosition(current)
+      timer = setTimeout(() => {
+        if (visit !== current || current.above == null || document.hidden || !document.hasFocus()) return
+        current.tracking = true
+        syncPosition(current)
+        if (unreadAt != null) acknowledge(id, unreadAt)
+      }, 2000)
+    }
+    start()
+    window.addEventListener('focus', start)
+    window.addEventListener('blur', stop)
+    document.addEventListener('visibilitychange', start)
+    return () => {
+      stop()
+      window.removeEventListener('focus', start)
+      window.removeEventListener('blur', stop)
+      document.removeEventListener('visibilitychange', start)
+    }
+  }, [current, visible, id, unreadAt, acknowledge])
   return useSyncExternalStore(subscribe, () => snapshot()[id] === 'later')
 }
 

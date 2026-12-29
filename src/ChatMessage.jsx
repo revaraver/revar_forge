@@ -4,11 +4,13 @@ import BusyDots from './BusyDots.jsx'
 import { scheduleTimeLabel, useElapsedClock } from './chatPaint.js'
 import { countMessageText, markdownBody } from './messageCount.mjs'
 import { mentionFiles } from './attachmentPaths.mjs'
+import CopyButton from './CopyButton.jsx'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ArrowUpRight, Bot, Check, ChevronRight, CircleAlert, Copy, CornerUpRight, GitFork, Globe, Terminal } from 'lucide-react'
-import { Link, ReferenceText, linkPaths } from './ReferenceLinks.jsx'
-import { buildSingleToolReview, displayToolName, fileBadge, toolArgumentText, toolSummary } from './toolSummary.js'
+import { mathComponents, remarkMath } from './MarkdownMath.jsx'
+import { ArrowUpRight, Bot, ChevronRight, CircleAlert, CornerUpRight, GitFork, Globe, Terminal } from 'lucide-react'
+import { Link, ReferenceText, SessionDirectory, linkPaths } from './ReferenceLinks.jsx'
+import { buildSingleToolReview, chatSessionId, displayToolName, fileBadge, toolArgumentText, toolSummary } from './toolSummary.js'
 export { fileBadge }
 import { StaggerText, StreamRevealProvider, useBlockReveal } from './streamReveal.jsx'
 export { useChatLinks } from './ReferenceLinks.jsx'
@@ -16,22 +18,8 @@ export { useChatLinks } from './ReferenceLinks.jsx'
 import { blocks, messageText, thinkingStatus, thinkingText, toolText } from './ompMessage.js'
 export { messageText, publicThinking } from './ompMessage.js'
 
-const plugins = [remarkGfm, linkPaths]
+const plugins = [remarkGfm, remarkMath, linkPaths]
 
-function CopyButton({ text, getText }) {
-  const [done, setDone] = useState(false)
-  const [error, setError] = useState('')
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(getText ? getText() : text)
-      setDone(true)
-      setTimeout(() => setDone(false), 1400)
-    } catch (e) { setError(e.message) }
-  }
-  return <button type="button" className="icon" title={error || (done ? '已复制' : '复制')} onClick={copy}>
-    {error ? <CircleAlert/> : done ? <Check/> : <Copy/>}
-  </button>
-}
 function Code({ children, ...props }) {
   return <code>{props['data-forge-code'] ? <ReferenceText text={String(children)} mode="code"/> : children}</code>
 }
@@ -70,6 +58,7 @@ function RevealTable({ children }) {
   return <div className="oc-table" ref={reveal}><table>{children}</table></div>
 }
 const components = {
+  ...mathComponents,
   a: Link, pre: CodeBlock, code: Code,
   p: RevealParagraph,
   h1: revealHeading('h1'), h2: revealHeading('h2'), h3: revealHeading('h3'),
@@ -116,11 +105,42 @@ function PlainText({ text }) {
   return <div className="oc-plain"><ReferenceText text={text}/></div>
 }
 
-function chatSessionId(args, result) {
-  if (result?.details?.source === 'agy' || (args.action === 'history' && !result?.details?.sessionId)) return ''
-  const value = result?.details?.sessionId || args.sessionId
-  const id = typeof value === 'string' && value.trim().replace(/^session:\/\//i,'').toLowerCase()
-  return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) ? id : ''
+function ChatTarget({ target, sourceSid, receipts, action, detail }) {
+  const directory = React.useContext(SessionDirectory)
+  const { ticket } = target
+  const receipt = receipts?.get(ticket)
+  const known = target.sessionId || receipt?.sessionId
+  const [resolved, setResolved] = useState('')
+  useEffect(() => {
+    if (known || !ticket || !chatSessionId(sourceSid)) return
+    // The original receipt can be outside the loaded history page or predate
+    // this window. Older daemons may not support this lookup.
+    let current = true
+    window.forge.call('chatTarget', { sid: sourceSid, ticket }).then(value => {
+      if (current && value) setResolved(chatSessionId(value.sessionId))
+    }, () => {})
+    return () => { current = false }
+  }, [known, sourceSid, ticket])
+  const id = known || resolved
+  if (!id) return null
+  const session = !sourceSid?.startsWith('legacy:') && directory?.get(id)
+  const title = session?.title?.trim() || target.title || receipt?.title
+  const hint = [title, `会话 ID ${id}`, action, detail].filter(Boolean).join('\n')
+  return <a href="#" draggable={false} data-forge-ref={`session://${id}`} title={hint}>{title || id}</a>
+}
+
+const reportNames = { self:'发起对话', owner:'负责人', parent:'直属上级' }
+function ChatReport({ report, sourceSid }) {
+  return <div className="oc-chat-report">
+    <span>{report.label}</span>
+    {report.recipients?.map((recipient, i) => {
+      if (typeof recipient !== 'string' || !recipient.trim()) return null
+      const sessionId = chatSessionId(recipient === 'self' ? sourceSid : recipient)
+      if (!sessionId) return <span key={i}>{Object.hasOwn(reportNames, recipient) ? reportNames[recipient] : recipient}</span>
+      const title = sessionId === sourceSid ? reportNames.self : ''
+      return <ChatTarget key={i} target={{sessionId, title}} sourceSid={sourceSid} action={report.label}/>
+    })}
+  </div>
 }
 
 function toolLinks(args, result, text, name, execution) {
@@ -314,7 +334,7 @@ function extractSubagentDispatch(op, args = {}, response = null, agents = []) {
   return { sharedContext, items, headline }
 }
 
-const ToolCard = memo(function ToolCard({ call, execution, result, openTab, reveal, process, onExpand, selectedDiffKey, onOpenDiffReview }) {
+const ToolCard = memo(function ToolCard({ call, execution, result, sourceSid, receipts, openTab, reveal, process, onExpand, selectedDiffKey, onOpenDiffReview }) {
   const [open, setOpen] = useState(null)
   function toggle() {
     onExpand?.(!expanded)
@@ -331,7 +351,7 @@ const ToolCard = memo(function ToolCard({ call, execution, result, openTab, reve
   const error = response?.isError || execution?.isError || ['failed','cancelled','interrupted'].includes(status)
   const running = process?.live ?? (!result && execution?.running)
   const rawIntent = call?.intent || execution?.intent || call?.arguments?.intent || call?.arguments?.toolSummary || call?.arguments?.i || args.toolSummary || args.i
-  const {files,verb,detail:brief,intent,range,diff,matches}=toolSummary(name,args,response,rawIntent)
+  const {files,verb,detail:brief,intent,range,diff,matches,target,report}=toolSummary(name,args,response,rawIntent)
   const stepDiffKey = diff && files.length ? `step:${call?.id || result?.toolCallId || files[0]}` : ''
   const openStepDiff = stepDiffKey && (onOpenDiffReview || openTab) ? () => {
     const review = buildSingleToolReview(name, args, response, stepDiffKey)
@@ -340,7 +360,6 @@ const ToolCard = memo(function ToolCard({ call, execution, result, openTab, reve
     if (onOpenDiffReview) onOpenDiffReview(stepDiffKey, review, label)
     else openTab({ kind: 'browser', key: 'browser:diff-review', title: `审查 · ${label}`, url: `forge://review/${encodeURIComponent(label)}`, review })
   } : null
-  const sessionId = chat ? chatSessionId(args, response) : ''
   const agentCall = op === 'task' || op === 'subagent' || op === 'fuse_dispatch'
   const isSearchOp = op === 'grep' || op === 'find' || op === 'glob'
   const dispatch = agentCall ? extractSubagentDispatch(op, args, response, agents) : null
@@ -356,7 +375,7 @@ const ToolCard = memo(function ToolCard({ call, execution, result, openTab, reve
     : status === 'review_required' ? '已查看对话' : (error?'未能':running?'正在':'已')+verb
   const inlineSummary = agentCall
     ? dispatch?.headline
-    : (!files.length ? brief : (isSearchOp && intent ? intent : ''))
+    : (!files.length || op === 'forge_audio_read' ? brief : (isSearchOp && intent ? intent : ''))
   const fileLimit = isSearchOp ? (inlineSummary ? 1 : 2) : 3
   return <section className={'oc-tool' + (agentCall ? ' oc-tool-agent' : '')}>
     <div className={'oc-tool-line' + (expanded ? ' oc-tool-open' : '')} onClick={e => { if (!e.target.closest('a,button')) toggle() }}>
@@ -369,8 +388,9 @@ const ToolCard = memo(function ToolCard({ call, execution, result, openTab, reve
       <ToolFiles files={files} limit={fileLimit} range={range} diff={diff} diffSelected={!!stepDiffKey && selectedDiffKey === stepDiffKey} onOpenDiff={openStepDiff}/>
       {matches > 0 && <small className="oc-tool-count">{matches} 项结果</small>}
       {(files.length > 0 || matches > 0) && <button type="button" className="oc-tool-caret" tabIndex={-1} aria-hidden="true" onClick={toggle}><ChevronRight className="oc-chevron"/></button>}
-      {sessionId && <Link href={`session://${sessionId}`}>查看对话</Link>}
+      {target && <ChatTarget key={`${sourceSid}/${target.ticket}`} target={target} sourceSid={sourceSid} receipts={receipts} action={title} detail={brief}/>}
     </div>
+    {report && !error && <ChatReport report={report} sourceSid={sourceSid}/>}
     {expanded && agentCall && dispatch && (dispatch.items.length > 0 || dispatch.sharedContext) && <div className="oc-agent-dispatch" data-agents="true">
       {dispatch.sharedContext && <div className="oc-agent-context">
         <div className="oc-agent-label">共享背景提示词</div>
@@ -496,12 +516,12 @@ function UserBubbleBody({ children, text }) {
   </div>
 }
 
-export const ChatMessage = memo(function ChatMessage({ message: m, streaming, animate, liveReply, inlineProgress, footerSlot, actions, duration, resultMap, active, openTab, selectedDiffKey, onOpenDiffReview, onFork, onInherit, readonly, disabled, revealMatch, process, onExpand }) {
+export const ChatMessage = memo(function ChatMessage({ message: m, streaming, animate, liveReply, inlineProgress, footerSlot, actions, duration, resultMap, sourceSid, active, openTab, selectedDiffKey, onOpenDiffReview, onFork, onInherit, readonly, disabled, revealMatch, process, onExpand }) {
   const [showNotice, setShowNotice] = useState(false)
   const user = m.role === 'user' && m.attribution !== 'agent'
   const body = useMemo(() => user || m.role === 'assistant' ? prepareText(m,user) : null, [m,user])
   const compactActions = () => actions && <div className="oc-message-actions">{actions}{duration}</div>
-  if (m.role === 'toolResult') return <><ToolCard result={m} openTab={openTab} selectedDiffKey={selectedDiffKey} onOpenDiffReview={onOpenDiffReview} reveal={revealMatch === 0} process={process} onExpand={onExpand}/>{compactActions()}</>
+  if (m.role === 'toolResult') return <><ToolCard result={m} sourceSid={sourceSid} receipts={resultMap?.chatTargets} openTab={openTab} selectedDiffKey={selectedDiffKey} onOpenDiffReview={onOpenDiffReview} reveal={revealMatch === 0} process={process} onExpand={onExpand}/>{compactActions()}</>
   const mentions = mentionFiles(m)
   if (Array.isArray(mentions)) return <><div className="oc-mention-files" data-media-group="">{mentions.filter(f => typeof f?.path === 'string').map((file, index) => {
     const image = file.video?.preview || file.image
@@ -512,6 +532,7 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
     return <div key={index}>
       <span>{kind}{resolution}{Number.isFinite(seconds) ? ` · ${Math.round(seconds * 10) / 10} 秒` : ''}</span>
       <ToolFiles files={[file.path]}/>
+      {file.audio?.omitted && <span className="oc-error">{file.audio.omitted}</span>}
       {file.skippedReason && <span className="oc-error">{file.skippedReason === 'tooLarge' ? '文件过大，OMP 已跳过' : 'OMP 未能读取此附件'} {file.content?.slice(0, 160)}</span>}
       {(typeof image?.data === 'string' || (file.video && !file.skippedReason)) && <Image block={image} path={file.path} video={file.video}/>}
     </div>
@@ -530,7 +551,11 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
   const imageCount = userImages.length + (m.mentionImages?.length || 0)
   const revealStream = !user && revealMatch == null && !!(animate || streaming)
   const innerBody = <>
-      {advisor ? <div className="oc-plain oc-advisor">{text}</div> : contact ? <PlainText text={text}/> : notice ? <>
+      {advisor ? <div className="oc-plain oc-advisor">{text}</div> : contact ? content.map((block, i) => {
+        if (block.type === 'image') return <Image key={i} block={block}/>
+        if (block.type === 'text') return <PlainText key={i} text={block.text}/>
+        return null
+      }) : notice ? <>
         <button className="oc-job-notice" aria-expanded={noticeOpen} onClick={() => { onExpand?.(!noticeOpen); setShowNotice(!noticeOpen) }}>
           {reply ? <><Bot/>{String(m.details?.from || '子代理')} 的回信</> : <><Terminal/>后台任务结果</>}<ChevronRight/>
         </button>
@@ -544,7 +569,7 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
         }
         if (block.type === 'image') return user ? null : <Image key={i} block={block}/>
         if (thinkingStatus(block)) return <Thinking key={i} message={m} block={block} onExpand={onExpand} process={process} reveal={revealMatch === i}/>
-        if (block.type === 'toolCall') return <ToolCard key={block.id || i} call={block} execution={active?.get(block.id)} result={resultMap?.get(block.id)} openTab={openTab} selectedDiffKey={selectedDiffKey} onOpenDiffReview={onOpenDiffReview} reveal={revealMatch === i} process={process} onExpand={onExpand}/>
+        if (block.type === 'toolCall') return <ToolCard key={block.id || i} call={block} execution={active?.get(block.id)} result={resultMap?.get(block.id)} sourceSid={sourceSid} receipts={resultMap?.chatTargets} openTab={openTab} selectedDiffKey={selectedDiffKey} onOpenDiffReview={onOpenDiffReview} reveal={revealMatch === i} process={process} onExpand={onExpand}/>
         return null
       })}</StreamRevealProvider>}
       {m.recoveryCount > 0 && <small className="ot-recovery">

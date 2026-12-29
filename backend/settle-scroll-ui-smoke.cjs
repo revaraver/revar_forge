@@ -76,6 +76,10 @@ async function test(){
           await track(tag+' jobs close',body,()=>query('.ps-summary').click())
           await track(tag+' jobs end',body,()=>{jobs=[];emit({type:'jobs'})},18)
         }
+        if(!up && lines>30){
+          if(delta(body())<0 || delta(body())>50 || !query('.oc-jump'))throw Error(tag+' failed to hold reply start: '+delta(body()))
+          await track(tag+' stream',reading,()=>answer('message_update',++lines))
+        }
         if(up)await track(tag+' stream',reading,()=>answer('message_update',lines+1))
         await track(tag+' message_end',reading,()=>answer('message_end',lines+(up?1:0)))
         const visible=[...s.querySelectorAll('.ot-list > .ot-unit')].filter(e=>delta(e)<s.clientHeight&&delta(e)+e.offsetHeight>0).map(e=>[e.dataset.unit,Math.round(delta(e)),e.offsetHeight])
@@ -83,7 +87,8 @@ async function test(){
         if(!reading().isConnected)throw Error(tag+' lost visible content')
         marks.at(-1).visible=visible
         if(up && !query('.oc-jump'))throw Error(tag+' lost manual scroll')
-        if(!up && gap()>2)throw Error(tag+' not at bottom')
+        if(!up && lines<=30 && gap()>2)throw Error(tag+' not at bottom')
+        if(!up && lines>30 && (gap()<=2 || delta(body())<0 || delta(body())>50))throw Error(tag+' long answer scrolled past the start '+JSON.stringify(marks.slice(-3)))
         query('.oc-jump')?.click();await frames()
         if(gap()>2)throw Error(tag+' failed to resume')
       }

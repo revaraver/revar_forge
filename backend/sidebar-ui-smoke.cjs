@@ -32,7 +32,9 @@ function histories(base, cwd) {
     ]
     const file = path.join(dir, `${timestamp.replace(/[.:]/g, '-')}_${id}.jsonl`)
     fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
-    fs.utimesSync(file, updated, updated)
+    // A recently touched old file must stay outside the short activity windows.
+    const modified = name === 'F' ? today : updated
+    fs.utimesSync(file, modified, modified)
   }
   // The most recently active project has both the newest and oldest replies.
   // Creation and prompt order differ from activity order, including for pins B and D.
@@ -244,10 +246,14 @@ async function exercise(page, conversations) {
 
   await sort('默认排序')
   await expectRows('A', 'B', 'C', 'D', 'E', 'F')
-  await sort('按时间排序')
-  await expectRows('D', 'B', 'C', 'A', 'E', 'F')
-  await sort('最新提示词')
-  await expectRows('D', 'B', 'C', 'A', 'E', 'F')
+  const messageClock = () => row('A').locator('.on-open').evaluate(el => [el.title.split('\n').at(-1), el.querySelector('time').textContent])
+  const latest = await messageClock()
+  assert.match(latest[0], /^最近消息 · /)
+  for (const mode of ['按时间排序', '最新提示词']) {
+    await sort(mode)
+    await expectRows('D', 'B', 'C', 'A', 'E', 'F')
+    assert.deepEqual(await messageClock(), latest)
+  }
   await sort('手动排序')
   await expectRows('D', 'B', 'C', 'F', 'E', 'A')
   await sort('最新排序')

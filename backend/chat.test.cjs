@@ -65,7 +65,7 @@ function fixture(options = {}) {
   const fuse=new Set([captain])
   const chat = createChat({owners,workers:owners,group:sid=>fuse.has(sid),isShuttingDown:()=>false,
     rows:options.rows ?? (async()=>[]),
-    historyPages:options.historyPages,conversationSearch:options.conversationSearch,
+    historyPages:options.historyPages,conversationSearch:options.conversationSearch,topics:options.topics,
     createEmpty:options.createEmpty,inheritProject:options.inheritProject,
     connect:async params=>{connections.push(params);return worker(params.id)}})
   const request = (p,w=source) => chat.request(w,{action:'send',sessionId:target.sid,callId:randomUUID(),turn:1,message:'test',waitSeconds:0,...p},w.sid)
@@ -110,6 +110,59 @@ async function historyFixture(t,sid,items) {
   return fixture({historyPages,rows:async()=>[{id:sid,source:'omp',cwd:root,file}]})
 }
 
+test('同组授权在入队前复核，单次授权并发只投递一次，原有 ID 和预读均不绕过授权',async t=>{
+  const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'forge-command-'))
+  t.after(()=>fs.rm(dataDir,{recursive:true,force:true}))
+  const topics=require('./topics.cjs').createTopics({dataDir}), owner=randomUUID()
+  const {source,target,request,sent}=fixture({topics})
+  const groupId=topics.run({op:'create',name:'组',members:[{sid:source.sid,role:'参谋'},{sid:target.sid,role:'美术'}]},owner).group.id
+  topics.run({op:'permissions',sid:source.sid,profile:'advisor'},owner)
+  const grant=()=>topics.run({op:'grant',sid:source.sid,targetSid:target.sid,once:true,minutes:10},owner).group.grants[0]
+  const command={topicGroupId:groupId,listen:false}
+  await assert.rejects(request({listen:false}),/无权/)
+  await assert.rejects(request({...command,action:'steer'}),/无权/)
+  await assert.rejects(request({action:'create',title:'另建'}),/只读/)
+  const hold=Promise.withResolvers()
+  target.started=hold.promise
+  const {id}=grant()
+  const before=request(command)
+  topics.run({op:'revoke',id},owner)
+  hold.resolve()
+  assert.equal((await before).status,'failed')
+  assert.equal(sent.length,0)
+  grant()
+  const addr=topics.run({op:'resolve',role:'美术',intent:'send'},source.sid)
+  assert.equal(addr.sessionId,target.sid)
+  assert.equal(addr.canRead,true)
+  const [one,two]=await Promise.all([request({...command,callId:'first'}),request(command)])
+  assert.deepEqual([one.status,two.status].sort(),['failed','sent'])
+  assert.equal((await request({...command,callId:'first'})).ticket,one.ticket)
+  assert.equal(sent.length,1)
+  await assert.rejects(request(command),/无权/)
+  assert.deepEqual(topics.run({op:'get'},owner).group.grants,[])
+})
+
+test('按组查历史在返回前复查权限，不给外组或撤权后的请求返回正文',async t=>{
+  const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'forge-policy-history-'))
+  t.after(()=>fs.rm(dataDir,{recursive:true,force:true}))
+  const topics=require('./topics.cjs').createTopics({dataDir}), owner=randomUUID()
+  const hold=Promise.withResolvers(),started=Promise.withResolvers()
+  const {source,target,request,connects}=fixture({topics,rows:async()=>[{id:target.sid,source:'omp',file:'fixture'}],
+    historyPages:{offline:async()=>{started.resolve();await hold.promise;return {messages:[{role:'user',content:'私有内容'}]}}}})
+  const groupId=topics.run({op:'create',name:'项目',members:[{sid:source.sid,role:'参谋'},{sid:target.sid,role:'美术'}]},owner).group.id
+  const ask={action:'history',topicGroupId:groupId}
+  await assert.rejects(request(ask),/历史/)
+  await assert.rejects(request({action:'history',evidence:true}),/执行证据/)
+  topics.run({op:'permissions',sid:source.sid,profile:'advisor'},owner)
+  await assert.rejects(request({...ask,topicGroupId:randomUUID()}),/话题组/)
+  const read=request(ask)
+  await started.promise
+  topics.run({op:'permissions',sid:source.sid,profile:'observer'},owner)
+  hold.resolve()
+  await assert.rejects(read,/历史/)
+  assert.equal(connects(),0)
+})
+
 test('address authorization uses only a real user or a receipt from the active branch',()=>{
   const id = randomUUID(), user = content=>({id:'turn',type:'message',message:{role:'user',content}})
   const branch = [user('新建')]
@@ -142,7 +195,7 @@ test('only exact successful orbit_chat creation receipts authorize a target acro
 })
 
 const field={optional(){return this},int(){return this},min(){return this},max(){return this}}
-const zod={object:v=>v,string:()=>field,number:()=>field,enum:()=>field,boolean:()=>field}
+const zod={object:v=>({...v,optional:()=>field}),array:()=>field,string:()=>field,number:()=>field,enum:()=>field,boolean:()=>field}
 
 test('forge_chat respects only visible same-turn orbit_chat reviews for this target',async()=>{
    const sessionId=randomUUID(), tools=[], calls=[]
@@ -168,6 +221,32 @@ test('forge_chat respects only visible same-turn orbit_chat reviews for this tar
     {details:{action:'history',sessionId:randomUUID()}}]) {
     assert.deepEqual(await send({...review,...extra}),['history'])
   }
+})
+
+test('跨对话直派由目标持有，重复调用只启动一次，普通对话回复不串入子代理回执',async()=>{
+  const {request,target,status,receipts,start,answer,emit,busy,worker}=fixture()
+  const gate=Promise.withResolvers(), launches=[]
+  target.jobs.chatTask=(item,started)=>{
+    launches.push(item)
+    started({agentId:'ReadMap',jobId:'ReadMap-1'})
+    return gate.promise
+  }
+  const p={action:'dispatch',agent:'scout',name:'ReadMap',listen:true,callId:'single'}
+  const result=await request(p)
+  assert.equal(result.status,'running')
+  assert.equal(result.agentId,'ReadMap')
+  assert.equal((await request(p)).ticket,result.ticket)
+  assert.equal(launches.length,1)
+  await assert.rejects(status(result,worker()),/属于本对话/)
+  const other=await request({listen:true})
+  start(other);answer('普通答复');emit('session_settled');busy(false)
+  assert.equal((await status(other)).reply,'普通答复')
+  assert.equal((await status(result)).status,'running')
+  gate.resolve({status:'completed',reply:'仅子代理的结果'})
+  await gate.promise
+  assert.equal((await status(result)).reply,'仅子代理的结果')
+  assert.deepEqual(receipts.map(r=>r.reply),['普通答复','仅子代理的结果'])
+  assert.equal(target.admitting,0)
 })
 
 test('create, retries, owner-only receipts and target isolation',async()=>{
@@ -296,10 +375,32 @@ test('the original request returning a final reply suppresses push, including co
   assert.deepEqual(receipts,[])
 })
 
+test('默认回执和连续等待均立即返回，回调只送达一次，导航只解析同源票据',async()=>{
+  const {chat,source,target,request,status,start,answer,emit,busy,receipts}=fixture()
+  const initial=request({listen:true,waitSeconds:undefined})
+  // Finish on the next turn. A blocking request would see the completed reply.
+  const sent=await Promise.race([initial,new Promise(resolve=>setImmediate(()=>resolve(null)))])
+  assert.equal(sent?.subscribed,true)
+  assert.deepEqual(chat.chatTarget({sid:source.sid,ticket:sent.ticket}),{sessionId:target.sid})
+  assert.equal(chat.chatTarget({sid:target.sid,ticket:sent.ticket}),null)
+  assert.equal(chat.chatTarget({sid:source.sid,ticket:target.sid}),null)
+  start(sent)
+  const waits=[20,60,60].map(waitSeconds=>request({action:'wait',ticket:sent.ticket,listen:true,waitSeconds}))
+  assert.equal((await status(sent)).subscribed,true)
+  answer('一次答复');emit('session_settled');busy(false);busy(false)
+  for (const receipt of await Promise.all(waits)) {
+    assert.equal(receipt.status,'running')
+    assert.equal(receipt.subscribed,true)
+    assert.equal(receipt.reply,undefined)
+  }
+  assert.deepEqual(receipts.map(r=>r.reply),['一次答复'])
+  assert.equal((await status(sent)).subscribed,undefined)
+})
+
 test('an outstanding wait receives the answer instead of also waking the source',async()=>{
   const {request,receipts,start,answer,emit,busy,status}=fixture()
   const a=await request({listen:true}), legacy=await request({})
-  const waiting=request({action:'wait',ticket:a.ticket,waitSeconds:1})
+  const waiting=request({action:'wait',ticket:a.ticket,listen:false,waitSeconds:1})
   start(legacy);answer('查询获取');start(a);answer('主动回送')
   emit('session_settled')
   assert.deepEqual(receipts,[])
@@ -396,7 +497,7 @@ test('cancel, close, failure and recovery do not report premature success',async
   for (const reason of ['cancelled','interrupted','failed','recovered']) {
     const {request,start,answer,busy,emit,chat,target,status,receipts}=fixture()
     const a=await request({listen:true});start(a)
-    const result=reason==='recovered' ? null : request({action:'wait',ticket:a.ticket,waitSeconds:1})
+    const result=reason==='recovered' ? null : request({action:'wait',ticket:a.ticket,listen:false,waitSeconds:1})
     if (reason==='interrupted') chat.closed(target)
     else {
       answer('partial',reason==='cancelled'?'aborted':'error')
@@ -869,6 +970,8 @@ test('orbit_chat cards link to the session and suppress job links just like forg
   assert.equal(reviewed,render('forge_chat','review_required'))
   assert.match(reviewed,/已查看对话/)
   assert.ok(reviewed.includes(`data-forge-ref="session://${sessionId}"`))
+  assert.match(reviewed,new RegExp(`title="[^"]*${sessionId}[^"]*已读取前文，尚未发送[^"]*">${sessionId}</a>`))
+  assert.equal(reviewed.replace(/<[^>]+>/g,'').split(sessionId).length,2)
   assert.doesNotMatch(reviewed,/查看输出/)
   assert.match(render('functions.orbit_chat','failed'),/未能发送消息/)
   assert.equal(render('orbit_workspace'),render('forge_workspace'))
@@ -898,4 +1001,147 @@ test('history indexing skips chat and workspace results without suppressing simi
   await new Promise(resolve=>setImmediate(resolve))
   assert.deepEqual(events.filter(event=>event.error),[])
   assert.deepEqual(api.artifacts(ref).map(row=>row.tool).sort(),['my_orbit_workspace','orbit_chat_extra'])
+})
+
+async function reportFixture(t) {
+  const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'forge-report-'))
+  t.after(()=>fs.rm(dataDir,{recursive:true,force:true}))
+  const topics=require('./topics.cjs').createTopics({dataDir})
+  const env=fixture({topics}), {source,target,worker,request}=env
+  const owner=worker(), parent=worker(), ownerReplies=[], parentReplies=[]
+  owner.jobs.chatReply=item=>ownerReplies.push(item)
+  parent.jobs.chatReply=item=>parentReplies.push(item)
+  const manage=p=>topics.run(p,owner.sid).group
+  const group=manage({op:'create',name:'制作组',role:'指挥官',members:[
+    {sid:source.sid,role:'参谋'},{sid:parent.sid,role:'副指挥官'},
+    {sid:target.sid,role:'音效',parentSid:parent.sid}
+  ]})
+  manage({op:'permissions',sid:source.sid,profile:'advisor'})
+  const grant=()=>manage({op:'grant',sid:source.sid,targetSid:target.sid,once:true,minutes:10})
+  const report=p=>request({action:'topicReport',mode:'send',topicGroupId:group.id,...p})
+  return {...env,owner,parent,ownerReplies,parentReplies,manage,grant,report}
+}
+
+test('定向汇报按执行者上级和负责人分送，别名去重，参谋重试、等待或查询都不取得正文',async t=>{
+  const {source,target,owner,parent,grant,report,request,status,start,answer,emit,busy,sent,
+    receipts,ownerReplies,parentReplies}=await reportFixture(t)
+  grant()
+  const p={callId:'handoff',reportTo:['parent','owner','副指挥官',owner.sid],listen:true}
+  const result=await report(p)
+  assert.deepEqual(result.reportTo,[parent.sid,owner.sid])
+  assert.equal(result.subscribed,undefined)
+  assert.equal(result.reply,undefined)
+  start(result);answer('音效已交付');emit('session_settled')
+  assert.deepEqual([ownerReplies,parentReplies],[[],[]])
+  busy(false);emit('session_settled');busy(false)
+  await new Promise(resolve=>setImmediate(resolve))
+  for (const row of [await status(result),await request({action:'wait',ticket:result.ticket}),await report(p)]) {
+    assert.equal(row.ticket,result.ticket)
+    assert.equal(row.status,'completed')
+    assert.equal(row.subscribed,undefined)
+    assert.equal(row.reply,undefined)
+  }
+  assert.equal(sent.length,1)
+  assert.deepEqual(receipts,[])
+  for (const replies of [parentReplies,ownerReplies]) {
+    assert.deepEqual(replies.map(({requestedBy,sessionId,reply})=>({requestedBy,sessionId,reply})),
+      [{requestedBy:source.sid,sessionId:target.sid,reply:'音效已交付'}])
+  }
+})
+
+test('定向引导中本人同步等待只替代本人推送，指定岗位仍收到恰好一次汇报',async t=>{
+  const {source,parent,grant,report,request,start,answer,emit,busy,sent,receipts,ownerReplies,parentReplies}=await reportFixture(t)
+  grant()
+  const result=await report({mode:'steer',reportTo:['self',source.sid,'副指挥官']})
+  assert.deepEqual(result.reportTo,[source.sid,parent.sid])
+  assert.equal(result.subscribed,true)
+  assert.equal(sent[0].steer,true)
+  start(result)
+  const waiting=request({action:'wait',ticket:result.ticket,listen:false,waitSeconds:1})
+  answer('调整完成');emit('session_settled');busy(false)
+  assert.equal((await waiting).reply,'调整完成')
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(receipts,[])
+  assert.deepEqual(ownerReplies,[])
+  assert.deepEqual(parentReplies.map(r=>r.reply),['调整完成'])
+})
+
+test('直派完成再核对每位收件人，离组者及同岗替代者不收，另一收件人照常接手',async t=>{
+  const {source,target,owner,parent,worker,grant,manage,report,status,receipts,ownerReplies,parentReplies}=await reportFixture(t)
+  const gate=Promise.withResolvers()
+  target.jobs.chatTask=(item,started)=>{
+    started({agentId:'Mix',jobId:'Mix-1'})
+    return gate.promise
+  }
+  grant()
+  const task=await report({mode:'dispatch',agent:'scout',name:'Mix',reportTo:['副指挥官',owner.sid]})
+  assert.equal(task.status,'running')
+  assert.equal(task.subscribed,undefined)
+  assert.deepEqual(task.reportTo,[parent.sid,owner.sid])
+  manage({op:'remove',sid:parent.sid})
+  manage({op:'add',sid:worker().sid,role:'副指挥官'})
+  gate.resolve({status:'completed',reply:'混音完成'})
+  await new Promise(resolve=>setImmediate(resolve))
+  const done=await status(task)
+  assert.equal(done.status,'completed')
+  assert.equal(done.reply,undefined)
+  assert.deepEqual(parentReplies,[])
+  assert.deepEqual(receipts,[])
+  assert.deepEqual(ownerReplies.map(r=>[r.requestedBy,r.sessionId,r.reply]),[[source.sid,target.sid,'混音完成']])
+})
+
+test('定向汇报先核对全部收件人再消费单次授权，拒绝组外、执行者、歧义岗位和不完整地址',async t=>{
+  const {target,owner,worker,manage,grant,report,start,answer,emit,busy,sent,receipts,ownerReplies,parentReplies}=await reportFixture(t)
+  const outside=worker()
+  for (let i=0;i<2;i++) manage({op:'add',sid:worker().sid,role:'审校'})
+  const {grants}=grant()
+  for (const invalid of [outside.sid,target.sid,'音效','审校','副指挥',owner.sid.slice(0,8)]) {
+    await assert.rejects(report({reportTo:['owner',invalid]}),invalid)
+  }
+  assert.deepEqual(sent,[])
+  assert.deepEqual(manage({op:'get'}).grants,grants)
+  const result=await report({reportTo:['self']})
+  assert.equal(result.subscribed,true)
+  assert.deepEqual(manage({op:'get'}).grants,[])
+  await assert.rejects(report({reportTo:['owner']}),/无权/)
+  start(result);answer('仅参谋');emit('session_settled');busy(false)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(receipts.map(r=>[r.requestedBy,r.reply]),[[undefined,'仅参谋']])
+  assert.deepEqual([ownerReplies,parentReplies],[[],[]])
+})
+
+test('仅告知限负责人且不得引导或指定回送，空收件人派发也不监听后续回答',async t=>{
+  const {owner,grant,report,status,start,answer,emit,busy,sent,receipts,ownerReplies,parentReplies}=await reportFixture(t)
+  const notices=[]
+  owner.jobs.chatMessage=item=>notices.push(item)
+  const notice={sessionId:owner.sid,notice:true,reportTo:[]}
+  await assert.rejects(report({...notice,mode:'steer'}))
+  await assert.rejects(report({...notice,reportTo:['self']}))
+  await assert.rejects(report({notice:true,reportTo:[]}))
+  const informed=await report(notice)
+  assert.equal(informed.status,'sent')
+  assert.equal(informed.subscribed,undefined)
+  assert.deepEqual(informed.reportTo,[])
+  assert.deepEqual(notices.map(r=>[r.notice,r.listen]),[[true,false]])
+  grant()
+  const result=await report({reportTo:[]})
+  assert.equal(result.status,'sent')
+  assert.equal(result.subscribed,undefined)
+  assert.deepEqual(result.reportTo,[])
+  assert.deepEqual(sent.map(r=>r.listen),[false])
+  start(result);answer('不回送');emit('session_settled');busy(false)
+  assert.equal((await status(result)).reply,undefined)
+  assert.deepEqual([receipts,ownerReplies,parentReplies],[[],[],[]])
+})
+
+test('定向汇报不转发执行者处理另一份来信回执时的回答',async t=>{
+  const {grant,report,status,start,answer,emit,busy,receipts,ownerReplies,parentReplies}=await reportFixture(t)
+  grant()
+  const result=await report({reportTo:['owner','parent']})
+  start(result)
+  emit('message_end',{message:{role:'custom',customType:'forge-contact-reply',details:{ticket:randomUUID()}}})
+  answer('另一项任务的私有回复');emit('session_settled');busy(false)
+  assert.equal((await status(result)).status,'interrupted')
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual([receipts,ownerReplies,parentReplies],[[],[],[]])
 })

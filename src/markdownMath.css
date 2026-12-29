@@ -1,0 +1,38 @@
+@import "katex/dist/katex.css";
+.math-pending { white-space: pre-wrap; }
+.math-display, .math-inline {
+  color: inherit;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overflow-wrap: normal;
+  padding: .2em;
+}
+.math-block, .math-in-text { position: relative; max-width: 100%; }
+.math-block { display: block; padding-inline: 30px; margin: .5em 0; }
+.math-in-text { display: inline-block; vertical-align: middle; }
+.math-display { display: block; }
+.math-display > .katex-display { width: max-content; min-width: 100%; margin: 0; }
+.math-inline { display: block; white-space: nowrap; }
+[data-math-source] .katex { user-select: all; cursor: text; }
+[data-math-source] > button.icon {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  opacity: .6;
+  padding: 0;
+}
+.math-in-text > button.icon {
+  top: 0;
+  transform: translateY(-100%);
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+[data-math-source]:is(:hover,:focus-within) > button.icon {
+  opacity: 1;
+  pointer-events: auto;
+}

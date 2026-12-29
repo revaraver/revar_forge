@@ -8,6 +8,7 @@ import { useViewVisible } from './PanelTools.jsx'
 import ChatComposer from './ChatComposer.jsx'
 import ChatDialog from './ChatDialog.jsx'
 import { ChatMessage, useChatLinks } from './ChatMessage.jsx'
+import { selectedMathText } from './mathCopy.js'
 import { ReferenceDirectory } from './ReferenceLinks.jsx'
 import ProgressShelf from './ProgressShelf.jsx'
 import FuseShelf from './FuseShelf.jsx'
@@ -52,7 +53,7 @@ function updateMessage(store, frame) {
 function ArchiveBar({ source, archive, openTab, onInherit, scroll }) {
   function inherit() {
     const selection = window.getSelection()
-    if (selection?.toString().trim() && scroll.current.contains(selection.anchorNode) && scroll.current.contains(selection.focusNode)) return onInherit(selection.toString())
+    if (selection?.toString().trim() && scroll.current.contains(selection.anchorNode) && scroll.current.contains(selection.focusNode)) return onInherit(selectedMathText(selection) ?? selection.toString())
     // The visible page can omit thousands of earlier turns. The backend reads the source by ID.
     return onInherit()
   }
@@ -196,7 +197,7 @@ function receive(entry, event) {
 }
 export const chats = createChatCache(window.forge, initial, receive)
 
-function Conversation({ session, sid, readonly, archive, connected, openTab, toast, onFork, initialDraft, onDraftUsed, onInherit, onLocateSession, activate, startupDialogs, refreshing, focusOnOpen, primary, visible }) {
+function Conversation({ session, sid, readonly, archive, connected, openTab, toast, onFork, initialDraft, onDraftUsed, onInherit, onLocateSession, activate, startupDialogs, refreshing, focusOnOpen, primary, visible, reading }) {
   const { id, cwd } = session
   const identity = sid || id
   const [snapshot] = useState(() => connected.store ? null : initial(connected))
@@ -332,7 +333,7 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
     store.outgoing?.connecting ? '正在连接 OMP，消息待发送' : store.recovery?.busy ? store.recovery.message :
     store.retrying ? '正在重试' : store.background ? '后台任务运行中' : null
   const timeline = useTimeline({ session, sid: identity, store, version, readonly, refreshing, compactions, ensure:offline ? ensure : undefined, branch, open, inherit:session.source==='omp-legacy'?undefined:inherit, toast, onLocateSession, moving: !!transition,
-    inlineProgress: !phase && !transition && !store.compacting })
+    openingUnread: reading?.current.opening, inlineProgress: !phase && !transition && !store.compacting })
   const { scroll, jump, above } = timeline
   const locateTurn = useCallback((turn, boundary) => {
     const row = timeline.model.users[turn - 1]
@@ -351,7 +352,9 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       text: message, connecting: offline, queue: busy && (streamingBehavior === 'steer' ? 'steering' : 'followUp'),
       bubble: { role:'user', timestamp:Date.now(), content: images ? [{type:'text',text:message}, ...images] : message }
     }
+    const signalSend = rollback => window.dispatchEvent(new CustomEvent('forge:prompt-sent', { detail: { id, at: local.bubble.timestamp, rollback } }))
     if (local) {
+      signalSend(false)
       if (local.queue) local.previousCount = target.queue?.[local.queue]?.length || 0
       target.outgoing = local
       if (!local.queue) {
@@ -361,6 +364,7 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
       setVersion(n => n + 1)
     }
     function clearLocal() {
+      if (local) signalSend(true)
       if (!local || target.outgoing !== local) return
       target.outgoing = null
       if (!local.queue) target.awaiting = false
@@ -400,7 +404,7 @@ function Conversation({ session, sid, readonly, archive, connected, openTab, toa
   const empty = !readonly && !timeline.items.length && !timeline.goToReply && !busy && !pending && !waiting
   const canMark = session.source === 'omp'
   const showJump = above && !empty
-  const later = useReadingPosition(id, canMark && primary && visible && !refreshing && !transition, showJump)
+  const later = useReadingPosition(id, canMark && primary && visible && !refreshing && !transition && !timeline.restoring, showJump, reading)
   const readLabel = later ? '取消待读' : '待会儿再读'
   // A live reply carries progress in its footer even when an earlier tool panel
   // is still open. Keep explicit phases and their actions in the status row.

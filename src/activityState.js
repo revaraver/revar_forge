@@ -29,12 +29,14 @@ export function visibleActivity(state = emptyActivity, worker, runningTask = fal
 }
 
 // Old inbox records stored only a flag. Never infer a specific failure from it.
-export function inboxState([id, updated, unread, failed, completed, reason, kind]) {
+export function inboxState([id, updated, unread, failed, completed, reason, kind, unreadAt, messageAt, lastPrompt]) {
   const error = failed && !completed ? reason || '上次失败（旧记录未保存原因）' : ''
-  return [id, { ...emptyActivity, updated, unread, completed, error, failureKind: error ? kind || 'legacy' : '' }]
+  return [id, { ...emptyActivity, updated, unread, completed, error, failureKind: error ? kind || 'legacy' : '',
+    ...(unreadAt && { unreadAt }), ...(messageAt && { messageAt }), ...(lastPrompt && { lastPrompt }) }]
 }
 export function inboxRecord([id, item]) {
-  return [id, item.updated, item.unread, !!item.error, !!item.completed, item.error || '', item.error ? item.failureKind || 'execution' : '']
+  return [id, item.updated, item.unread, !!item.error, !!item.completed, item.error || '', item.error ? item.failureKind || 'execution' : '',
+    item.unreadAt, item.messageAt, item.lastPrompt]
 }
 // Older daemons reported a Windows shutdown as an execution error even for
 // idle workers. Never infer a successful turn from opening the file alone.
@@ -50,5 +52,5 @@ export function acknowledged(state, opened, lastReplyAt) {
   const idleExit = state.failureKind === 'execution' && state.error === windowsExit &&
     lastReplyAt > 0 && lastReplyAt <= state.updated
   if (idleExit || (state.error && ['open','legacy'].includes(state.failureKind))) return {error:'',failureKind:'',unread:false}
-  if (state.unread) return {unread:false}
+  if (state.error && state.unread) return {unread:false}
 }

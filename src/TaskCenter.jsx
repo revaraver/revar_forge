@@ -7,7 +7,7 @@ import { running, useAgents, useJobs } from './ProgressShelf.jsx'
 import { useResource } from './PanelTools.jsx'
 import { acknowledged, inboxState, inboxRecord, emptyActivity, recovered, taskResult, visibleActivity, workerFailureKind, workerUpdate } from './activityState.js'
 import { createReplyTracker } from '../backend/reply-completion.mjs'
-import { beginReading } from './readingMarks.js'
+import { isPrompt, isReply } from '../backend/message-clock.mjs'
 import './task-center.css'
 
 const requests = new Set(['select', 'confirm', 'input', 'editor', 'ask', 'form'])
@@ -56,11 +56,13 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
   useEffect(() => {
     const dialogs = new Map()
     function seen(id) { return id === latest.current.active && document.hasFocus() && !document.hidden }
-    function markRead() {
-      const id = latest.current.active
-      if (data.current[id]?.unread && seen(id)) {
-        beginReading(id)
-        patch(id, { unread: false })
+    function promptSent({ detail: { id, at, rollback } }) {
+      const state = data.current[id] || emptyActivity
+      if (rollback) {
+        if (state.sending === at) patch(id, { ...state.beforeSend, sending: null, beforeSend: null })
+      } else {
+        const { messageAt, lastPrompt } = state
+        patch(id, { sending: at, beforeSend: { messageAt, lastPrompt }, messageAt: at, lastPrompt: at })
       }
     }
     function signal(id, label) {
@@ -80,7 +82,9 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
       if (data.current[id]?.completed && !data.current[id].taskError) return
       // Routine captain reports go to the root. Requests and failures still
       // surface independently, even when the family is collapsed.
-      patch(id, { error: '', taskError: '', unread: !captain && !seen(id), updated: Date.now(), completed: true })
+      const state = data.current[id]
+      patch(id, { error: '', taskError: '', unread: !captain, unreadAt: captain ? null : state?.unreadAt || state?.replyAt || 0,
+        updated: Date.now(), completed: true })
       if (!captain) signal(id, '已完成回复')
     }
     function resume(id) {
@@ -150,17 +154,35 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
           if (f.success) patch(id, { error: '', taskError: '' })
           else if (f.finalError || f.error) fail(id, f.finalError || f.error)
           break
-        case 'message_start':
-          if (f.message?.role === 'assistant') resume(id)
-          if (f.message?.role === 'user' && f.message.attribution !== 'agent' && !f.message.hidden && f.message.display !== false) {
-            const now = Date.now()
-            patch(id, { ...recovered, updated: now, lastPrompt: +new Date(f.message.timestamp) || now })
+        case 'message_start': case 'message_update': case 'message_end': case 'agent_end': {
+          const message = f.type === 'agent_end' ? f.messages?.findLast(m => m.role === 'assistant') : f.message
+          if (!message) break
+          const state = data.current[id] || emptyActivity
+          const at = +new Date(message.timestamp) || 0
+          if (isPrompt(message)) {
+            if (f.type === 'message_update') break
+            const lastPrompt = Math.max(at || Date.now(), state.lastPrompt || 0)
+            patch(id, { ...recovered, updated: lastPrompt, lastPrompt, messageAt: Math.max(lastPrompt, state.messageAt || 0),
+              sending: null, beforeSend: null, replyAt: null })
+            break
           }
-          break
-        case 'message_update': case 'tool_stream_update': case 'tool_execution_update': {
-          // Keep the recency clock live without sorting the whole sidebar per token.
-          const now = Date.now()
-          if (now - (data.current[id]?.updated || 0) >= 1000) patch(id, { updated: now })
+          if (message.role !== 'assistant') break
+          if (f.type === 'message_start') resume(id)
+          if (!isReply(message)) {
+            // Text may turn out to be tool commentary once the call arrives.
+            if (state.streamingAt && f.type !== 'agent_end') patch(id, { messageAt: state.beforeStream, streamingAt: null })
+            break
+          }
+          const ended = f.type === 'message_end' || f.type === 'agent_end'
+          if (!ended && state.streamingAt) break
+          const replyAt = at || state.streamingAt || (f.type === 'agent_end' && state.replyAt) || Date.now()
+          const messageAt = Math.max(replyAt, state.messageAt || 0)
+          if (!ended) patch(id, { messageAt, streamingAt: replyAt, beforeStream: state.messageAt })
+          else {
+            const content = message.content
+            const preview = clipped(typeof content === 'string' ? content : content?.find(part => part.type === 'text')?.text)
+            patch(id, { ...(preview && {preview}), messageAt, replyAt, streamingAt: null, updated: replyAt })
+          }
           break
         }
         case 'extension_ui_request': {
@@ -178,16 +200,6 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
         }
         case 'tool_execution_start': patch(id, { ...recovered, updated: Date.now(), action: clipped(f.args?.i || f.args?.title || f.toolName) }); break
         case 'tool_execution_end': patch(id, { updated: Date.now(), action: '' }); break
-        case 'message_end': {
-          const message = f.message
-          if (message?.role !== 'assistant') break
-          if (message.stopReason !== 'error' && message.stopReason !== 'aborted') resume(id)
-          if (message.stopReason === 'toolUse') break
-          const content = message.content
-          const preview = clipped(typeof content === 'string' ? content : content?.find(part => part.type === 'text')?.text)
-          patch(id, { ...(preview && {preview}), updated: Date.now() })
-          break
-        }
         case 'prompt_result':
           if (f.sessionSettled === false) patch(id, { busy: true, unread: false })
           break
@@ -206,17 +218,13 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
       patch(detail.id,{error:clipped(detail.message),failureKind:detail.kind,completed:false,unread:false,updated:Date.now()})
     }
     window.addEventListener('forge:chat-error',historyError)
-    window.addEventListener('focus', markRead)
-    document.addEventListener('visibilitychange', markRead)
-    return () => { off(); window.removeEventListener('forge:chat-error',historyError); window.removeEventListener('focus', markRead); document.removeEventListener('visibilitychange', markRead) }
+    window.addEventListener('forge:prompt-sent', promptSent)
+    return () => { off(); window.removeEventListener('forge:chat-error',historyError); window.removeEventListener('forge:prompt-sent', promptSent) }
   }, [patch, syncWorker, replies])
   useEffect(() => {
     if (!active || visit?.id !== active || loaded?.id !== active) return
     const update = acknowledged(data.current[active],true,loaded.lastReplyAt)
-    if (update) {
-      if (data.current[active].unread) beginReading(active)
-      patch(active,update)
-    }
+    if (update) patch(active,update)
   }, [active, visit, loaded?.id, loaded?.lastReplyAt, patch])
   useEffect(() => {
     replies.snapshot(workers)
@@ -234,7 +242,12 @@ export function useActivity({ sessions, workers, active, visit, loaded }) {
     window.addEventListener('pagehide', save)
     return () => { clearTimeout(timer); window.removeEventListener('pagehide', save) }
   }, [activity])
-  return activity
+  const acknowledge = useCallback((id, at) => {
+    const state = data.current[id]
+    if (latest.current.active === id && state?.unread && !state.error && (state.unreadAt || 0) === at)
+      patch(id, { unread: false, unreadAt: null })
+  }, [patch])
+  return { activity, acknowledge }
 }
 
 const pathKey = path => path?.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()

@@ -17,7 +17,7 @@ function install({ base, cwd, sessions }) {
   const state = id => ({ sessionId: id, isStreaming: false, isSettled: true })
   function snapshot(id) {
     const { title, lastPrompt } = sessions.find(row => row.id === id)
-    const lines = Array.from({ length: 64 }, (_, i) => `第 ${i + 1} 项检查结果已记录。`)
+    const lines = Array.from({ length: id === sessions[2].id ? 0 : 64 }, (_, i) => `第 ${i + 1} 项检查结果已记录。`)
     const text = [title + '正文开头', ...lines, title + '正文结束'].join('\n\n')
     return { sid: id, state: state(id), busy: false, messages: [
       { role: 'user', timestamp: lastPrompt - 2000, content: '先检查概况' },
@@ -53,9 +53,9 @@ function install({ base, cwd, sessions }) {
     throw Error(error)
   }
   window.forge = { call, emit, on(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
-  window.completeReply = id => {
+  window.completeReply = (id, index = -1) => {
     const rpc = frame => emit({ type: 'rpc', id, sid: id, frame })
-    const message = snapshot(id).messages.at(-1)
+    const message = snapshot(id).messages.at(index)
     rpc({ type: 'agent_start' })
     rpc({ type: 'message_end', messageId: 'answer', message })
     rpc({ type: 'agent_end', isTerminal: true, messages: [message] })
@@ -85,7 +85,12 @@ async function checkDot(dot, kind) {
   assert.ok(kind === 'later' ? b > r && r > g : b > g && g > r, `${label} 色彩不符 ${JSON.stringify(style)}`)
 }
 
-async function exercise(page, [old, reply]) {
+async function exercise(page, [old, reply, short]) {
+  const focus = await page.context().newCDPSession(page)
+  await focus.send('Emulation.setFocusEmulationEnabled', { enabled:true })
+  await page.waitForFunction(() => document.hasFocus() && !document.hidden)
+  // Offscreen Chromium can retain DOM focus after CDP focus emulation is disabled.
+  const focusEvent = name => page.evaluate(name => window.dispatchEvent(new FocusEvent(name)), name)
   const nav = page.locator('.forge-nav')
   const row = session => nav.locator('.on-session .on-open').filter({ hasText: session.title })
   const recent = nav.locator(`.on-recent-row[data-session-id="${reply.id}"]`)
@@ -122,7 +127,8 @@ async function exercise(page, [old, reply]) {
       const dots = entry.locator('.os-unread, .os-partial, .os-later')
       assert.deepEqual(await dots.evaluateAll(nodes => nodes.map(el => [...el.classList].find(c => /^os-(unread|partial|later)$/.test(c)))), expected)
     }
-    assert.deepEqual(await nav.locator('.os-next').allTextContents(), kind === 'unread' ? ['1 未读'] : [])
+    const inactive = await row(reply).getAttribute('aria-current') !== 'page'
+    assert.deepEqual(await nav.locator('.os-next').allTextContents(), kind === 'unread' && inactive ? ['1 未读'] : [])
   }
   async function bottom() {
     await down.waitFor({ state: 'detached' })
@@ -135,7 +141,7 @@ async function exercise(page, [old, reply]) {
     await down.waitFor()
     const body = scroll.locator('.oc-assistant .oc-body').filter({ hasText: reply.title + '正文开头' })
     const offset = await body.evaluate(el => el.getBoundingClientRect().top - el.closest('.ot-scroll').getBoundingClientRect().top)
-    assert.ok(offset >= -2 && offset <= 36, `最新回复开头偏移 ${offset}px`)
+    assert.ok(offset >= -2 && offset <= 55, `最新回复开头偏移 ${offset}px`)
   }
   async function scrollBack() {
     await scroll.hover()
@@ -156,6 +162,24 @@ async function exercise(page, [old, reply]) {
   await down.click()
   await bottom()
 
+  await page.evaluate(id => { window.completeReply(id, 1); window.completeReply(id) }, short.id)
+  await open(short)
+  const divider = chat.locator('.ot-unread')
+  assert.match(await divider.locator('..').innerText(), /概况已核对/)
+  await open(old)
+  await checkDot(row(short).locator('.os-unread'), 'unread')
+  await open(short)
+  await paint()
+  await focusEvent('blur')
+  await page.waitForTimeout(2100)
+  await checkDot(row(short).locator('.os-unread'), 'unread')
+  await focusEvent('focus')
+  await row(short).locator('.os-unread').waitFor({state:'detached'})
+  assert.equal(await row(short).locator('.os-partial').count(), 0)
+  await open(old)
+  await open(short)
+  assert.equal(await divider.count(), 0)
+  await open(old)
   await page.evaluate(id => window.completeReply(id), reply.id)
   await checkDot(row(reply).locator('.os-unread'), 'unread')
   await mark('unread')
@@ -165,17 +189,28 @@ async function exercise(page, [old, reply]) {
   await menu(cancel)
   await mark('unread')
   await open(reply)
-  await bottom()
-  await mark(null)
+  await atReplyStart()
+  assert.equal(await divider.innerText(), '以下是未读消息')
+  await mark('unread')
+  if (process.env.FORGE_READING_SHOT) await page.screenshot({path:process.env.FORGE_READING_SHOT, scale:'css'})
+  await open(old)
+  await mark('unread')
+  await open(reply)
+  await atReplyStart()
   await button(false)
   const left = await later.boundingBox(), right = await up.boundingBox()
   assert.ok(left && right && left.x + left.width <= right.x && Math.abs(left.y + left.height / 2 - right.y - right.height / 2) <= 2,
     '待读按钮应位于回复开头按钮左侧并垂直对齐')
 
-  // The first paint at the bottom must not consume this visit's unread origin.
-  await up.click()
-  await atReplyStart()
+  // The divider survives acknowledgement until the reader leaves.
   await checkDot(row(reply).locator('.os-partial'), 'partial')
+  await mark('partial')
+  assert.equal(await divider.count(), 1)
+  await menu('标题颜色')
+  const blue = page.getByRole('menuitemradio', {name:'蓝色', exact:true})
+  const shade = await blue.evaluate(el=>getComputedStyle(el).color)
+  await blue.click()
+  assert.equal(await page.locator('.primary-view .titlebar > strong').evaluate(el=>getComputedStyle(el).color), shade)
   await mark('partial')
   await open(old)
   await mark('partial')
@@ -193,10 +228,6 @@ async function exercise(page, [old, reply]) {
   await checkDot(row(reply).locator('.os-later'), 'later')
   await mark('later')
   await button(true)
-  if (process.env.FORGE_READING_SHOT) {
-    await scroll.hover()
-    await page.screenshot({ path:process.env.FORGE_READING_SHOT, scale:'css' })
-  }
   await page.reload()
   await active(reply)
   await bottom()
@@ -223,11 +254,8 @@ async function exercise(page, [old, reply]) {
   await open(reply)
   await recent.click()
   await mark('later')
-  const focus = await page.context().newCDPSession(page)
-  await focus.send('Emulation.setFocusEmulationEnabled', { enabled: true })
-  await page.waitForFunction(() => document.hasFocus())
-  await focus.send('Emulation.setFocusEmulationEnabled', { enabled: false })
-  await focus.detach()
+  await focusEvent('blur')
+  await focusEvent('focus')
   await mark('later')
   await page.evaluate(id => window.forge.emit({ type: 'reload', id }), reply.id)
   await page.getByText('当前会话已重新连接', { exact: true }).waitFor()
@@ -238,6 +266,7 @@ async function exercise(page, [old, reply]) {
   await mark('later')
   await open(reply)
   await bottom()
+  await row(reply).locator('.os-later').waitFor({ state: 'detached' })
   await mark(null)
   await button(false)
 
@@ -253,12 +282,21 @@ async function exercise(page, [old, reply]) {
   await mark('later')
   await open(reply)
   await down.waitFor()
+  await row(reply).locator('.os-partial').waitFor()
   await mark('partial')
   assert.ok(Math.abs(await scroll.evaluate(el => el.scrollTop) - anchor) <= 2, '恢复后应保留阅读位置')
   await button(false)
   await down.click()
   await bottom()
   await mark(null)
+  await scrollBack()
+  await mark(null)
+  const readAt = await scroll.evaluate(el => el.scrollTop)
+  await open(old)
+  await open(reply)
+  assert.ok(Math.abs(await scroll.evaluate(el => el.scrollTop) - readAt) <= 2, '已读回看也要保留位置')
+  await mark(null)
+  await focus.detach()
 }
 
 async function test() {
@@ -267,8 +305,8 @@ async function test() {
   assert.ok(fs.existsSync(ui), `Missing ${ui}. Build the renderer first.`)
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-reading-marks-'))
   const cwd = path.join(base, 'project'), now = Date.now(), errors = []
-  const sessions = ['普通历史', '后台答复'].map((title, i) => {
-    const id = randomUUID(), updated = now - (2 - i) * 60000
+  const sessions = ['普通历史', '后台答复', '短消息'].map((title, i) => {
+    const id = randomUUID(), updated = now - (3 - i) * 60000
     return { id, sid: id, title, source: 'omp', file: path.join(base, id + '.jsonl'), cwd,
       created: updated - 3000, updated, lastPrompt: updated - 1000 }
   })

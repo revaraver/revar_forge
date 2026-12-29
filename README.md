@@ -89,7 +89,7 @@ Forge 内置第三方 Responses 接口的 GPT-6.2 至 GPT-9 系列提示词兼�
 
 ### 日常使用分发版
 
-在 Windows x64 上按 [引擎锁文件](tools/engine/lock.json) 选择 Node.js，运行 `npm ci` 安装开发依赖。将完整包中的 `revar_forge/` 放到源码根目录下，使用 `npm start` 或 `revar_forge.cmd` 启动该分发版。
+在 Windows x64 上按 [引擎锁文件](tools/engine/lock.json) 选择 Node.js，依次运行 `npm ci` 和 `npm ci --prefix src --ignore-scripts` 安装主项目和前端构建依赖。将完整包中的 `revar_forge/` 放到源码根目录下，使用 `npm start` 或 `revar_forge.cmd` 启动该分发版。
 
 修改业务代码后运行 **`npm run sync:release`**。它只同步分发版的业务文件，保留 EXE 和运行环境，不会自动重启。请按改动范围自行操作。
 

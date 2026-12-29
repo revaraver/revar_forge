@@ -4,6 +4,7 @@ import { parseReference, references } from './references.mjs'
 import './references.css'
 
 export const ReferenceDirectory = createContext(null)
+export const SessionDirectory = createContext(null)
 
 // Coalesce mounted references per directory. No per-token synchronous IPC or
 // recursive directory search, even when a long transcript first becomes visible.
@@ -134,6 +135,7 @@ export function previewTab(path, selector) {
 }
 
 export function useChatLinks({ id, file, cwd, openTab, toast, onLocateSession }) {
+  const directory = useContext(SessionDirectory)
   async function open(raw, menu, preview) {
     const ref = parseReference(raw)
     if (!ref) return
@@ -147,6 +149,8 @@ export function useChatLinks({ id, file, cwd, openTab, toast, onLocateSession })
     }
     if (ref.kind === 'session') {
       const legacy = id?.startsWith('legacy:')
+      const target = !legacy && directory?.get(ref.id)
+      if (target?.source === 'omp') return onLocateSession({ id: target.id, sid: target.sid || target.id })
       const sessions = await window.forge.call(legacy ? 'legacyList' : 'history')
       const found = sessions.filter(item => {
         const key = legacy ? item.originalId : item.id

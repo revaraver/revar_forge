@@ -39,14 +39,15 @@ function RecentList({ entries, now, activeId, onSelect, onMenu, Activity, relati
         const { session, project, updated } = entry
         const title = titleOf(entry), status = statusOf(entry)
         const path = project.directory || project.cwd
-        const hint = [title, status, project.title || project.name, path, session.cwd !== path && session.cwd,
-          updated && `最近更新 · ${new Date(updated).toLocaleString()}`].filter(Boolean).join('\n')
+        const hint = [title, entry.topic?.label, status, project.title || project.name, path, session.cwd !== path && session.cwd,
+          updated && `最近消息 · ${new Date(updated).toLocaleString()}`].filter(Boolean).join('\n')
         return <div key={session.id} role="listitem" aria-posinset={item.index + 1} aria-setsize={rows.length}
           style={{height:item.size, transform:`translateY(${item.start}px)`}}>
           <button type="button" className="on-recent-row" data-session-id={session.id} title={hint}
+            data-topic={entry.topic?.style ? '' : undefined} style={entry.topic?.style}
             aria-current={session.id === activeId ? 'page' : undefined} aria-haspopup="menu"
             onClick={() => onSelect(entry)} onContextMenu={e => onMenu(e, entry)}>
-            <Activity state={entry}/><span>{title}</span><time>{status || relativeTime(updated, now)}</time>
+            <Activity state={entry}/><span style={{color:entry.titleColor}}>{title}</span><time>{status || relativeTime(updated, now)}</time>
           </button>
         </div>
       })}
@@ -91,7 +92,7 @@ export default function RecentChats({ entries, now, settings, patch, viewportHei
       <button type="button" className="on-recent-toggle" aria-expanded={!collapsed} onClick={() => patch({collapsed:!collapsed})}>
         <Arrow aria-hidden="true"/><History aria-hidden="true"/><span>最近对话</span><small className="on-recent-count">{entries.length}</small>
       </button>
-      <select className="on-recent-hours" aria-label="最近对话时间范围" title="按对话最近更新时间筛选" value={hours}
+      <select className="on-recent-hours" aria-label="最近对话时间范围" title="按最近消息时间筛选" value={hours}
         onChange={e => patch({hours:Number(e.target.value)})}>
         {ranges.map(value => <option key={value} value={value}>{value <= 24 ? `${value} 小时` : `${value / 24} 天`}</option>)}
       </select>

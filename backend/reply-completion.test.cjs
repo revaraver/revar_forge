@@ -65,6 +65,15 @@ test('多会话独立结算，旧协议也需等待进程空闲',()=>{
   assert.deepEqual(run(worker(true),legacy,{type:'disconnect'},worker(false)),[])
 })
 
+test('打开成功不消费未读，首次未读时间和最后消息时间独立恢复',()=>{
+  const {inboxRecord,inboxState,acknowledged}=require('../src/activityState.js')
+  const item={...emptyActivity,unread:true,completed:true,unreadAt:100,messageAt:300,lastPrompt:200,updated:400}
+  const [,restored]=inboxState(JSON.parse(JSON.stringify(inboxRecord(['a',item]))))
+  assert.deepEqual(restored,item)
+  assert.equal(acknowledged(restored,true,300),undefined)
+  assert.equal(acknowledged(inboxState(['a',400,true,false,true])[1],true,300),undefined)
+})
+
 test('历史打开失败与执行失败分别保存，只有显式打开成功才清理历史故障',()=>{
   const {inboxRecord,inboxState,acknowledged}=require('../src/activityState.js')
   const [,legacy]=inboxState(['abc',123,true,true,false])

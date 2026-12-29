@@ -81,7 +81,7 @@ export default function (pi) {
     const { toolName: tool, toolCallId: key, input } = event
     if (tool === 'forge_chat' && ['status','wait'].includes(input?.action)) return
     if (tool === 'forge_skill_status') return
-    if (['read', 'grep', 'glob', 'find', 'web_search', 'ask', 'wait', 'todo', 'task', 'search', 'fetch', 'forge_workspace', 'fuse_dispatch', 'fuse_control', 'fuse_workers', 'fuse_cancel_worker'].includes(tool)) return
+    if (['read', 'forge_audio_read', 'forge_video_read', 'grep', 'glob', 'find', 'web_search', 'ask', 'wait', 'todo', 'task', 'search', 'fetch', 'forge_workspace', 'fuse_dispatch', 'fuse_control', 'fuse_workers', 'fuse_cancel_worker'].includes(tool)) return
     if (process.env.FORGE_FUSE_CAPTAIN === '1' && ctx.agent.kind === 'main' && tool === 'write' && /^agent:\/\/[A-Z][A-Za-z0-9]*(?:-\d+)?$/.test(input?.path)) return
     const call: Record<string, unknown> = { phase: 'before', key, tool }
     if (mutations.includes(tool)) {

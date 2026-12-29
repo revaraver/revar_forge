@@ -235,14 +235,20 @@ async function readRange(index,from,to,bodyRecords) {
           messages.push(publicText(entry,m))
           continue
         }
-        if(index.intents && m.role==='assistant' && Array.isArray(m.content)){
+        // The display intent map also covers other branches and private events.
+        if(index.textOnly!=='evidence' && index.intents && m.role==='assistant' && Array.isArray(m.content)){
           for(const b of m.content){
             if(b?.type==='toolCall' && !b.intent && b.id && index.intents[b.id]) b.intent=index.intents[b.id]
           }
         }
         if(index.textOnly){
           m.journalEntryId=record.id
-          if(!visible(entry))m.hidden=true
+          // A received order is attributed to its sender, never to the user.
+          // Keep every other envelope check, including for hidden contacts.
+          const evidence=index.textOnly==='evidence'
+          const contact=evidence && entry.type==='custom_message' && entry.customType==='forge-contact' && entry.attribution==='agent'
+          if(!visible(contact ? {...entry,attribution:undefined} : entry) ||
+              (evidence && (entry.excludeFromContext || entry.phase==='analysis')))m.hidden=true
         }
         messages.push(m)
       }

@@ -96,6 +96,16 @@ test('原始标题独立于自定义显示名，来源沿用原字段，两个�
   }
 })
 
+test('续聊副本返回的消息时间与重新枚举一致，合成上下文不视为新回复', async t => {
+  const {ctx,rows} = fixture(t)
+  const id='legacy:'+randomUUID()
+  rows.push({id,source:'omp-legacy',title:'旧记录'})
+  ctx.legacyHistory.messages = () => [{role:'user',timestamp:100,content:'问题'}, {role:'assistant',timestamp:200,content:'旧答案'}]
+  const result = await copy(ctx,{id,projectId:'target'})
+  const {row} = await require('./history.cjs').sample(result.file,fs.statSync(result.file))
+  assert.deepEqual([result.lastPrompt,result.messageAt],[100,100])
+  assert.deepEqual([row.created,row.lastPrompt,row.messageAt],[result.created,result.lastPrompt,result.messageAt])
+})
 test('Hermes 选区续聊只复制选择的文字，不将原会话路径或权限带入项目', async t => {
   const {ctx, rows, calls, root} = fixture(t)
   const id='hermes:20260101_120000_abcdef'
