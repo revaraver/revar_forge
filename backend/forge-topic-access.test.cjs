@@ -129,7 +129,7 @@ if (!isMainThread) {
       getAsyncJobSnapshot:()=>({recent:[],running:[]}),setInterval(){},setTimeout,clearTimer:clearTimeout}
     function worker() {
       const hooks = {}
-      register({zod:field,registerTool(){},on(event,fn){(hooks[event]??=[]).push(fn)}})
+      register({zod:field,registerTool(){},registerCommand(){},on(event,fn){(hooks[event]??=[]).push(fn)}})
       return async (event,input={})=>{
         for (const hook of hooks[event]) {
           const result = await hook(input,ctx)

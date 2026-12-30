@@ -457,18 +457,18 @@ test('工具经私有通道投递，异步回送去重，忙时引导，空闲�
   const ctx = {agent:{kind:'main'},sessionManager:{getBranch:()=>branch,getSessionId:()=>source.sid},
     isIdle:()=>!busy,hasPendingMessages:()=>pending,getAsyncJobSnapshot:()=>({recent:[],running:[]}),
     setInterval(){},setTimeout,clearTimer:clearTimeout}
-  const pi = {zod,getActiveTools:()=>['forge_chat'],setActiveTools(){},registerTool(tool){tools[tool.name]=tool},
+  const pi = {zod,getActiveTools:()=>['forge_chat'],setActiveTools(){},registerCommand(){},registerTool(tool){tools[tool.name]=tool},
     on(event,handler){(hooks[event]??=[]).push(handler)},
     sendMessage(message,options){
       if (fail) throw Error('回送通道异常')
       received.push({message,options})
       delivered.resolve()
     }}
-  const {FORGE_JOB_PIPE,FORGE_FUSE_HOST,FORGE_FUSE_CAPTAIN} = process.env
+  const {FORGE_JOB_PIPE,FORGE_FUSE_HOST,FORGE_FUSE_CAPTAIN,FORGE_TOPIC_ACCESS} = process.env
   t.after(async()=>{
     for (const handler of hooks.session_shutdown??[]) await handler({},ctx)
     jobs.close()
-    for (const [key,value] of Object.entries({FORGE_JOB_PIPE,FORGE_FUSE_HOST,FORGE_FUSE_CAPTAIN})) {
+    for (const [key,value] of Object.entries({FORGE_JOB_PIPE,FORGE_FUSE_HOST,FORGE_FUSE_CAPTAIN,FORGE_TOPIC_ACCESS})) {
       if (value===undefined) delete process.env[key]
       else process.env[key]=value
     }
@@ -476,6 +476,7 @@ test('工具经私有通道投递，异步回送去重，忙时引导，空闲�
   process.env.FORGE_JOB_PIPE=jobs.pipe
   process.env.FORGE_FUSE_HOST='1'
   delete process.env.FORGE_FUSE_CAPTAIN
+  delete process.env.FORGE_TOPIC_ACCESS
   // This Node fixture exercises the actual job pipe without FOMP's embedded
   // tool registry. chat-task-smoke exercises the live, approval-wrapped task.
   const registry = require('node:module').registerHooks({resolve(specifier,context,next){
@@ -571,4 +572,57 @@ test('工具经私有通道投递，异步回送去重，忙时引导，空闲�
   assert.equal(sync.reply,'同步答复')
   assert.equal((await invoke({action:'status',ticket:sync.ticket})).status,'completed')
   assert.equal(received.length,3)
+
+  busy=false
+  pending=false
+  target.jobs.chatTask=async()=>({status:'completed',agentId:'Inspect',reply:'已核对'})
+  pi.sendUserMessage=(content,options)=>branch.push({type:'message',message:{role:'user',content,...options}})
+  const emit=async(type,event)=>{
+    for(const handler of hooks[type]) {
+      const result=await handler({type,...event},ctx)
+      if(result?.block) return result
+    }
+  }
+  const call=(toolName,input)=>emit('tool_call',{toolName,input,toolCallId:randomUUID()})
+  const startTurn=async text=>{
+    const entry=user(text)
+    entry.message.timestamp=branch.length
+    branch.push(entry)
+    await emit('message_start',{message:entry.message})
+    return entry.message.timestamp
+  }
+  for(const checkpoint of [false,true]) await t.test(`${checkpoint?'从分支恢复':'原会话续写'}时拦截已执行的写入和派单，允许重读和新一轮调用`,async()=>{
+    const timestamp=await startTurn(`写入后请 ${target.sid} 核对`)
+    const write={i:'写入结果',path:'result.txt',content:'完成'}
+    const dispatch={i:'派发核对任务',action:'dispatch',sessionId:target.sid,message:'核对结果',readHistory:false,
+      listen:false,citations:[{turn:0,quote:true}]}
+    const read={path:write.path}
+    for(const [toolName,input] of [['write',write],['forge_chat',dispatch],['read',read]]) {
+      const toolCallId=randomUUID()
+      const block={type:'toolCall',name:toolName,id:toolCallId,arguments:input}
+      branch.push({type:'message',message:{role:'assistant',stopReason:'toolUse',content:[block]}})
+      const result=toolName==='forge_chat' ? await tools.forge_chat.execute(toolCallId,input,null,null,ctx)
+        : {content:[{type:'text',text:'完成'}]}
+      if(toolName==='forge_chat') assert.equal(result.details.status,'completed')
+      const message={role:'toolResult',toolName,toolCallId,isError:false,...result}
+      branch.push({type:'message',message})
+      // A fresh worker only has the journal, not the previous tool_result events.
+      if(!checkpoint) await emit('tool_result',{...message,input})
+    }
+    branch.push({type:'message',message:{role:'assistant',stopReason:'aborted',content:[{type:'text',text:'已完成核对'}]}})
+    if(checkpoint) assert.equal((await jobs.recoveryCheckpoint(timestamp)).tools,true)
+    await jobs.inject(`[forge-resume:v1:${randomUUID()}] 继续`)
+    await emit('message_start',{message:branch.at(-1).message})
+    const rewrite={content:write.content,path:write.path,i:'再次保存'}
+    const resend={citations:[{quote:true,turn:0}],listen:false,readHistory:false,message:dispatch.message,
+      sessionId:target.sid,action:'dispatch'}
+    assert.equal((await call('write',rewrite))?.block,true)
+    assert.equal((await call('forge_chat',resend))?.block,true)
+    assert.equal(await call('read',read),undefined)
+    assert.equal(await call('write',{...rewrite,content:'更新'}),undefined)
+    assert.equal(await call('forge_chat',{...resend,message:'核对更新'}),undefined)
+    await startTurn('按原参数重新执行')
+    assert.equal(await call('write',rewrite),undefined)
+    assert.equal(await call('forge_chat',resend),undefined)
+  })
 })

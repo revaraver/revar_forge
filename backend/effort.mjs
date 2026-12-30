@@ -22,7 +22,17 @@ export async function gatewayModels({baseUrl,apiKey}) {
   const body = await response.json()
   const rows = (Array.isArray(body) ? body : body?.data)?.filter(row => row?.id)
   if (!rows?.length) throw Error('Magpie 未返回可用模型')
-  return rows
+  // The daemon relays discovery to other workers. Keep vendor-specific data
+  // outside the pipe and let each process resolve its own credentials.
+  return rows.map(m=>({
+    id:m.id, name:m.magpie_label || m.name || m.display_name || m.id,
+    native_endpoints:m.native_endpoints, reasoning:m.reasoning, reasoning_levels:m.reasoning_levels ?? m.efforts,
+    context:m.context>0 ? m.context : m.context_window>0 ? m.context_window : m.context_length,
+    output:m.output>0 ? m.output : m.max_output_tokens, images:m.images,
+    modalities:m.modalities && {input:m.modalities.input},
+    pricing:m.pricing && {prompt:m.pricing.prompt,completion:m.pricing.completion,
+      input_cache_read:m.pricing.input_cache_read,input_cache_write:m.pricing.input_cache_write}
+  }))
 }
 
 export function withDepths(model, row) {

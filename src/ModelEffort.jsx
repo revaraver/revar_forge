@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react'
-import { combine, effortHint, effortSelectors, getCachedCatalog, loadCatalog, setCachedCatalog, subscribeCatalog } from './modelCatalog.mjs'
+import { effortHint, effortSelectors, getCachedCatalog, subscribeCatalog, warmCatalog } from './modelCatalog.mjs'
 import { choices, display } from './ScopeChanges.jsx'
 
 export function useSettingsCatalog(id, restoreCwd, load = true) {
@@ -9,10 +9,7 @@ export function useSettingsCatalog(id, restoreCwd, load = true) {
     if (!load || getCachedCatalog()) return
     let active = true
     const { call } = window.forge
-    const request = id ? loadCatalog(call, id, { action: 'snapshot' }, () => {}, () => active)
-      : call('restoreCatalog', { cwd: restoreCwd, refresh: false }).then(rows => {
-        if (active && !getCachedCatalog()) setCachedCatalog(combine(rows))
-      })
+    const request = warmCatalog(call, id, restoreCwd, () => active)
     request.then(() => { if (active && !getCachedCatalog()) setFailed(true) }, () => { if (active) setFailed(true) })
     return () => { active = false }
   }, [id, restoreCwd, load])

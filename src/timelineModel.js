@@ -1,5 +1,6 @@
 import { blocks, isNarration, isSwallowedText, messageText, thinkingText, thinkingStatus } from './ompMessage.js'
 import { headings } from '../backend/outline-headings.mjs'
+import { previousReplyIndex } from '../backend/forge-recovery.mjs'
 import { imagePathText, mentionFiles } from './attachmentPaths.mjs'
 import { chatSessionId, displayToolName } from './toolSummary.js'
 
@@ -15,7 +16,9 @@ export const stamp = m => m?.timestamp ? new Date(m.timestamp).getTime() : NaN
 const processBlock = b => b.type === 'thinking' || b.type === 'toolCall'
 const duration = m => m.durationMs ?? m.duration
 const hasText = text => !!text && /\S/.test(text)
-const bodyBlock = b => b.type === 'image' || b.type === 'text' && hasText(b.text)
+const concealed = b => b.hidden || b.redacted || b.display === false
+const answerBlock = b => !processBlock(b) && !concealed(b)
+const bodyBlock = b => !concealed(b) && (b.type === 'image' || b.type === 'text' && hasText(b.text))
 const noticeBody = m => messageText(m).trim().replace(/^<system-notice(?:\s[^>]*)?>\s*|\s*<\/system-notice>$/gi, '').trim()
 
 // Narration becomes answer text in blocks(). Invalidate the projection on its
@@ -48,10 +51,12 @@ export function elapsed(ms) {
 // resolve to it, and process rows retain their own original indices.
 function joinAnswer(previous, part, turn, messages, byIndex) {
   const prefix = previous.split?.prefix ?? []
-  prefix.push(previous.index)
+  // An interrupted Responses answer can have earlier commentary and steps.
+  // Only its last body segment belongs to the continuation.
+  prefix.push({ index: previous.index, from: previous.split?.from })
   part.split = { prefix, messages }
   previous.joined = true
-  for (const index of prefix) byIndex.set(index, part)
+  for (const { index } of prefix) byIndex.set(index, part)
   if (turn.final === previous) turn.final = part
 }
 
@@ -117,6 +122,18 @@ export function project(store, cards, live, overrides) {
       else turn.parts.push(...boundaries.get(i))
     }
     if (turn.failure) {
+      if (show && m.role === 'custom' && m.customType === 'forge-kept-answer' && !m.deferred) {
+        const { part } = turn.failure
+        const source = messages[part.index]
+        // History exposes the message timestamp, not the journal entry ID.
+        if (part.index === previousReplyIndex(messages, i) && part === turn.final && source.stopReason === 'error' &&
+            Number.isFinite(source.timestamp) && source.timestamp === m.details?.sourceTimestamp) {
+          part.split = { ...(typeof part.split === 'object' && part.split), kept: true }
+          byIndex.set(i, part)
+          turn.failure = null
+          continue
+        }
+      }
       if (marker) turn.failure.resume = true
       if (boundaries.has(i) || (show && m.role !== 'assistant')) turn.failure.separate = true
     }
@@ -174,7 +191,7 @@ export function project(store, cards, live, overrides) {
           if (!part.progress) turn.final = part
           turn.parts.push(part)
         }
-        if (!processBlock(b)) continue
+        if (answerBlock(b)) continue
         part.split ??= 'answer'
         const key = processKey(b, i, j)
         if (key == null) continue
@@ -198,7 +215,7 @@ export function project(store, cards, live, overrides) {
       if (body || failed || progress) {
         if (turn.failure?.resume) {
           const { part: previous, separate } = turn.failure
-          if (!separate && !progress && part.split?.from == null && previous.split?.from == null) joinAnswer(previous, part, turn, messages, byIndex)
+          if (!separate && !progress && part.split?.from == null) joinAnswer(previous, part, turn, messages, byIndex)
           else if (!failed) previous.split = { ...(typeof previous.split === 'object' && previous.split), recovered: true }
         }
         turn.failure = failed ? { part, separate: progress } : null
@@ -345,10 +362,12 @@ function stitch(left, right) {
 
 function resumedContent(m, split) {
   const content = []
-  function append(message) {
+  function append(message, from = 0) {
     let first = true
-    for (const b of blocks(message)) {
-      if (b.hidden || b.redacted || b.display === false || (b.type !== 'image' && !(b.type === 'text' && b.text))) continue
+    const list = blocks(message)
+    for (let i = from; i < list.length; i++) {
+      const b = list[i]
+      if (concealed(b) || (b.type !== 'image' && !(b.type === 'text' && b.text))) continue
       const last = content.at(-1)
       if (first && last?.type === 'text' && b.type === 'text') {
         content[content.length - 1] = { ...last, text: stitch(last.text, b.text) }
@@ -356,7 +375,7 @@ function resumedContent(m, split) {
       first = false
     }
   }
-  if (split.prefix) for (const index of split.prefix) append(split.messages[index])
+  if (split.prefix) for (const { index, from } of split.prefix) append(split.messages[index], from)
   append(m)
   return content
 }
@@ -384,23 +403,25 @@ export function displayed(m, split) {
   if (split.files) return { ...m, role: 'fileMention', files: split.files }
   if (split === 'reply') return { ...m, content: typeof m.details?.message === 'string' && m.details.message.trim() ? m.details.message : messageText(m) }
   if (split === 'notice') return { ...m, role: 'custom', customType: 'async-result', content: noticeBody(m) }
-  if (split === 'answer') return { ...m, content: blocks(m).filter(b => !processBlock(b)) }
+  if (split === 'answer') return { ...m, content: blocks(m).filter(answerBlock) }
   if (split.from != null) {
-    const segment = { ...m, content: blocks(m).slice(split.from, split.to).filter(b => !processBlock(b)) }
+    const segment = { ...m, content: blocks(m).slice(split.from, split.to).filter(answerBlock) }
     if (split.to != null) {
       delete segment.stopReason
       delete segment.errorMessage
     }
-    if (!split.recovered) return segment
+    if (!split.recovered && !split.kept) return segment
     m = segment
   }
-  if (split.prefix || split.recovered) {
-    const answer = { ...m, content: resumedContent(m, split), recoveryCount: (split.prefix?.length ?? 0) + (split.recovered ? 1 : 0) }
-    if (split.recovered) {
+  if (split.prefix || split.recovered || split.kept) {
+    const answer = { ...m, content: resumedContent(m, split) }
+    if (split.kept) answer.keptError = m.errorMessage || '本次请求出错'
+    else answer.recoveryCount = (split.prefix?.length ?? 0) + (split.recovered ? 1 : 0)
+    if (split.recovered || split.kept) {
       delete answer.errorMessage
       delete answer.stopReason
     } else if (m.errorMessage || m.stopReason === 'error' || m.stopReason === 'aborted') {
-      const errors = split.prefix.map(i => split.messages[i].errorMessage)
+      const errors = split.prefix.map(({ index }) => split.messages[index].errorMessage)
       errors.push(m.errorMessage)
       answer.errorMessage = [...new Set(errors.filter(Boolean))].join('\n')
     }

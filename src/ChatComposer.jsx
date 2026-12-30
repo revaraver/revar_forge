@@ -4,7 +4,7 @@ import { Activity, ArrowUp, AudioLines, Brain, ChartNoAxesColumn, Check, Chevron
 import BusyDots from './BusyDots.jsx'
 import { AttachmentImage } from './ChatImage.jsx'
 import ModelPicker from './ModelPicker.jsx'
-import { getCachedCatalog, subscribeCatalog, effortHint, effortSelectors, loadCatalog, combine, setCachedCatalog } from './modelCatalog.mjs'
+import { getCachedCatalog, subscribeCatalog, effortHint, effortSelectors, warmCatalog } from './modelCatalog.mjs'
 import { pickChatModel } from './newChatModel.mjs'
 import { CommandMenu, SideQuestions, mentionAt, rememberCommand, useCommands } from './CommandMenu.jsx'
 import { effortLabels as efforts } from './agentStatus.mjs'
@@ -253,13 +253,7 @@ export default function ChatComposer({ offline, ensure, isCurrent, focusOnOpen =
   useEffect(() => {
     if (refreshing || getCachedCatalog()) return
     let active = true
-    if (offline) {
-      window.forge.call('restoreCatalog', { cwd: session.cwd, refresh: false })
-        .then(models => { if (active && Array.isArray(models)) setCachedCatalog(combine(models)) })
-        .catch(() => {})
-    } else {
-      loadCatalog(window.forge.call, session.id, { action: 'snapshot' }, () => {}, () => active).catch(() => {})
-    }
+    warmCatalog(window.forge.call, offline ? null : session.id, session.cwd, () => active).catch(() => {})
     return () => { active = false }
   }, [offline, session.cwd, session.id, refreshing])
   useEffect(() => {

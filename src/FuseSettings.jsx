@@ -5,7 +5,7 @@ import {
   Pencil, Plus, RotateCcw, Save, ShieldCheck, Sparkles, UserRound, Users, X,
 } from 'lucide-react'
 import ModelPicker from './ModelPicker.jsx'
-import { combine, effortHint, effortSelectors, getCachedCatalog, keyOf as route, loadCatalog, setCachedCatalog, subscribeCatalog } from './modelCatalog.mjs'
+import { effortHint, effortSelectors, getCachedCatalog, keyOf as route, subscribeCatalog, warmCatalog } from './modelCatalog.mjs'
 import { choices, names } from './ScopeChanges.jsx'
 import { changedFuseFields, fuseLayer, mergeFuse } from '../backend/fuse-layers.mjs'
 import './fuse-settings.css'
@@ -127,10 +127,7 @@ function Models({ session, config, change, scope, supportsDelivery }) {
   useEffect(() => {
     if (getCachedCatalog() || (!live && !cwd)) return
     let active = true
-    const load = live ? loadCatalog(window.forge.call, live, {action:'snapshot'}, () => {}, () => active)
-      : window.forge.call('restoreCatalog', {cwd, refresh:false}).then(rows => {
-        if (active && !getCachedCatalog()) setCachedCatalog(combine(rows))
-      })
+    const load = warmCatalog(window.forge.call, live, cwd, () => active)
     load.catch(() => { if (active) setCatalogError(true) })
     return () => { active = false }
   }, [live, cwd])

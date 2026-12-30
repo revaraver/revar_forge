@@ -195,13 +195,8 @@ export function registerFuse(pi,request,effort){
             const level=effort.selection(ctx)??(ctx.model.reasoning?pi.getThinkingLevel():undefined)
             return {model:await effort.spawn(ctx,e,base,level,{ordinary:true}),note:'沿用父模型'}
           }
-          if(current.subagentThinkingLevel){
-            return {model:await effort.spawn(ctx,e,model,current.subagentThinkingLevel,{ordinary:true}),note:'普通子代理模型与思考强度设置'}
-          }
-          if(!ctx.modelRegistry.getAvailable().some(m=>`${m.provider}/${m.id}`===model)){
-            return {block:true,reason:`普通子代理模型 ${model} 不可用，请在「模型与上下文」中重新选择或沿用父模型`}
-          }
-          return {model,note:'普通子代理模型设置'}
+          return {model:await effort.spawn(ctx,e,model,current.subagentThinkingLevel,{ordinary:true}),
+            note:current.subagentThinkingLevel?'普通子代理模型与思考强度设置':'普通子代理模型设置'}
         }
       }
       const key=e.parentToolCallId+':'+(e.itemIndex??0),choice=choices.get(key)

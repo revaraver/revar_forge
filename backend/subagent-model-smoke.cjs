@@ -4,9 +4,9 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const http = require('node:http'), assert = require('node:assert/strict')
 const {randomUUID} = require('node:crypto'), {once} = require('node:events')
 const {setTimeout:delay} = require('node:timers/promises')
-const ompPath = process.env.FORGE_OMP = path.resolve(__dirname,'../.forge-runtime-standalone/runtime/omp/fomp.exe')
+const ompPath = process.env.FORGE_OMP ||= path.resolve(__dirname,'../.forge-runtime-standalone/runtime/omp/fomp.exe')
 const {profile,respond,text,tools,call} = require('./fuse-smoke.cjs')
-const provider = 'demo-local'
+const provider = 'demo-local', flash = 'opencode-go/deepseek-v4.1-flash'
 
 function setup(base,cwd,dataDir,port) {
   for(const key of Object.keys(process.env)) {
@@ -36,13 +36,15 @@ function setup(base,cwd,dataDir,port) {
     model.reasoning = true
     model.thinking = {mode:'effort',efforts:model.id==='demo-worker'?['low','high']:['low','medium','high']}
   }
+  models.providers.magpie = {...models.providers[provider],models:[{...list[0],id:'group/main',name:'group/main'}]}
   fs.writeFileSync(catalog,JSON.stringify(models))
 }
 
 async function run() {
   const original = process.cwd(), base = fs.mkdtempSync(path.join(os.tmpdir(),'forge-subagent-model-'))
   const cwd = path.join(base,'project'), dataDir = path.join(base,'data'), id = randomUUID()
-  let bridge, round, failure
+  let bridge, round, failure, servedFlash = false
+  const gateway = [{id:'group/main'}]
   function reply(body) {
     if(!body.tools?.length) return text('Offline title')
     const {label,parent,child,tasks,seen} = round
@@ -76,6 +78,10 @@ async function run() {
     return text('Task complete')
   }
   const server = http.createServer(async(req,res)=>{
+    if(req.method==='GET' && req.url==='/v1/models') {
+      servedFlash = gateway.some(m=>m.id===flash)
+      return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({object:'list',data:gateway}))
+    }
     if(req.method!=='POST' || req.url!=='/v1/chat/completions') return res.writeHead(404).end()
     try {
       req.setEncoding('utf8')
@@ -111,7 +117,7 @@ async function run() {
     }
     let parent = 'demo-captain', parentLevel
     const update = patch=>scopes.scopeUpdate({scope:'session',id,cwd,patch})
-    async function probe(label,{child=parent,level=parentLevel,effort,rejection,atDispatch}={}) {
+    async function probe(label,{child=parent,level=parentLevel,effort,rejection,atDispatch,parentProvider=provider}={}) {
       const prompt = `PARENT_${label}`, seen = {parent:0,task:0,scout:0}
       const tasks = (rejection?['task']:['task','scout']).map(agent=>({agent,name:`Probe${label}${agent}`,effort,
         task:`CHILD_${label}_${agent}`,solutionSpace:'Answer only.'}))
@@ -120,7 +126,7 @@ async function run() {
       await rpc('prompt',{message:prompt},deadline)
       for(;;) {
         const state = await rpc('get_state',{},deadline)
-        assert.equal(state.model.provider,provider)
+        assert.equal(state.model.provider,parentProvider)
         assert.equal(state.model.id,parent,`${label}: main model changed`)
         const delivered = rejection?seen.rejection:seen.task && seen.scout
         if(seen.parent>=2 && delivered && state.isSettled && !state.hasPendingAsyncWork) break
@@ -152,13 +158,27 @@ async function run() {
     await probe('Unsupported',{rejection:'demo-local/demo-worker 不支持思考强度 medium'})
     update({subagentModel:'demo-local/removed-model',subagentThinkingLevel:null})
     await probe('Removed',{rejection:'demo-local/removed-model 不可用'})
+    // Offline FOMP restricts children to the parent provider. Switch the parent
+    // to its static Magpie group before the gateway makes Flash available.
+    parent = 'group/main'
+    parentLevel = undefined
+    await rpc('set_model',{provider:'magpie',modelId:parent})
+    assert(!(await rpc('get_available_models')).models.some(m=>m.provider==='magpie' && m.id===flash))
+    update({subagentModel:`magpie/${flash}`,subagentThinkingLevel:'low'})
+    await probe('Recovered',{parentProvider:'magpie',child:flash,level:'low',atDispatch:()=>gateway.push({
+      id:flash,reasoning_levels:['low','high'],context_window:128000,max_output_tokens:32768})})
+    assert(servedFlash,'Missing gateway discovery for recovered child model')
+    parent = 'demo-second'
+    parentLevel = 'low'
+    await rpc('set_model',{provider,modelId:parent})
+    await rpc('set_thinking_level',{level:parentLevel})
     update({subagentModel:'demo-local/demo-worker',subagentThinkingLevel:'low'})
     const scope = {scope:'session',id,sid:id,cwd}
     const {config} = await bridge.fuseSettings(scope)
     await bridge.fuseSettings({...scope,save:{...config,enabled:true,strategy:'direct',
       worker:{model:{provider,id:'demo-second'},level:'high'}}})
     await probe('Fuse',{child:'demo-second',level:'high'})
-    console.log('Native task and scout HTTP models and efforts OK: inherit, switch, custom, live override, off, reset, unsupported, unavailable, Fuse')
+    console.log('Native task and scout HTTP models and efforts OK: inherit, switch, custom, live override, off, reset, unsupported, unavailable, gateway recovery, Fuse')
   } finally {
     try {
       for(const w of bridge?.shutdownWorkers() || []) await bridge.release({id:w.id,expected:w,interrupt:true})

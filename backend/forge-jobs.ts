@@ -2,8 +2,8 @@ import net from 'node:net'
 import { createHash } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { registerFuse } from './forge-fuse.ts'
-import { registerEffort, providersOf } from './forge-effort.mjs'
-import { applyAuxiliaryEffort, checkLevel, gatewayDepths, managedDepths, nativeDepths, routeOf, withDepths } from './effort.mjs'
+import { registerEffort } from './forge-effort.mjs'
+import { applyAuxiliaryEffort, checkLevel, managedDepths, routeOf, withDepths } from './effort.mjs'
 import { childQueue } from './forge-child-queue.ts'
 import { registerChat, receiveContact, receiveContactReply } from './forge-chat.ts'
 import { registerTopicBrief } from './forge-topic.ts'
@@ -16,6 +16,7 @@ import { registerCompactionCapture } from './compaction-capture.mjs'
 import { generateTitle, titleSuggestionInput } from './forge-title.ts'
 import { jobOutput } from './job-output.mjs'
 import { registerAudioRecovery } from './forge-audio-recovery.mjs'
+import { registerRecovery, recoveryFragments } from './forge-recovery.mjs'
 
 // Keep the private worker pipe out of the environment inherited by shell tools.
 const endpoint = process.env.FORGE_JOB_PIPE
@@ -86,11 +87,22 @@ export default function (pi) {
     stream.result().then(message=>{if (message.stopReason === 'error') fail()},fail)
     return stream
   }
-  async function prepareCompact(ctx) {
+  // FOMP snapshots available models after auto_compaction_start but before
+  // session_before_compact. Resolving a missing route in the latter hook alone
+  // would silently send this summary to the chat model.
+  let automaticTarget
+  pi.on('auto_compaction_start',async(event,ctx)=>{
+    if (ctx.agent.kind !== 'main' || route === 'parent' || event.action !== 'context-full') return
+    automaticTarget = {model:await effort.resolveModel(ctx,route)}
+  })
+  pi.on('auto_compaction_end',(_event,ctx)=>{
+    if (ctx.agent.kind === 'main') automaticTarget = undefined
+  })
+  async function prepareCompact(ctx,automatic = undefined) {
     clearPreparation()
     bindCompactionModel(ctx)
     const registry = ctx.modelRegistry
-    const target = route === 'parent' ? ctx.model : registry.getAvailable().find(m=>routeOf(m)===route)
+    const target = automatic ? automatic.model : route === 'parent' ? ctx.model : await effort.resolveModel(ctx,route)
     if (!target) throw Error(`压缩模型不可用：${route}，请在模型与上下文中重新选择`)
     const inherited = route === 'parent' && effort.selection(ctx)
     // Keep the summarizer's native level when only its instructions need adapting.
@@ -141,27 +153,13 @@ export default function (pi) {
   const repeatable = new Set(['read','forge_audio_read','forge_video_read','find','grep','glob','wait','todo','web_search'])
   registerAudioRecovery(pi, () => { recovering = true })
   function signature(event) {
-    const args = JSON.stringify(event.input ?? null, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])) : value)
+    const input = event.input ?? null
+    // The progress title can change on a retry without changing the operation.
+    const args = JSON.stringify(input, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().filter(key=>value!==input||key!=='i').map(key=>[key,value[key]])) : value)
     return createHash('sha256').update(event.toolName+' '+args).digest('hex')
   }
-  // Some providers retain errored assistant text, while a rebuilt branch can
-  // drop it. Keep the explicit recovery tail only when the original is absent.
-  pi.on('context',({messages})=>{
-    let next
-    for(let i=1;i<messages.length;i++){
-      const m=messages[i], prev=messages[i-1]
-      if(m.role!=='user'||m.attribution!=='agent'||prev.role!=='assistant'||!['error','aborted'].includes(prev.stopReason))continue
-      const text=typeof m.content==='string'?m.content:m.content?.[0]?.text
-      if(!text?.startsWith('[forge-resume:v1:'))continue
-      const content=Array.isArray(prev.content)?prev.content.filter(b=>b.type==='text'&&b.text&&!b.hidden&&!b.redacted&&b.display!==false):[]
-      if(!content.length)continue
-      next??=messages.slice()
-      next[i-1]={...prev,stopReason:'stop',errorMessage:undefined,content}
-      next[i]={...m,content:[{type:'text',text:'连接已恢复，直接从上文断点续写，勿重复已经输出的正文或执行过的操作。'}]}
-    }
-    if(next)return {messages:next}
-  })
+  registerRecovery(pi)
   pi.on('message_start',({message})=>{
     if(message?.role==='user' && message.attribution!=='agent'){
       recovering=false
@@ -261,7 +259,6 @@ export default function (pi) {
     }
   })
 
-  let registeredMagpie = false
   pi.on('session_start', (_event, ctx) => {
     if (ctx.agent.kind !== 'main') return
     stop(ctx)
@@ -382,6 +379,8 @@ export default function (pi) {
             chatReplies.set(ticket,delivery)
           }
           reply({value:await delivery})
+        } else if(type==='recoveryFragments') {
+          reply({value:recoveryFragments(ctx.sessionManager,id)})
         } else if(type==='recoveryCheckpoint') {
           // A rebuilt provider context may omit the interrupted assistant. Use
           // the active journal branch, never the last record of a sibling.
@@ -466,61 +465,10 @@ export default function (pi) {
         } else if (type === 'catalog') {
           const registry = ctx.modelRegistry
           const {action,provider} = id
-          const changed = action==='open' || action==='provider' ? await registry.refreshIfStale() : false
-          const syncMagpie = action==='refresh' && (!provider || provider==='magpie')
-          // An earlier live registration outranks a later models.yml reload.
-          // Drop only our own projection when FOMP replaces its base catalog.
-          if (registeredMagpie && (changed || syncMagpie)) {
-            pi.unregisterProvider('magpie')
-            registeredMagpie = false
-          }
-          const gateway = await effort.discover(ctx,changed || syncMagpie)
-          const mapMagpieModel = (m: any, baseUrl: string, configuredApi?: string) => {
-            const endpoints = Array.isArray(m.native_endpoints) ? m.native_endpoints : []
-            const depths = gatewayDepths(m,configuredApi) || []
-            const efforts = depths.filter(x => nativeDepths.includes(x))
-            const ctxWin = m.context > 0 ? m.context : m.context_window > 0 ? m.context_window : m.context_length > 0 ? m.context_length : undefined
-            const maxOut = m.output > 0 ? m.output : m.max_output_tokens > 0 ? m.max_output_tokens : undefined
-            const hasImage = !!(m.images || (Array.isArray(m.modalities?.input) && m.modalities.input.includes('image')))
-            const row: any = {
-              id: m.id,
-              name: m.magpie_label || m.name || m.display_name || m.id,
-              reasoning: depths.length > 0 || !!m.reasoning,
-              input: hasImage ? ['text','image'] : ['text'],
-            }
-            if (ctxWin > 0) row.contextWindow = ctxWin
-            if (maxOut > 0) row.maxTokens = Math.min(maxOut, ctxWin || maxOut)
-            let mode = 'effort'
-            // Routing groups can omit native_endpoints even when Magpie wrote a
-            // per-model protocol to models.yml. Don't fall back to provider Chat.
-            if (endpoints.includes('/v1/responses') || (!endpoints.length && configuredApi === 'openai-responses')) row.api = 'openai-responses'
-            else if (endpoints.includes('/v1/messages') || (!endpoints.length && configuredApi === 'anthropic-messages')) {
-              row.api = 'anthropic-messages'
-              row.baseUrl = baseUrl.replace(/\/v1\/?$/, '')
-              mode = /claude.*(?:4[.-][6-9]|[5-9][.-]\d)/i.test(m.id) ? 'anthropic-adaptive' : 'budget'
-            }
-            if (efforts.length) row.thinking = { mode, efforts }
-            if (m.pricing) {
-              const price = (k: string) => Number(m.pricing[k] || 0) * 1000000
-              row.cost = { input: price('prompt'), output: price('completion'), cacheRead: price('input_cache_read'), cacheWrite: price('input_cache_write') }
-            }
-            return row
-          }
-          if (syncMagpie && gateway.size) {
-            const cfg = providersOf(registry).magpie
-            if (cfg) {
-              const configuredApis = new Map((cfg.models ?? []).map(model=>[model.id,model.api]))
-              const models = Array.from(gateway.values(),m=>mapMagpieModel(m,cfg.baseUrl,configuredApis.get(m.id) || cfg.api))
-              pi.registerProvider('magpie', { ...cfg, models })
-              registeredMagpie = true
-            }
-          }
-          if(action==='refresh' && !provider) {
-            await registry.refresh('online',{refreshCommandCredentials:true})
-          } else if(action==='provider' || action==='refresh') {
-            if(!registry.getAvailable().some(m=>m.provider===provider))throw Error('当前会话没有该提供商')
-            await registry.refreshProvider(provider,'online',action==='refresh'?{refreshCommandCredentials:true}:undefined)
-          } else if(action!=='snapshot' && action!=='open')throw Error('未知的模型目录操作')
+          const gateway = await effort.refreshCatalog(ctx,id)
+          if (!matches()) throw Error('当前会话已切换')
+          const configError = !!registry.getError?.()
+          if (action==='sync') return reply({value:{configError}})
           if(action==='refresh' && ctx.model && (!provider || ctx.model.provider===provider)) {
             const updated = registry.getAvailable().find(m => m.provider === ctx.model.provider && m.id === ctx.model.id)
             const changed = updated && (
@@ -537,7 +485,8 @@ export default function (pi) {
             const model={provider,id,name,contextWindow,maxTokens,reasoning,input,thinking,api}
             return provider==='magpie'?withDepths(model,gateway.get(id)):model
           })
-          reply({value:{models,configError:!!registry.getError?.()}})
+          const rows = action==='refresh' && (!provider || provider==='magpie') ? [...gateway.values()] : undefined
+          reply({value:{models,configError,rows}})
         } else if (type === 'contextBreakdown') {
           const value = await ctx.getContextBreakdown()
           if (!matches() || !value) throw Error('当前会话的上下文统计不可用')
@@ -565,10 +514,8 @@ export default function (pi) {
     if(ctx.agent.kind!=='main')return
     let summary = prepared
     prepared = undefined
-    // Automatic compact resolves candidates after this hook, including when
-    // the live model was replaced by a catalog refresh or an automatic switch.
     if (event.preparation.settings.strategy==='context-full' && !event.preparation.settings.remoteEnabled) {
-      try { summary ??= await prepareCompact(ctx) }
+      try { summary ??= await prepareCompact(ctx,automaticTarget) }
       catch (error) {
         ctx.ui.notify(error.message,'error')
         return {cancel:true}

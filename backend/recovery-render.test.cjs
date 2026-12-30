@@ -33,7 +33,7 @@ function timeline(messages, cards = []) {
   const replies = model.rows.filter(row => !row.header && row.card == null && row.step == null && messages[row.index].role === 'assistant')
   return { ...model, replies, read, at: index => read(model.byIndex.get(index)) }
 }
-const render = message => renderToStaticMarkup(createElement(ChatMessage, { message }))
+const render = (message, streaming = false) => renderToStaticMarkup(createElement(ChatMessage, { message, streaming }))
 
 test('同轮多次压缩各自保留入口，只有最后一段工作继续运行，最终正文只定位一次', () => {
   const tool = id => ({ role:'assistant', stopReason:'toolUse', content:[{type:'toolCall',id,name:'read',arguments:{path:id}}] })
@@ -94,6 +94,61 @@ test('中断后尚无续写、只收到思考块或用户另起一轮时保留�
     assert.match(render(model.at(1)), /保留截断处.*unexpected EOF/s)
     assert.doesNotMatch(render(model.at(1)), /已自动恢复/)
   }
+})
+
+test('server_error 保留公开正文与请求错误，隐藏块不能触发恢复，续写结束后才提示成功', () => {
+  const hidden = [{ ...text('隐藏'), hidden: true }, { ...text('脱敏'), redacted: true }, { ...text('禁用'), display: false }]
+  const failed = { ...interrupted([text('已经生成的正文'), ...hidden]), errorMessage: 'Please include the request ID req-123 (server_error)' }
+  const messages = [user('问题'), failed, agent([text(marker)])]
+  for (const tail of [[], [answer(hidden)]]) {
+    const model = timeline([...messages, ...tail])
+    const html = render(model.at(1))
+    assert.match(html, /已经生成的正文.*req-123 \(server_error\)/s)
+    assert.doesNotMatch(html, /隐藏|脱敏|禁用|已自动恢复/)
+    assert.equal(messageText(model.at(1)), '已经生成的正文')
+  }
+  const model = timeline([...messages, answer([ ...hidden, text('生成的正文，继续。') ])])
+  assert.equal(model.byIndex.get(1), model.byIndex.get(3))
+  const merged = model.at(3)
+  assert.equal(messageText(merged), '已经生成的正文，继续。')
+  assert.doesNotMatch(render(merged, true), /已自动恢复/)
+  assert.match(render(merged), /已自动恢复/)
+  assert.doesNotMatch(render(merged), /server_error|req-123|forge-resume|隐藏|脱敏|禁用/)
+})
+
+test('手动保留只合并紧随原错误且时间匹配的说明，保留错误详情，不冒充自动续写', () => {
+  const failed = { ...interrupted([text('原始正文')]), timestamp: 1000, errorMessage: 'req-123 (server_error)' }
+  const kept = { role: 'custom', customType: 'forge-kept-answer', display: true, content: '已保留中断前的正文，可在本对话继续。', details: { sourceTimestamp: 1000, sourceId: 'entry-1' } }
+  for (const notice of [kept, { ...kept, display: undefined }]) {
+    const model = timeline([user('问题'), failed, notice])
+    assert.deepEqual(model.rows.map(row => row.index), [0, 1])
+    const message = model.at(1)
+    assert.equal(messageText(message), '原始正文')
+    assert.equal(message.stopReason, undefined)
+    assert.equal(message.errorMessage, undefined)
+    const html = render(message)
+    assert.match(html, /title="req-123 \(server_error\)">已保留中断正文/)
+    assert.doesNotMatch(html, /oc-error|自动恢复|自动续写/)
+  }
+  const gap = { role: 'assistant', hidden: true, deferred: true }
+  for (const tail of [[gap, kept], [{ ...kept, details: { sourceTimestamp: 1001 } }], [{ ...kept, deferred: true, hidden: true }]]) {
+    const model = timeline([user('问题'), failed, ...tail])
+    assert.match(render(model.at(1)), /class="oc-error">req-123 \(server_error\)/)
+    if (!tail.at(-1).deferred) assert.equal(messageText(model.at(tail.length + 1)), kept.content)
+  }
+  assert.equal(messageText(timeline([gap, kept]).at(1)), kept.content)
+})
+
+test('Responses 在过程说明和思考摘要之后遇到 server_error，只续接末段 Markdown', () => {
+  const failed = { ...interrupted([
+    text('已核对结果'), { type: 'thinking', summary: true, thinking: '整理结果' }, text('## 工程进')
+  ]), api: 'openai-responses', errorMessage: 'An error occurred while processing your request. (server_error)' }
+  const messages = [user('问题'), failed, agent(marker), answer([text('度总结')])]
+  const model = timeline(messages)
+  assert.deepEqual(model.replies.map(row => messageText(model.read(row))), ['已核对结果', '## 工程进度总结'])
+  assert.deepEqual(model.rows.filter(row => row.publicSummary).map(row => row.index), [1])
+  assert.deepEqual(outline(model.rows, messages).map(entry => entry.text), ['问题', '工程进度总结'])
+  assert.match(render(model.at(1)), /<h2>工程进度总结<\/h2>.*已自动恢复/s)
 })
 
 test('合并 Markdown、目录和书签位置，动态读取流式尾段，不改写原文或公开思考', () => {

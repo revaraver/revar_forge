@@ -9,7 +9,7 @@ async function run(){
   let app,page,safe=false,assigned=false,leaf=false,disconnected=false,continued=false
   const stream=Promise.withResolvers(), next=Promise.withResolvers(), end=Promise.withResolvers()
   const errors=[]
-  const windowSize=256000
+  let windowSize=256000
   const server=http.createServer(async(req,res)=>{
     if(req.method==='GET'&&req.url==='/v1/models'){
       res.writeHead(200,{'Content-Type':'application/json'})
@@ -129,6 +129,10 @@ async function run(){
     await refresh.click();await flash.getByText('256K').waitFor();await ready()
     assert.equal(await ompWindow(),windowSize)
     await picker.locator('button[title="magpie/devin/added"]').waitFor()
+    windowSize=288000
+    await page.evaluate(cwd=>window.forge.call('restoreCatalog',{cwd,refresh:true}),cwd)
+    await flash.getByText('288K').waitFor()
+    assert.equal(await ompWindow(),windowSize)
     assert.equal(fs.readFileSync(modelFile,'utf8'),JSON.stringify(catalog))
     console.log('First row',first,'ms, same-worker refresh',Date.now()-at,'ms')
     await page.keyboard.press('Escape');await picker.waitFor({state:'hidden'})
@@ -188,7 +192,17 @@ async function run(){
     await child.locator('.agent-timeline').waitFor()
     stream.resolve()
     const thinking=child.locator('.oc-thinking > div')
-    await thinking.filter({hasText:'LEAF_A'}).waitFor();next.resolve()
+    await thinking.filter({hasText:'LEAF_A'}).waitFor()
+    windowSize=320000
+    const busyWindow=await page.evaluate(async id=>{
+      const captain=(await window.forge.call('workers')).find(w=>w.id!==id)
+      if(!captain)throw Error('缺少运行中的二级会话')
+      const {failed}=await window.forge.call('modelCatalog',{id,action:'refresh',provider:'magpie'})
+      const {models}=await window.forge.call('modelCatalog',{id:captain.id,action:'snapshot'})
+      return [failed,models.find(m=>m.provider==='magpie'&&m.id==='devin/flash')?.contextWindow]
+    },sid)
+    assert.deepEqual(busyWindow,[0,windowSize])
+    next.resolve()
     await thinking.filter({hasText:'LEAF_A_B'}).waitFor();end.resolve()
     await child.getByText('LEAF_OUTPUT',{exact:true}).waitFor();assert(leaf)
     await btn('返回二级指挥官').click()

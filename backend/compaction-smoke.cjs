@@ -38,6 +38,12 @@ const previousBig=summary([keep,...milestones.map(m=>m.rule)].join('\n'),[invent
 const longReply=Array.from({length:1100},(_,i)=>`File ${i}: observed ${i*17} bytes, position ${i*997}.`).join('\n')
 let requests = [], mode = 'manual', storage
 const server = http.createServer(async (req,res)=>{
+  if(req.method==='GET' && req.url==='/v1/models' && mode==='gateway-restore') {
+    return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({data:[
+      {id:'group/main',context_window:128000,max_output_tokens:32768},
+      {id:'opencode-go/deepseek-v4.1-flash',context_window:128000,max_output_tokens:32768}
+    ]}))
+  }
   if(req.method!=='POST'){res.writeHead(404);res.end();return}
   req.setEncoding('utf8')
   let input='';for await(const chunk of req)input+=chunk
@@ -95,7 +101,10 @@ async function test(){
   models.push({...models[0],id:'demo-responses',name:'demo-responses',api:'openai-responses'})
   models.push({...models[0],id:'demo-effort',name:'demo-effort',reasoning:true,thinking:{mode:'effort',efforts:['low','high']},
     compat:{thinkingFormat:'openai',supportsReasoningEffort:true,reasoningDisableMode:'none-effort'}})
-  fs.writeFileSync(path.join(agent,'models.yml'),JSON.stringify({providers:{'demo-local':{api:'openai-completions',apiKey:'offline',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,models}}}))
+  function writeModels(models){
+    fs.writeFileSync(path.join(agent,'models.yml'),JSON.stringify({providers:{'demo-local':{api:'openai-completions',apiKey:'offline',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,models}}}))
+  }
+  writeModels(models)
   const scopes=require('./scopes.cjs')({dataDir,broadcast(){}})
   const setOriginalTurns=originalTurns=>scopes.scopeUpdate({scope:'global',patch:{originalTurns}})
   function setCompaction(id,compactionModel,compactionThinkingLevel=null){
@@ -409,16 +418,52 @@ async function test(){
   const saved=fs.readdirSync(path.join(agent,'sessions'),{recursive:true}).find(name=>name.endsWith(autoSid+'.jsonl'))
   assert(saved && fs.readFileSync(path.join(agent,'sessions',saved),'utf8').includes('forgeCompaction'))
   mode='missing-model';requests=[]
+  const {sid:recovery}=fixture(false,true)
+  setCompaction(recovery,'demo-local/removed-model')
+  await bridge.connect({id:recovery,sid:recovery,cwd})
+  try {
+    const {rpc}=session(recovery)
+    await assert.rejects(rpc('compact'),/demo-local\/removed-model|压缩模型不可用/)
+    assert.deepEqual(requests,[],'missing compaction model must fail before any provider call')
+    // Retry directly in the same worker without opening the model picker.
+    mode='restored-model'
+    writeModels([...models,{...models[0],id:'removed-model',name:'removed-model'}])
+    await rpc('compact')
+    expectSummaries('removed-model')
+    const commits=(await rpc('get_entries')).entries.filter(e=>e.type==='compaction')
+    assert.equal(commits.length,2)
+    assert(commits.at(-1).summary.includes(selected))
+  } finally {
+    await bridge.release({id:recovery})
+    writeModels(models)
+  }
+  // The gateway can recover while the worker and its static models.yml still lack the route.
+  mode='gateway-restore';requests=[]
+  const {sid:gateway}=fixture(true,false,automaticInput)
+  const modelFile=path.join(agent,'models.yml'),catalog=JSON.parse(fs.readFileSync(modelFile,'utf8'))
+  catalog.providers.magpie={...catalog.providers['demo-local'],models:[{...models[0],id:'group/main'}]}
+  fs.writeFileSync(modelFile,JSON.stringify(catalog))
+  const flash='opencode-go/deepseek-v4.1-flash'
+  setCompaction(gateway,'magpie/'+flash,'off')
+  await bridge.connect({id:gateway,sid:gateway,cwd})
+  try {
+    const {rpc,prompt}=session(gateway)
+    await rpc('set_model',{provider:'magpie',modelId:'group/main'})
+    assert(!(await rpc('get_available_models')).models.some(m=>m.provider==='magpie' && m.id===flash))
+    await prompt('检查网关恢复后的自动压缩')
+    expectSummaries(flash)
+    assert(requests.some(r=>r.kind==='other' && r.model==='group/main'))
+    assert.equal((await rpc('get_state')).model.id,'group/main')
+  } finally {
+    await bridge.release({id:gateway})
+    writeModels(models)
+  }
+  mode='unsupported-effort';requests=[]
   const {sid:failure}=fixture(false,true)
-  setCompaction(failure,'demo-local/removed-model')
+  setCompaction(failure,'demo-local/demo-effort','max')
   await bridge.connect({id:failure,sid:failure,cwd})
   try {
     const run=type=>bridge.rpc({id:failure,cmd:{type}})
-    await assert.rejects(run('compact'),/demo-local\/removed-model|压缩模型不可用/)
-    assert.deepEqual(requests,[],'missing compaction model must fail before any provider call')
-    setCompaction(failure,'demo-local/demo-effort','max')
-    await bridge.release({id:failure})
-    await bridge.connect({id:failure,sid:failure,cwd})
     await assert.rejects(run('compact'),/不支持思考强度 max/)
     assert.deepEqual(requests,[],'unsupported compaction effort must fail before any provider call')
     setCompaction(failure,null)

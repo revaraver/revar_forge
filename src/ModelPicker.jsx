@@ -5,7 +5,7 @@ import {Check, ChevronDown, Clock3, Layers, RefreshCw, Search, X} from 'lucide-r
 import BusyDots from './BusyDots.jsx'
 import './model-picker.css'
 
-import {combine, loadCatalog, getCachedCatalog, setCachedCatalog, thinkingEfforts, keyOf, normalize} from './modelCatalog.mjs'
+import {combine, loadCatalog, getCachedCatalog, subscribeCatalog, thinkingEfforts, keyOf, normalize} from './modelCatalog.mjs'
 
 const errorText=e=>e.message.replace(/^Error invoking remote method '.*?': Error: /,'')
 const size=n=>(n/1000).toLocaleString(undefined,{maximumFractionDigits:1})+'K'
@@ -30,6 +30,7 @@ export default function ModelPicker({id,current,onSelect,onClose,onRefreshed,res
   const [items,setItems]=useState(()=>cached||[]),[loading,setLoading]=useState(()=>!cached),[warning,warn]=useState(''),[applying,save]=useState(false)
   const saving=applying||effort?.busy
   const [notice,setNotice]=useState('')
+  const ranking=useRef(null)
   const [activeRoute,setActiveRoute]=useState(null)
   const [request,requestCatalog]=useState(()=>({action:restoreCwd?'snapshot':'open'}))
   useLayoutEffect(()=>{
@@ -37,29 +38,35 @@ export default function ModelPicker({id,current,onSelect,onClose,onRefreshed,res
     el.showModal();search.current.focus()
     return ()=>el.close()
   },[])
-  useEffect(()=>{
+  useLayoutEffect(()=>{
+    ranking.current=null
     setActiveRoute(null)
+    return subscribeCatalog(refresh=>{
+      if(!refresh)return
+      setItems(ranking.current?combine(refresh.rows,ranking.current):refresh.rows)
+      setNotice(refresh.notice)
+      warn('')
+    })
+  },[id,restoreCwd])
+  useEffect(()=>{
     const currentCache=getCachedCatalog()
     if(restoreCwd&&request.action==='snapshot'&&currentCache){
       setItems(currentCache);setLoading(false);warn('');setNotice('')
       return
     }
     let active=true
-    const hasCache=request.action==='snapshot'&&!!currentCache
-    if(!hasCache)setLoading(true)
-    warn('');setNotice('')
-    const show=(next,msg,route)=>{
-      if(!active)return
+    setLoading(true);warn('');setNotice('')
+    const show=(next,msg,route,picker)=>{
       setItems(next);setNotice(msg)
-      if(route)setActiveRoute({id,key:keyOf(route)})
+      if(picker){
+        ranking.current=picker
+        setActiveRoute(route?{id,key:keyOf(route)}:null)
+      }
     }
-    const start=()=>{
-      const load=restoreCwd ? window.forge.call('restoreCatalog',{cwd:restoreCwd,refresh:request.action==='refresh'})
-        .then(models=>{const rows=combine(models);setCachedCatalog(rows);show(rows,request.action==='refresh'?`已刷新 ${rows.length} 个模型`:'')})
-        : loadCatalog(window.forge.call,id,request,show,()=>active)
-      load.then(()=>{if(active&&request.action==='refresh')onRefreshed?.()}).catch(e=>{if(active)warn(errorText(e))}).finally(()=>{if(active)setLoading(false)})
-    }
-    start()
+    const options=restoreCwd?{...request,cwd:restoreCwd}:request
+    loadCatalog(window.forge.call,id,options,show,()=>active)
+      .then(()=>{if(active&&request.action==='refresh')onRefreshed?.()})
+      .catch(e=>{if(active)warn(errorText(e))}).finally(()=>{if(active)setLoading(false)})
     return ()=>{active=false}
   },[id,request,restoreCwd])
   const {matches,providers,recent,shown}=useMemo(()=>{
@@ -115,7 +122,7 @@ export default function ModelPicker({id,current,onSelect,onClose,onRefreshed,res
   return createPortal(<dialog className="model-picker" ref={dialog} aria-label="选择模型" onKeyDown={keys} onCancel={e=>{e.preventDefault();if(!saving)onClose()}} onPointerDown={e=>{if(e.target===dialog.current&&!saving)onClose()}}>
     <section>
       <header><strong>选择{settingName||'模型'}</strong><label><Search/><input ref={search} placeholder="全局搜索模型、提供商或路由组" aria-label="全局搜索模型" value={query} onChange={e=>{setQuery(e.target.value);scope('')}}/>{query&&<button className="icon" title="清空搜索" onClick={()=>{setQuery('');search.current.focus()}}><X/></button>}</label>
-        <button type="button" className="mp-refresh" title={filter&&filter!=='@recent'?'刷新 OMP 提供商 · '+filter:'刷新 OMP 模型目录'} disabled={loading||saving} onClick={()=>requestCatalog({action:'refresh',provider:filter==='@recent'?'':filter})}>{loading?<BusyDots/>:<RefreshCw/>}刷新</button>
+        <button type="button" className="mp-refresh" title={!restoreCwd&&filter&&filter!=='@recent'?'刷新 OMP 提供商 · '+filter:'刷新 OMP 模型目录'} disabled={loading||saving} onClick={()=>requestCatalog({action:'refresh',provider:filter==='@recent'?'':filter})}>{loading?<BusyDots/>:<RefreshCw/>}刷新</button>
         <button className="icon" title="关闭模型选择" disabled={saving} onClick={onClose}><X/></button>
       </header>
       <div className="mp-body"><nav aria-label="模型提供商">

@@ -572,8 +572,9 @@ export const ChatMessage = memo(function ChatMessage({ message: m, streaming, an
         if (block.type === 'toolCall') return <ToolCard key={block.id || i} call={block} execution={active?.get(block.id)} result={resultMap?.get(block.id)} sourceSid={sourceSid} receipts={resultMap?.chatTargets} openTab={openTab} selectedDiffKey={selectedDiffKey} onOpenDiffReview={onOpenDiffReview} reveal={revealMatch === i} process={process} onExpand={onExpand}/>
         return null
       })}</StreamRevealProvider>}
-      {m.recoveryCount > 0 && <small className="ot-recovery">
-        {m.errorMessage || m.stopReason === 'error' || m.stopReason === 'aborted' ? '自动续写再次中断' : '连接中断后已自动恢复'}
+      {m.keptError && <small className="ot-recovery" title={m.keptError}>已保留中断正文</small>}
+      {m.recoveryCount > 0 && !streaming && <small className="ot-recovery">
+        {m.errorMessage || m.stopReason === 'error' || m.stopReason === 'aborted' ? '自动续写再次中断' : '回复中断后已自动恢复'}
         {m.recoveryCount > 1 && ` · 续写 ${m.recoveryCount} 次`}
       </small>}
       {m.errorMessage && <div className="oc-error">{m.errorMessage}</div>}

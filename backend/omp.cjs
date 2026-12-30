@@ -131,6 +131,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
   })
   let serial = 0
   const {Recovery,settings,outputOverflow}=require('./recovery.cjs')
+  const {restoreDisplay}=require('./forge-recovery.mjs')
   const recoverySettings=settings(dataDir)
   const fuse=require('./fuse.cjs').createFuse({dataDir,broadcast,workers,owners,connect:p=>api.connect(p)})
   const rows = ()=>call ? call('projectRows') : require('./history.cjs')({ompPath}).projectRows()
@@ -267,6 +268,8 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       return !!child?.pid && child.exitCode == null && child.signalCode == null && !child.killed &&
         (this.closing || (!!this.abortGuard?.sent && this.busy))
     }
+
+    onCatalogReady() { inheritCatalog(this) }
 
     describe() {
       const { id, sid, cwd, busy, title } = this
@@ -641,6 +644,12 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     }
 
     async messages() {
+      const snapshot=await this.readMessages()
+      await restoreDisplay(snapshot.messages,this.jobs)
+      return snapshot
+    }
+
+    async readMessages() {
       if (!this.decoder.v2) return this.send({ type: 'get_messages' })
       const messages = []
       let cursor, limit = 256, restarted = false
@@ -924,8 +933,51 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     return worker
   }
 
-  let restoreCatalogCache=null, restoreCatalogInflight=null
-  async function overlayMagpieModels(mapped,refresh) {
+  let restoreCatalogCache, restoreCatalogInflight, lastGateway, refreshing
+  const catalogStamp = ()=>fs.statSync(path.join(agent,'models.yml'),{throwIfNoEntry:false})?.mtimeMs
+  function inheritCatalog(worker) {
+    if (!lastGateway || worker.closing || lastGateway.stamp!==catalogStamp()) return
+    worker.jobs.catalog({action:'sync',provider:'magpie',rows:lastGateway.rows}).catch(error=>{
+      if (!worker.closing) console.warn('新会话同步模型目录失败',error.message)
+    })
+  }
+  // One online discovery per refresh. Do not forward credentials, a worker's
+  // active model or the raw discovery response to the renderer.
+  function refreshAll(source,provider,load) {
+    if (refreshing && refreshing.source===source && refreshing.provider===provider) return refreshing.promise
+    const run = async()=>{
+      const stamp=catalogStamp()
+      const {models,rows,configError}=await load()
+      if (configError) return {models,configError}
+      if (!provider || provider==='magpie') lastGateway=rows?.length ? {rows,stamp} : undefined
+      const options={action:'sync',provider,rows:rows || []}
+      let failed=0
+      await Promise.all([...workers.values(),...modes.values()].map(async worker=>{
+        // A process still starting picks up the snapshot on pipe connection.
+        if (worker===source || worker.closing || !worker.jobs?.connected) return
+        const sid=worker.sid
+        try {
+          const result=await worker.jobs.catalog(options)
+          if (result.configError && !worker.closing && worker.sid===sid) failed++
+        } catch (error) {
+          if (!worker.closing && worker.sid===sid) {
+            failed++
+            console.warn('会话同步模型目录失败',error.message)
+          }
+        }
+      }))
+      restoreCatalogInflight=null
+      restoreCatalogCache=models
+      broadcast({type:'modelCatalogChanged',models,failed})
+      return {models,configError,failed}
+    }
+    const promise=refreshing ? refreshing.promise.then(run,run) : run()
+    refreshing={source,provider,promise}
+    const clear=()=>{if(refreshing?.promise===promise) refreshing=null}
+    promise.then(clear,clear)
+    return promise
+  }
+  async function overlayMagpieModels(mapped,refresh,discovery) {
     const file=path.join(agent,'models.yml')
     if(!fs.existsSync(file))return mapped
     // The CLI JSON catalog omits api. A group may also omit native_endpoints,
@@ -956,16 +1008,17 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
         const rows=new Map(list.map(row=>[row.id,row]))
         return mapped.map(m=>m.provider==='magpie'?withDepths({...m,api:apis.get(m.id)||api},rows.get(m.id)):m)
       }
+      discovery.rows=list
       const magpieRows=list.map(m=>{
         const efforts=gatewayDepths(m,apis.get(m.id)||api) || []
-        const contextWindow=m.context>0?m.context:m.context_window>0?m.context_window:m.context_length>0?m.context_length:undefined
-        const maxOut=m.output>0?m.output:m.max_output_tokens>0?m.max_output_tokens:undefined
+        const contextWindow=m.context>0?m.context:undefined
+        const maxOut=m.output
         const maxTokens=maxOut>0?Math.min(maxOut,contextWindow||maxOut):undefined
         const hasImage=!!(m.images||(Array.isArray(m.modalities?.input)&&m.modalities.input.includes('image')))
         return {
           provider:'magpie',
           id:m.id,
-          name:m.magpie_label||m.name||m.display_name||m.id,
+          name:m.name,
           contextWindow,
           maxTokens,
           reasoning:efforts.length>0||!!m.reasoning,
@@ -973,9 +1026,9 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
           thinking:efforts.length?efforts:undefined
         }
       })
-      if(!magpieRows.length) return mapped
       return [...magpieRows, ...mapped.filter(m=>m.provider!=='magpie')]
-    } catch {
+    } catch (error) {
+      if (refresh) throw error
       return mapped
     }
   }
@@ -1017,6 +1070,7 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
           if(payload.action!=='topic'||payload.topic?.op!=='access')throw Error('原生模式只支持查询自身工具权限')
           return topics.access(sid)
         }})
+        Object.defineProperty(mode,'onCatalogReady',{value:()=>inheritCatalog(mode)})
         const jobs=await require('./job-bridge.cjs')(mode,broadcast,recordContext)
         // Keep the channel private when sending terminal metadata to the UI.
         Object.defineProperty(mode,'jobs',{value:jobs})
@@ -1042,20 +1096,26 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
     },
     async restoreCatalog({cwd,refresh}) {
       if(typeof cwd!=='string'||!path.isAbsolute(cwd))throw Error('请选择有效的项目')
+      if(!refresh && refreshing) return (await refreshing.promise).models
       if(!refresh && restoreCatalogCache) return restoreCatalogCache
       if(!refresh && restoreCatalogInflight) return restoreCatalogInflight
-      const run=(async()=>{
+      const load=async()=>{
         // No live session exists. Ask OMP for its own catalog without opening a journal.
         const args=['models',...(refresh?['refresh']:[]),'--json']
         const {stdout}=await execute(ompPath,args,{env:engineEnv(),cwd,windowsHide:true,timeout:30000,maxBuffer:16*1024*1024})
         const {models}=JSON.parse(stdout)
         if(!Array.isArray(models))throw Error('OMP 未返回模型目录')
-        let mapped=models.map(({provider,id,name,contextWindow,maxTokens,reasoning,input,thinking,api})=>({provider,id,name,contextWindow,maxTokens,reasoning,input,thinking,api}))
-        mapped=await overlayMagpieModels(mapped,refresh)
-        restoreCatalogCache=mapped
-        return mapped
-      })()
-      if(!refresh) restoreCatalogInflight=run.finally(()=>{restoreCatalogInflight=null})
+        const mapped=models.map(({provider,id,name,contextWindow,maxTokens,reasoning,input,thinking,api})=>({provider,id,name,contextWindow,maxTokens,reasoning,input,thinking,api}))
+        const discovery={}
+        discovery.models=await overlayMagpieModels(mapped,refresh,discovery)
+        return discovery
+      }
+      if(refresh) return (await refreshAll(null,undefined,load)).models
+      const run=load().then(({models})=>{
+        if(restoreCatalogInflight===run) restoreCatalogCache=models
+        return restoreCatalogCache ?? models
+      }).finally(()=>{if(restoreCatalogInflight===run) restoreCatalogInflight=null})
+      restoreCatalogInflight=run
       return run
     },
     async connect({ id, cwd, sid, restoreModel, existingOnly }) {
@@ -1136,7 +1196,15 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       return worker?.sid===sid && entryId && !worker.closing ? worker.jobs?.compactionExcerpt(entryId) ?? null : null
     },
     contextBreakdown({id}) { return jobChannel(id).contextBreakdown() },
-    modelCatalog({id,action,provider}) { return lookup(id).jobs.catalog({action,provider}) },
+    modelCatalog({id,action,provider}) {
+      const source=modes.get(id) || lookup(id)
+      if(!source.jobs) throw Error('OMP 会话通道尚未连接')
+      if(action!=='refresh') {
+        if(!['snapshot','open','provider'].includes(action)) throw Error('未知的模型目录操作')
+        return source.jobs.catalog({action,provider})
+      }
+      return refreshAll(source,provider || undefined,()=>source.jobs.catalog({action,provider}))
+    },
     workspacePanelResult({id,sid,requestId,error}) { return jobChannel(id).panelResult({sid,requestId,error}) },
     async workers() {
       return [...workers.values()].filter(worker => !worker.closing).map(worker => worker.describe())

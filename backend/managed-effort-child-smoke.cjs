@@ -223,12 +223,14 @@ async function run() {
       for(;;){
         if(failure)throw failure
         const group=(await bridge.fuseState({id})).groups.find(g=>g.ticket===receipt.ticket)
-        if(group?.status==='completed'){
+        // Captain completion queues a report that can start another parent turn.
+        if(group?.status==='completed' && group.delivery==='accepted'){
           assert.equal(group.effectiveLevel,level)
           assert.equal(round.posts,1)
-          break
+          const state=await rpc('get_state')
+          if(state.isSettled && !state.hasPendingAsyncWork)break
         }
-        if(group?.status==='failed'||Date.now()>deadline)throw Error(`${name} ${group?.error||'timeout'}`)
+        if(group?.status==='failed'||Date.now()>deadline)throw Error(`${name} ${group?.error||`timeout: status=${group?.status}, delivery=${group?.delivery}`}`)
         await delay(50)
       }
     }

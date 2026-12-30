@@ -33,18 +33,18 @@ export default function RecoveryOptions({session,toast,Row,Toggle,pretty}){
   const save=()=>request({enabled,attempts,delaySec,fallback:provider?{provider,id}:null})
   return <div className="pf-recovery">
     <h3>自动续写</h3>
-    <Row name="断流后自动续写" desc="模型断流时自动续写。OMP 因输出积压退出时尝试重连一次，涉及工具或子代理时需先核对。每次续写都会产生额外用量。">
+    <Row name="断流后自动续写" desc="网络断流或模型服务报错（server_error）导致回复中断时，保留已生成的公开正文，在确认安全后尝试续写。每次续写都会产生额外用量。">
       <Toggle label="断流后自动续写" value={enabled} disabled={busy} change={enabled=>change({enabled})}/>
     </Row>
-    <Row name="最多续写次数">
+    <Row name="最多续写次数" desc="同一轮内的自动续写共用此上限。">
       <select aria-label="最多续写次数" disabled={busy} value={attempts} onChange={e=>change({attempts:Number(e.target.value)})}>
         {[1,2,3,4,5].map(n=><option key={n} value={n}>{n} 次</option>)}
       </select>
     </Row>
-    <Row name="首次延时" desc="断流后等待 1 至 30 秒，再发起第一次续写。">
+    <Row name="首次延时" desc="首次续写前等待 1 至 30 秒。之后每次等待时间翻倍，最长 30 秒。">
       <input aria-label="首次延时（秒）" type="number" min="1" max="30" step="1" disabled={busy} aria-invalid={invalidDelay} value={draft.delaySec} onChange={e=>change({delaySec:e.target.value})}/>秒
     </Row>
-    <p>如果无法确认工具的执行结果，后台不会自动重放该工具调用。</p>
+    <p>如果无法确认工具的执行结果，后台不会自动重放该工具调用。OMP 因输出积压退出时会尝试重连一次，涉及工具或子代理时需先核对。</p>
     <h3>模型切换</h3>
     <p>仅最后一次续写切换到备用模型。续写成功或次数用尽后，自动恢复原模型。</p>
     <Row name="备用模型（可选）" desc={canPick?'留空则始终使用原模型。':'当前没有可选择模型的会话，可手动填写或留空使用原模型。'}>

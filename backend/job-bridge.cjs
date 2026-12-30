@@ -132,6 +132,7 @@ module.exports = async function(worker, broadcast, recordContext) {
       broadcast({type:'jobs', id:worker.id, fuseQuiet:worker.fuseQuiet, changed});
     });
     socket.once('close', () => { if (socket === connection) detach(); });
+    worker.onCatalogReady?.();
   });
   server.listen(pipe);
   await once(server, 'listening');
@@ -170,8 +171,10 @@ module.exports = async function(worker, broadcast, recordContext) {
     },
     close() { detach(); server.close(); },
     contextBreakdown() { return request('contextBreakdown'); },
+    get connected() { return !!connection?.writable; },
     catalog(options) { return request('catalog', options); },
     effort(level) { return request('effort', {level}); },
+    recoveryFragments(keys) { return request('recoveryFragments',keys); },
     recoveryCheckpoint(timestamp) { return request('recoveryCheckpoint',timestamp); },
     inject(text) { return request('inject', text); },
     mcpSnapshot() { return request('mcpSnapshot'); },

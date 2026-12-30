@@ -33,6 +33,7 @@ import ChatDialog from './ChatDialog.jsx'
 import Dock from './Dock.jsx'
 import {withoutConversation} from './dockState.js'
 import {desktopShortcut} from './DesktopControls.jsx'
+import {applyCatalogRefresh} from './modelCatalog.mjs'
 const api=window.forge,call=api.call
 const query=new URLSearchParams(location.search)
 const pop=JSON.parse(query.get('pop')||'null')
@@ -342,6 +343,10 @@ function App(){
     if(!pop)call('brokerStatus').then(({legacy})=>{if(legacy)settings({initialPage:'health'})}).catch(toast)
     return api.on(e=>{
       if(e.type==='plugins')reloadPlugins()
+      if(e.type==='modelCatalogChanged'){
+        const {notice}=applyCatalogRefresh(e)
+        if(e.failed>0)toast(notice)
+      }
       if(e.type==='nativeMode'||e.type==='nativeReady'){
         if(e.id===currentId.current)setLoaded(null)
         modes(old=>({...old,[e.id]:e.mode?{...e.mode,opening:e.type!=='nativeReady'}:null}))
