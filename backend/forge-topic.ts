@@ -7,7 +7,7 @@ function taskIndex(messages) {
     if (m.role === 'assistant' || m.role === 'compactionSummary') break
     if (m.synthetic || m.excludeFromContext) continue
     if (m.role === 'user' && m.attribution !== 'agent' ||
-        m.role === 'custom' && (m.customType === 'forge-contact' || m.attribution === 'user')) return i
+        m.role === 'custom' && (m.customType === 'forge-contact' || m.customType === 'forge-schedule' || m.attribution === 'user')) return i
   }
   return -1
 }

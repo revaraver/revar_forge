@@ -6,7 +6,8 @@ import {Anvil,PanelLeft,PanelRight,FolderOpen,ArrowUpRight,SquarePen,Clock3,Arch
 import BusyDots from './BusyDots.jsx'
 import {MotionCovered} from './chatPaint.js'
 import Preferences from './Preferences.jsx'
-import {initUiFont} from './uiFont.js'
+import {mountWindow} from './WindowBoundary.jsx'
+import {windowState,windowStateReady} from './windowState.js'
 import CommandRegistration from './CommandRegistration.jsx'
 import {runWorkerAction} from './ProcessControls.jsx'
 import {openDatabase,prepareDesktopExit,saveInitialDraft} from './commandDrafts.js'
@@ -16,6 +17,7 @@ import WindowBar,{HistoryBar} from './WindowBar.jsx'
 import {TimelineToolbar} from './ChatTimeline.jsx'
 import {SessionDirectory} from './ReferenceLinks.jsx'
 import TaskCenter,{useActivity} from './TaskCenter.jsx'
+import ScheduleCenter from './ScheduleCenter.jsx'
 import TopicPanel from './TopicPanel.jsx'
 import {useTopics} from './useTopics.js'
 import {forgetReadingMark,useReadingVisit} from './readingMarks.js'
@@ -25,6 +27,7 @@ import {useNavigator,useScope,typography,CommandPanel} from './WorkspaceActions.
 import {playTone} from './NotificationSounds.jsx'
 import './style.css'
 import Sidebar from './Sidebar.jsx'
+import ScheduleDot, { ScheduleIndicators } from './ScheduleDot.jsx'
 import {bindProjectKeys, loadLayout, projectCatalog, projectChoices, storageKey} from './projectCatalog.mjs'
 import ContinueDialog from './ContinueDialog.jsx'
 import Chat,{chats} from './Chat.jsx'
@@ -36,7 +39,6 @@ import {desktopShortcut} from './DesktopControls.jsx'
 import {applyCatalogRefresh} from './modelCatalog.mjs'
 const api=window.forge,call=api.call
 const query=new URLSearchParams(location.search)
-const pop=JSON.parse(query.get('pop')||'null')
 const get=(key,d)=>JSON.parse(localStorage.getItem('forge.'+key)??'null')??d
 const put=(key,v)=>localStorage.setItem('forge.'+key,JSON.stringify(v))
 const base=p=>p?.split(/[\\/]/).filter(Boolean).at(-1)||'工作区'
@@ -58,7 +60,7 @@ api.on(event=>{
   if(event.type==='prepareDesktopExit')return prepareExit(event)
 })
 
-function usePref(key,initial){const [v,set]=useState(()=>get(key,initial));useEffect(()=>put(key,v),[key,v]);return [v,set]}
+function usePref(key,initial,persist=true){const [v,set]=useState(()=>get(key,initial));useEffect(()=>{if(persist)put(key,v)},[key,v,persist]);return [v,set]}
 function Welcome({sourceLabel,sessions,activity,meta,topicIndex,onNew,select,toast,info,settings,sources}){
   async function create(){try{const cwd=await call('pick',{kind:'folder'});if(cwd)await onNew(cwd)}catch(e){toast(clean(e))}}
   const recent=sessions.filter(s=>s.source==='omp'&&s.file).sort((a,b)=>updatedTime(b,activity[b.id])-updatedTime(a,activity[a.id])).slice(0,5)
@@ -75,7 +77,7 @@ function Welcome({sourceLabel,sessions,activity,meta,topicIndex,onNew,select,toa
     </div>}
     {recent.length>0&&<><div className="rec-title"><Clock3/>最近对话</div>{recent.map(s=>{
       const sid=s.sid||s.id,topic=topicIndex.get(sid)
-      return <button className="rec" key={s.id} onClick={()=>select(s)} data-topic={topic?.style?'':undefined} style={topic?.style} title={topic?.label}><span style={{color:meta[`session:${sid}`]?.titleColor}}>{s.title||s.preview||'未命名对话'}</span>{s.held&&<LockKeyhole size={13}/>}<small>{base(s.cwd)}</small><ArrowUpRight/></button>
+      return <button className="rec" key={s.id} onClick={()=>select(s)} data-topic={topic?.style?'':undefined} style={topic?.style} title={topic?.label}><span style={{color:meta[`session:${sid}`]?.titleColor}}>{s.title||s.preview||'未命名对话'}</span><ScheduleDot sid={sid}/>{s.held&&<LockKeyhole size={13}/>}<small>{base(s.cwd)}</small><ArrowUpRight/></button>
     })}</>}
     </div></section>
 }
@@ -196,11 +198,13 @@ function ChatHost({session,onVisit,onLocateSession,onFork,toast,openTab,inherit,
   </div>
 }
 function App(){
+  const [pop]=useState(()=>JSON.parse(query.get('pop')||'null'))
+  const popSession=pop&&(windowState.recoveredLayout?.session||pop.session)
   useEffect(()=>{
     document.addEventListener('copy',copyMathSelection)
     return ()=>document.removeEventListener('copy',copyMathSelection)
   },[])
-  const [info,setInfo]=useState({}),[history,setHistory]=useState([]),[agy,setAgy]=useState([]),[locals,setLocals]=useState(()=>pop?.session?[pop.session]:get('draftSessions',[])),[workers,setWorkers]=useState([])
+  const [info,setInfo]=useState({}),[history,setHistory]=useState([]),[agy,setAgy]=useState([]),[locals,setLocals]=useState(()=>popSession?[popSession]:get('draftSessions',[])),[workers,setWorkers]=useState([])
   useEffect(()=>{if(!pop)put('draftSessions',locals.filter(s=>s.fresh))},[locals])
   const restoring=useRef(new Set())
   const [restoreErrors,setRestoreErrors]=useState({})
@@ -229,7 +233,7 @@ function App(){
     return visible.length?visible:[sources[0]]
   },[sources,sourcePrefs,info.standalone,info.archiveSources])
   const memoSources=useMemo(()=>visibleSources.map(([key])=>key).filter(key=>key==='omp'||key==='agy'),[visibleSources])
-  const [active,activate]=useState(pop?.id||get('last','')),[left,showLeft]=usePref('left',true),[theme,setTheme]=usePref('theme','system'),[names,setNames]=usePref('names',{})
+  const [active,activate]=useState(popSession?.id||pop?.id||get('last','')),[left,showLeft]=usePref('left',true,!pop),[theme,setTheme]=usePref('theme','system'),[names,setNames]=usePref('names',{})
   const [plugins,setPlugins]=useState([]),[preferences,settings]=useState(false),[note,setNote]=useState(''),[ready,setReady]=useState(false),[loaded,setLoaded]=useState(null)
   const [commands,menu]=useState(false),[tasks,center]=useState(false),[native,modes]=useState({})
   const [toolsHost,setToolsHost]=useState(null)
@@ -237,7 +241,8 @@ function App(){
   currentId.current=active
   const configure=(session,initialScope='global')=>settings({session,initialScope,initialPage:'scopes'})
   const managePlugins=()=>settings({session,initialScope:'global',initialPage:'scopes',initialSection:'plugins'})
-  const dock=useRef(),notice=useRef(),generation=useRef(0),[width,setWidth]=usePref('width',246)
+  const openSchedules=()=>center('schedules')
+  const dock=useRef(),notice=useRef(),generation=useRef(0),[width,setWidth]=usePref('width',246,!pop)
   const toast=useCallback(text=>{clearTimeout(notice.current);setNote(clean(text));notice.current=setTimeout(()=>setNote(''),5500)},[])
   const {groups,bySid:topicIndex,target:topicTarget,openTopics,close:closeTopics,run:runTopic}=useTopics(!pop&&info.topics,toast)
   useEffect(()=>{
@@ -362,6 +367,7 @@ function App(){
         setWorkers(old=>e.closed?old.filter(x=>x.id!==e.id):[...old.filter(x=>x.id!==e.id),{...old.find(x=>x.id===e.id),...e}]);if(e.error&&!missingModel(e.error))toast(e.error)
       }
       if(e.type==='disconnect')toast('与后台失去连接，请刷新会话列表后重试')
+      if(e.type==='reloadTimeout')toast('窗口未能确认加载完成，可从托盘重启桌面端，后台任务和终端会保留')
       if(e.type==='reloadList')refresh()
       if(e.type==='sessionDeleted'){
         ++generation.current
@@ -631,7 +637,15 @@ function App(){
     else if(name==='media')openTab({kind:'artifacts'},{reveal})
     else openTab({kind:'overview'},{reveal})
   }
-  useEffect(()=>{if(!pop&&active&&config?.layout)restoreLayout(config.layout,{reveal:false})},[active,config?.layout])
+  const recoveringLayout=useRef(windowState.recovering?active:null)
+  useEffect(()=>{
+    if(pop)return
+    if(active!==recoveringLayout.current)recoveringLayout.current=null
+    // Wait for this session's scope, not the global scope fetched before history arrives.
+    if(!active||!session||!config)return
+    if(recoveringLayout.current){recoveringLayout.current=null;return}
+    if(config.layout)restoreLayout(config.layout,{reveal:false})
+  },[active,session?.id,!!config,config?.layout])
   useEffect(()=>{
     const off=api.on(e=>{
       if(e.type==='shortcut'&&e.action==='sidebar')showLeft(v=>!v)
@@ -657,7 +671,7 @@ function App(){
       }
     }
     function key(e){
-      if(e.isComposing||e.defaultPrevented||topicTarget!==null)return
+      if(e.isComposing||e.defaultPrevented||topicTarget!==null||tasks==='schedules')return
       if(e.key==='Escape'){settings(false);menu(false);center(false);return}
       if(pop||preferences||commands||tasks)return
       const k=e.key.toLowerCase()
@@ -676,7 +690,7 @@ function App(){
       if(k==='k'&&!left)historySearch()
 
     }
-    function mouse(e){if(!pop&&!preferences&&topicTarget===null&&[3,4].includes(e.button)){e.preventDefault();e.button===3?nav.back():nav.forward()}}
+    function mouse(e){if(!pop&&!preferences&&!tasks&&topicTarget===null&&[3,4].includes(e.button)){e.preventDefault();e.button===3?nav.back():nav.forward()}}
     const jump=e=>locate(e.detail)
     const events={keydown:key,mouseup:mouse,'forge:command':command,'forge:select-session':jump}
     for(const [type,fn] of Object.entries(events))window.addEventListener(type,fn)
@@ -684,7 +698,7 @@ function App(){
   })
   const sourceLabel=info?.standalone===true?'Forge':'OMP'
   const showTopics=()=>openTopics(session?.source==='omp' ? session.sid||active : '')
-  const palette=commands&&[['工作台设置',()=>settings(true)],['OMP 设置',()=>settings({initialPage:'omp'})],['管理插件',managePlugins],['配置与插件',()=>configure(session)],['运行状态',()=>settings({initialPage:'health'})],['全局任务中心',()=>center(true)],['话题组',showTopics],['搜索全部对话',historySearch,'Ctrl+K'],['刷新会话与占用状态',refresh],['切换项目栏',()=>showLeft(v=>!v),'Ctrl+B'],
+  const palette=commands&&[['工作台设置',()=>settings(true)],['OMP 设置',()=>settings({initialPage:'omp'})],['管理插件',managePlugins],['定时任务',openSchedules],['配置与插件',()=>configure(session)],['运行状态',()=>settings({initialPage:'health'})],['全局任务中心',()=>center(true)],['话题组',showTopics],['搜索全部对话',historySearch,'Ctrl+K'],['刷新会话与占用状态',refresh],['切换项目栏',()=>showLeft(v=>!v),'Ctrl+B'],
     ...(session?[
       !childConversationId&&!session.held&&session.source==='omp'&&['OMP 斜杠命令',()=>requestAnimationFrame(()=>document.querySelector('.primary-view .oc-compose textarea')?.dispatchEvent(new Event('forge:commands'))),'/'],
       ...Object.entries({overview:'概览',files:'文件',diff:'修改审阅',changes:'修改时间线',artifacts:'产物',terminal:'终端',browser:'浏览器',memo:'会话备忘',agent:'子代理',job:'任务输出',context:'上下文',tree:'对话分支',service:'项目服务'}).filter(([kind])=>session.source==='hermes'?['overview','browser'].includes(kind):!(session.held||session.source!=='omp')||['overview','browser','memo','files'].includes(kind)).map(([kind,label])=>['打开'+label,()=>openTab({kind}),'工作区']),
@@ -711,9 +725,10 @@ function App(){
       <button onClick={()=>setInfo(old=>({...old,shellFallback:null}))}>知道了</button>
     </aside>}
     <main className="layout">
+    <ScheduleIndicators enabled={!pop && info.ready}>
     <MotionCovered.Provider value={!!(preferences||tasks||topicTarget!==null||fuseEditor||continuation||commands)}>
     {!pop&&left&&<div className="rail" style={{width}}><HistoryBar {...nav} onSearch={historySearch} onToggle={()=>showLeft(false)} onHome={()=>select({id:''})}/>
-      <Sidebar {...{tree,setTree,resolveProject,readArchiveList,agySidebar,hermesSidebar,sessions,workers,native,toast,activity,sourceLabel,topicIndex,openTopics}}
+      <Sidebar onSchedules={openSchedules} {...{tree,setTree,resolveProject,readArchiveList,agySidebar,hermesSidebar,sessions,workers,native,toast,activity,sourceLabel,topicIndex,openTopics}}
         standalone={info.standalone} catalog={projects} saved={sidebar} setLayout={setSidebar} sources={visibleSources}
         onDelete={deleteSession} onPlugins={managePlugins} refresh={refreshSources} activeId={active} onSelect={select} onConfigure={configure} onNew={(cwd,group,template)=>newSession(cwd,group,undefined,template)} onSplit={split} onRename={rename} onMove={move} onSettings={()=>settings(true)}/><i className="resize" onPointerDown={resize}/></div>}
     <SessionDirectory.Provider value={sessionById}>
@@ -724,6 +739,7 @@ function App(){
         {focus&&<><span className="slash">/</span>{selectedAgent?<button title={focus.group.name} aria-label="返回二级指挥官" onClick={backFromFuse}>{focus.group.name}</button>:<strong title={focus.group.name}>{focus.group.name}</strong>}</>}
         {selectedAgent&&<><span className="slash">/</span><strong title={selectedAgent}>{selectedAgent}</strong></>}
       </div>:<strong style={{color:titleColor}} title={session.title}>{session.title||'新对话'}</strong>}</>:<strong>工作台</strong>}
+      {!focus&&!selectedAgent&&session?.source==='omp'&&<ScheduleDot sid={session.sid||current?.sid||session.id}/>}
       <span className="stretch"/>{!selectedAgent&&(focus?workers.find(w=>w.id===focus.group.id):current)?.busy&&<span className="status">运行中</span>}{session?.held&&<span className="locked"><LockKeyhole/>外部占用 · 只读</span>}
       <div className="title-tools" ref={setToolsHost}/>
       {!focus&&!selectedAgent&&current&&!current.busy&&<button className="icon" title="释放当前会话给 CLI" onClick={()=>runWorkerAction(current,'close',toast)}><Unplug/></button>}
@@ -732,19 +748,20 @@ function App(){
     {session&&<Dock key={active} ref={dock} {...dockProps}/>}
     </SessionDirectory.Provider>
     </MotionCovered.Provider>
+    </ScheduleIndicators>
     {preferences&&<Preferences tree={settingsTree} {...{sources,visibleSources,setSourcePrefs}} initialSection={preferences.initialSection} initialSearch={preferences.initialSearch} {...{info,theme,setTheme,plugins,toast}} session={preferences.session||session} initialPage={preferences.initialPage} initialScope={preferences.initialScope||'global'} openTab={tab=>{settings(false);openTab(tab)}} close={()=>settings(false)}/>}
     {fuseEditor&&<FuseSettings session={fuseEditor} toast={toast} onClose={()=>editFuse(null)}/>}
-    {tasks&&<TaskCenter {...{sessions,workers,select,toast,openTab,activity}} close={()=>center(false)}/>}
+    {tasks==='schedules'?<ScheduleCenter {...{sessions,workers,active,select,toast,topicIndex}} close={()=>center(false)}/>:
+      tasks&&<TaskCenter {...{sessions,workers,select,toast,openTab,activity}} close={()=>center(false)}/>}
     {topicTarget!==null&&<TopicPanel topics={{groups,sessions,workers,activity,run:runTopic,select}} sid={topicTarget} close={closeTopics} toast={toast}/>}
     {continuation&&<ContinueDialog key={continuation.id} dialog={continuation} projects={projectChoices(projects,sidebar.hiddenProjects)} {...{setTree,resolveProject}} save={continueArchive} close={()=>setContinuation(null)}/>}
     {commands&&<CommandPanel items={palette} close={()=>menu(false)}/>}
     {note&&<button className="notice" onClick={()=>setNote('')}>{note}</button>}
   </main></>
 }
-storageReady.then(()=>{
+Promise.all([storageReady,windowStateReady]).then(()=>{
   if(query.has('draftsOnly'))return
-  initUiFont()
-  createRoot(document.getElementById('root')).render(<App/>)
+  mountWindow(<App/>)
 },error=>{
   createRoot(document.getElementById('root')).render(<div className="center">设置与草稿迁移未完成，原数据已保留。{clean(error)}<button onClick={()=>location.reload()}>重试</button></div>)
 })

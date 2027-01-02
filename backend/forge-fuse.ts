@@ -108,22 +108,24 @@ export function registerFuse(pi,request,effort){
     pi.registerTool({name:tools[1],label:'Fuse 管理',description:'list 查二级职责、状态和归档标志。steer 引导在办任务。stop 停止本单并保留待用。resume 仅续办中断、失败或已取消的原单。用户明确要求杀掉或归档二级才用 archive，停止后移入已归档，不删除历史。',parameters:z.object({action:z.enum(['list','steer','stop','resume','archive']),name:z.string().optional(),message:z.string().optional()}),
       async execute(_id,input,signal,_update,ctx){signal?.throwIfAborted();return run(ctx,input)}})
   }
-  pi.on('before_agent_start',async(event,ctx)=>{
+  async function prepare(ctx,checkTopicWrite){
     if(ctx.agent.kind!=='main')return
-    policy=await request(ctx,{action:'policy'})
+    const [currentPolicy,denied]=await Promise.all([request(ctx,{action:'policy'}),checkTopicWrite?.(ctx)])
+    policy=currentPolicy
     const open=policy.enabled&&!policy.paused&&!policy.exhausted
-    const allow=open&&!captain&&!['solo','direct'].includes(policy.strategy)
+    const allow=!denied&&open&&!captain&&!['solo','direct'].includes(policy.strategy)
     const current=pi.getActiveTools()
-    const manage=policy.enabled&&!captain
+    const manage=!denied&&policy.enabled&&!captain
     const permitted=name=>name==='fuse_control'?manage:allow
     const next=captain?current.filter(name=>Object.hasOwn(safe,name)):current.filter(name=>!tools.includes(name)||permitted(name))
     if(manage)for(const name of available)if(permitted(name)&&!next.includes(name))next.push(name)
     if(captain&&policy.canDeliver&&available.includes('fuse_deliver'))next.push('fuse_deliver')
     if(current.length!==next.length||next.some((name,i)=>current[i]!==name))await pi.setActiveTools(next)
+    if(denied)return denied.reason
     const task=next.includes('task')&&(captain?open&&!['solo','direct'].includes(policy.strategy):!policy.enabled||open&&['direct','auto'].includes(policy.strategy))
     const instructions=guide(policy,captain,allow&&next.includes('fuse_dispatch'),task)+(captain?'\n用 wait 等待工作。遇到偏离、失败或长期无进展时用 fuse_workers 查本组状态或引导，必要时自主用 fuse_cancel_worker 停止本组仍运行的三级。停止保留历史。确认退出后，优先用 write 向 agent://原ID 发送续办要求，复用原会话。write 仅限此用途，禁止写文件。若 OMP 无法恢复，可在原工单追加说明后用 task 补派。区分正常长任务和停滞，禁止仅因耗时就停止。仅在本组运行中三级为零、后台作业全部结束并核实结果后提交最终报告。写全交付、路径、验证结果、纠偏与停止原因、风险和未完成项，未经实测不得宣称通过。':'')
-    if(instructions)return {systemPrompt:event.systemPrompt+'\n\n'+instructions}
-  })
+    return instructions
+  }
   pi.on('tool_call',async(e,ctx)=>{
     if(ctx.agent.kind!=='main')return
     if(captain&&e.toolName==='fuse_deliver'&&policy?.canDeliver)return
@@ -211,4 +213,5 @@ export function registerFuse(pi,request,effort){
       }
     }catch(e){return {block:true,reason:e.message}}
   })
+  return prepare
 }

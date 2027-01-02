@@ -316,7 +316,7 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
     const m = frame?.message
     const human = frame?.type === 'message_start' && m?.role === 'user' && m.attribution !== 'agent'
     const contact = frame?.type === 'message_end' && m?.customType === 'forge-contact'
-    if (human || contact || (frame?.type === 'message_end' && m?.customType === 'forge-contact-reply')) {
+    if (human || contact || (frame?.type === 'message_end' && ['forge-contact-reply','forge-schedule'].includes(m?.customType))) {
       // Only a matching contact can own the next answer. All other turns cut it off.
       const item = contact && tickets.get(m.details?.ticket)
       batch.current = batch.items.has(item) && item.sourceId === m.details.sourceId ? item : null
@@ -397,7 +397,8 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
       const batch = batches.get(target)
       if (batch && batch.sourceId !== sourceId) throw Error('其他对话正在等待该目标回复，请稍后再试')
     }
-    if (!created) topics?.authorize(sourceId,sessionId,p.notice ? 'notice' : p.action,p.topicGroupId,true)
+    if (!created) topics?.authorize(sourceId,sessionId,p.notice ? 'notice' : p.action,p.topicGroupId,true,
+      source.turn === p.sourceTurn ? p.requestedMember : undefined)
     else if (topics && !topics.access(sourceId).write && p.topic?.mode !== 'join') throw Error('工程只读成员只能创建组内研究下级')
     if (p.action === 'dispatch') {
       target.admitting++
@@ -449,7 +450,7 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
         await topics.validate(p.topic,sid)
         check(source,sid)
       }
-      return topics.run(p.topic,sid)
+      return topics.run(p.topic,sid,p.requestedMember)
     }
     if (p.action === 'topicReport') {
       if (!['send','steer','dispatch','create'].includes(p.mode) || !topics ||
@@ -501,7 +502,8 @@ function createChat({owners,workers,group,connect,rows,isShuttingDown,inheritPro
           if (p.topic) p.topic = topics.plan(sid,p.topic)
         } else {
           if (p.topicGroupId !== undefined && (!topics || !uuid.test(p.topicGroupId))) throw Error('无法核对话题组权限')
-          const topicGroupId = topics?.authorize(sid,p.sessionId,p.notice ? 'notice' : action,p.topicGroupId)
+          p.sourceTurn = source.turn
+          const topicGroupId = topics?.authorize(sid,p.sessionId,p.notice ? 'notice' : action,p.topicGroupId,false,p.requestedMember)
           if (topicGroupId) p.topicGroupId = topicGroupId
         }
         const sessionId = created ? randomUUID() : p.sessionId

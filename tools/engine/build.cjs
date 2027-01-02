@@ -46,6 +46,9 @@ function assemble(stage) {
   for(const file of ['desktop.cjs','preload.cjs','panel-preload.cjs','artwork/brand/revar_forge.ico','src/attachmentPaths.mjs'])copy(file)
   for(const license of ['GoogleSansFlex-OFL.txt','SmileySans-OFL.txt'])copy('src/fonts/'+license,'dist-v2/assets/'+license)
   copy('src/node_modules/katex/LICENSE','dist-v2/assets/KaTeX-LICENSE.txt')
+  copy('src/node_modules/mermaid/LICENSE','dist-v2/assets/Mermaid-LICENSE.txt')
+  copy('src/node_modules/mermaid/THIRD_PARTY_NOTICES','dist-v2/assets/Mermaid-NOTICES.txt')
+  copy('src/node_modules/@mermaid-js/core/THIRD_PARTY_NOTICES','dist-v2/assets/Mermaid-Core-NOTICES.txt')
   const pkg=pack.application(root,stage,copy,publicBuild)
   if(sync && args.includes('--test-ui'))fs.cpSync(path.join(stage,'dist-v2'),path.join(root,'dist-v2'),{recursive:true})
   // Profile sharing reads YAML in the desktop process, also on existing local installs.

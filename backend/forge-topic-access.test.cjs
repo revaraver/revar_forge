@@ -28,12 +28,12 @@ if (!isMainThread) {
       return {grouped:true,write:false,profile:'advisor'}
     })
     t.after(main.close)
-    for (const tool of ['read','glob','grep','web_search','wait','forge_audio_read','forge_video_read','forge_workspace','forge_skill_status','forge_recall'])
+    for (const tool of ['read','glob','grep','web_search','wait','forge_audio_read','forge_video_read','video_read','forge_workspace','forge_skill_status','forge_recall'])
       assert.equal(await main.call(tool),undefined)
     for (const topicOp of ['get','permissions','history','note','respond'])
       assert.equal(await main.call('forge_chat',{action:'topic',topicOp}),undefined)
     assert.equal(calls,0)
-    for (const tool of ['write','edit','apply_patch','bash','shell','eval','lsp','task','fuse_dispatch','fuse_deliver','mcp__vault__write','other_plugin']) {
+    for (const tool of ['write','edit','apply_patch','bash','shell','eval','lsp','task','fuse_dispatch','fuse_deliver','mcp__vault__write','mcp__media__video_read','other_plugin']) {
       const decision = await main.call(tool,{path:'agent://Worker'})
       assert.equal(decision.block,true)
       assert.match(decision.reason,/工程只读/)

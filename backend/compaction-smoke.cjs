@@ -176,6 +176,11 @@ async function test(){
     const value=await cards.compactionContext(query)
     assert(value?.payload,`missing first request for ${entry.id}, captured ${JSON.stringify(captured)}`)
     assert.equal(value.entryId,entry.id)
+    const {instructions,messages}=value.payload
+    const system=instructions ?? JSON.stringify(messages.filter(m=>['system','developer'].includes(m.role)))
+    for(const rule of ['<forge-environment>','主动同时派给多个子代理']) {
+      assert.equal(system.split(rule).length-1,1,`${mode} post-compaction system rule ${rule}`)
+    }
     assert.equal(captured.filter(([s,e])=>s===sid && e===entry.id).length,1)
     assert(notifications.some(n=>n.sid===sid && n.entryId===entry.id))
     assert(!notifications.some(n=>n.snapshot || n.payload))

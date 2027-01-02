@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 // Fuse and unknown extension/MCP tools may all mutate the workspace. Chat has
 // separate board, command and delegation checks on the daemon.
 const reads = new Set(['read','find','glob','grep','web_search','wait','ask','todo',
-  'forge_audio_read','forge_video_read','forge_recall','forge_skill_status','forge_workspace','forge_chat'])
+  'forge_audio_read','forge_video_read','video_read','forge_recall','forge_skill_status','forge_workspace','forge_chat','forge_schedule'])
 const unavailable = '无法核对话题组工程写入权限，已暂停本次操作。请检查后台连接或会话是否已切换。'
 const readOnly = '当前话题组成员对工程只读。可以查阅文件、检索和使用获授权的 forge_chat 操作，不能写文件、执行命令、调用修改工具或派出本地子代理。'
 const name = `forge-topic-access:${process.pid}`

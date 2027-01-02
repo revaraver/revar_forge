@@ -53,7 +53,11 @@ methods.conversationStorageStatus=()=>storage?.status()??{mode:'jsonl'};
 if(primary){
   methods.prepareConversation=async({id})=>{await storage.checkout(id);return true};
   methods.prepareHistory=({id})=>storage.prepareHistory(id);
-  methods.removeArchivedConversation=params=>storage.removeArchived(params);
+  methods.removeArchivedConversation=async params=>{
+    const deleted=await storage.removeArchived(params);
+    ctx.schedules.removeSession(params.id);
+    return deleted;
+  };
 }
 methods.refreshConversationStorage=async()=>{await storage?.checkpoint(true);return methods.conversationStorageStatus()};
 workspace = require('./workspace.cjs')(ctx);
@@ -66,7 +70,17 @@ if(standalone){
   const search=ctx.conversationSearch=require('./conversation-search.cjs').createConversationSearch({...ctx,history,legacyAgent:external});
   Object.assign(methods,{searchSources:search.configure,searchIndex:search.searchIndex,archiveSearch:search.archiveSearch});
 }
+ctx.schedules=require('./schedule.cjs')({dataDir,isShuttingDown:ctx.isShuttingDown,
+  deliver:(task,begin)=>omp.wakeSchedule(task,begin),notify:()=>broadcast({type:'schedulesChanged'})});
 const omp=require('./omp.cjs')(ctx);
+methods.scheduleManage=async({action,id,revision,sid,message,due,everySeconds})=>{
+  if(action==='create'){
+    const origin=await omp.scheduleOrigin(sid,history.scheduleOrigin);
+    if(shuttingDown)throw Error('后台正在退出');
+    return ctx.schedules.manage({action,sid,message,due,everySeconds,origin,callId:randomUUID()});
+  }
+  return ctx.schedules.manage({action,id,revision,message,due,everySeconds});
+};
 methods.optimizeConversationStorage=()=>{
   if(!storage)throw Error('优化对话数据库仅适用于独立版');
   return storage.optimize(()=>shuttingDown||ctx.modes.size||omp.shutdownWorkers().some(w=>w.busy));
@@ -119,6 +133,7 @@ server.listen(pipe,()=>{
   const tmp=descriptor+'.'+process.pid;
   fs.writeFileSync(tmp,JSON.stringify({pipe,pid:process.pid,root:__dirname,protocol:2}));
   fs.renameSync(tmp,descriptor);
+  ctx.schedules.start();
 });
 function shutdown(){
   if (fs.existsSync(descriptor) && JSON.parse(fs.readFileSync(descriptor,'utf8')).pipe===pipe) fs.unlinkSync(descriptor);
@@ -139,11 +154,12 @@ methods.shutdown=async()=>{
     for(const result of results)if(result.status==='rejected')throw result.reason;
     // Search may still have a job using the single database writer until close resolves.
     await storage?.close();
+    ctx.schedules.close();
     setTimeout(shutdown,100);
   }catch(error){shuttingDown=false;storage?.setDraining(false);throw error;}
 };
 let lastConnected=Date.now();
 setInterval(async()=>{
-  if(peers.size){lastConnected=Date.now();return;}
+  if(peers.size||ctx.schedules.pending){lastConnected=Date.now();return;}
   if(!shuttingDown && Date.now()-lastConnected>300000 && !services.live() && !workspace.liveTerminals() && !ctx.modes.size && !(await call('workers')).some(w=>w.busy)) await methods.shutdown().catch(()=>{lastConnected=Date.now()});
 },30000).unref();

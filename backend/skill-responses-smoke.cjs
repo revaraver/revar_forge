@@ -28,7 +28,8 @@ function profile(base,port) {
   const {agent,work} = runtime
   const dirs = {work:path.join(base,'工作区'), image:path.join(base,'images'), video:path.join(base,'video'), audio:path.join(base,'audio')}
   fs.writeFileSync(path.join(agent,'APPEND_SYSTEM.md'),personal)
-  fs.writeFileSync(path.join(runtime.dataDir,'scopes.json'),JSON.stringify({global:{pluginDirs:dirs,instructions:scoped},projects:{},sessions:{},templates:[]}))
+  const modelDirs = [{name:'高速模型',path:path.join(base,'模型 weights')},{name:'归档库',path:path.join(base,'archive')}]
+  fs.writeFileSync(path.join(runtime.dataDir,'scopes.json'),JSON.stringify({global:{pluginDirs:dirs,modelDirs,instructions:scoped},projects:{},sessions:{},templates:[]}))
   process.env.FORGE_PRIVATE_TEST_VALUE = 'PRIVATE_TEST_VALUE_7819'
   process.chdir(work)
   const ref = `demo-local/${model}`
@@ -47,7 +48,7 @@ function profile(base,port) {
   skill(skillName,description)
   skill('hidden-asr',['Hidden speech fixture.'],'hide: true\n')
   skill('disabled-asr',['Disabled speech fixture.'])
-  return {...runtime,dirs}
+  return {...runtime,dirs,modelDirs}
 }
 
 async function continuation(id,cwd) {
@@ -60,7 +61,7 @@ async function continuation(id,cwd) {
   await createForgeConversation(entries)
 }
 
-function check(body,resume,{agent,dataDir,dirs}) {
+function check(body,resume,{agent,dataDir,dirs,modelDirs}) {
   assert.equal(body.stream,true)
   const input = JSON.stringify(body.input)
   assert(input.includes(question),'missing Chinese question')
@@ -71,12 +72,15 @@ function check(body,resume,{agent,dataDir,dirs}) {
   assert(instructions.indexOf(personal)<instructions.indexOf(scoped))
   const blocks = [...instructions.matchAll(/<forge-environment>([\s\S]*?)<\/forge-environment>/g)]
   assert.equal(blocks.length,1,'Forge environment block count')
-  const {version,forgeBase} = require(path.join(pkg,'package.json'))
+  const {version,forgeBase,forgeChannel} = require(path.join(pkg,'package.json'))
   const context = blocks[0][1]
-  assert(context.includes(`revar_forge v${version} (${forgeBase?'Nightly':'release'})`))
+  const channel = forgeChannel === 'release' ? (forgeBase ? 'Nightly' : 'release') : 'standalone'
+  assert(context.includes(`revar_forge v${version} (${channel})`))
   for (const value of [pkg,dataDir,path.join(dataDir,'plugins'),path.join(agent,'skills'),path.join(agent,'resources'),...Object.values(dirs)]) {
     assert(context.includes(value),`missing ${value} from ${context}`)
   }
+  assert(context.includes(`FORGE_MODEL_DIR=${modelDirs[0].path}\n`))
+  assert.deepEqual(JSON.parse(context.match(/^FORGE_MODEL_DIRS=(.+)$/m)[1]),modelDirs)
   assert(!instructions.includes('PRIVATE_TEST_VALUE_7819'))
   const lists = [...instructions.matchAll(/<skills>([\s\S]*?)<\/skills>/g)]
   assert.equal(lists.length,1,'native skills block count')

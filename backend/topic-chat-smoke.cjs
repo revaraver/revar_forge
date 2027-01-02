@@ -16,6 +16,7 @@ async function main() {
     mode,role,task:'TASK_'+randomUUID(),work:'WORK_'+randomUUID(),gate:Promise.withResolvers()
   }))
   const starts = [], diagnostics = []
+  const peerTask = 'PEER_'+randomUUID()
   let bridge, current, groupId, error
   const invoke = (id,input)=>tools(call(id,'forge_chat',input))
   async function model({messages,tools:catalog}) {
@@ -28,6 +29,11 @@ async function main() {
       assert(input.includes('{'),input.slice(0,600))
       const value = JSON.parse(last.content)
       assert(!value.error,value.error)
+      if (r.peer) {
+        assert.equal(value.status,'sent')
+        assert.equal(value.sessionId,rounds[1].sid)
+        return text('PEER_SENT')
+      }
       if (users.includes(task)) {
         assert(!r.saved,'Repeated work receipt')
         assert(!users.includes(name),'First brief repeated on a tool continuation')
@@ -48,6 +54,14 @@ async function main() {
       return text('CREATED_'+mode)
     }
     assert.equal(last.role,'user',input.slice(0,400))
+    if (r.peer) {
+      if (input.includes(peerTask)) {
+        assert(input.includes(`session://${rounds[0].sid}`),'Missing sibling source')
+        return text('PEER_RECEIVED')
+      }
+      assert(input.includes('你去教那个燃料核算'))
+      return invoke('peer',{action:'send',targetRole:rounds[1].role,message:peerTask,listen:false})
+    }
     if (input.includes(task)) {
       assert(!r.delivered,'Duplicate contact')
       assert(input.includes(`session://${source}`),'Missing sender')
@@ -145,6 +159,10 @@ async function main() {
     assert.deepEqual(starts,[...expected,source],'Unexpected session wake-up')
     const journal = JSON.stringify(await messages(source))
     for (const r of rounds) assert(!journal.includes(r.work),'Transient brief leaked into parent history')
+    current = {peer:true}
+    await rpc(rounds[0].sid,'prompt',{message:'行了，我觉得差不多得了你去教那个燃料核算，去算剩下的航程吧'})
+    await Promise.all([settled(rounds[0].sid,'PEER_SENT'),settled(rounds[1].sid,'PEER_RECEIVED')])
+    assert.deepEqual(starts,[...expected,source,rounds[0].sid,rounds[1].sid],'Sibling contact woke extra sessions')
     if (error) throw error
   } catch (e) { console.error({mode:current?.mode,starts,diagnostics}); throw error || e }
   finally {
@@ -160,5 +178,5 @@ async function main() {
     } finally { process.chdir(original); await fs.promises.rm(base,{recursive:true,force:true,maxRetries:8,retryDelay:150}) }
   }
 }
-main().then(()=>console.log('Topic chat OK: first-contact membership, join snapshot, work, one-shot parent updates, no wake-ups'))
+main().then(()=>console.log('Topic chat OK: first-contact membership, join snapshot, work, one-shot parent updates, explicit sibling contact'))
   .catch(error=>{console.error(error);process.exitCode=1})

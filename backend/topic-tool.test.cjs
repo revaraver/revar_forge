@@ -107,7 +107,8 @@ test('每次按精确岗位或 UUID 解析目标，预读隔离正文和引用�
     assert.equal(review.status,'review_required')
     assert.equal(review.sent,false)
     const [resolve,preflight] = calls
-    assert.deepEqual(resolve,{action:'topic',topic:{op:'resolve',role:'设计',intent:action},turn:branch[0].id,callId:preflight.callId})
+    assert.deepEqual(resolve,{action:'topic',topic:{op:'resolve',role:'设计',intent:action},turn:branch[0].id,callId:preflight.callId,
+      ...(action !== 'dispatch' && {requestedMember:{role:'设计'}})})
     assert.deepEqual(preflight,{action:'history',sessionId,topicGroupId:groupId,preflight:true,ompOnly:true,
       turn:branch[0].id,callId:resolve.callId,readHistory:true,listen:true})
     assert.equal((await run({...input,topicTarget:sessionId.toUpperCase()})).status,'queued')

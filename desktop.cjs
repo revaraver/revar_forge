@@ -5,6 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const {fileURLToPath}=require('node:url');
 const loc=require('./backend/locations.cjs');
+const {createWindowHealth}=require('./backend/window-health.cjs');
 const {dataDir,ompPath,standalone=false,legacyAgent,agent:privateAgent}=loc;
 const {displayHistory,hydrateImages,readImageBlob}=require('./backend/history.cjs');
 app.setName('revar_forge');app.setPath('userData',path.join(dataDir,'desktop'));
@@ -220,6 +221,15 @@ const deletion=require('./backend/delete-session.cjs')({call,send,ompPath,storag
   hasPanel:id=>[...popouts.values()].some(p=>p.id===id||p.tab?.sessionId===id||p.session?.sid===id)});
 let exiting=false,shutdownAck;
 const draftAcks=new Map();
+async function flushWindow(w,queues){
+  const token=require('node:crypto').randomUUID(),ack=Promise.withResolvers();
+  const timer=setTimeout(()=>ack.reject(Error('草稿保存超时，已暂停退出。请先检查草稿。')),10000);
+  draftAcks.set(token,{w,ack});
+  try{
+    w.webContents.send('forge-event',{type:'prepareDesktopExit',token,queues});
+    await ack.promise;
+  }finally{clearTimeout(timer);draftAcks.delete(token);}
+}
 async function prepareDesktopExit(queues){
   const live=[...windows].filter(w=>!w.isDestroyed());
   let helper;
@@ -231,15 +241,7 @@ async function prepareDesktopExit(queues){
       await helper.loadFile(ui,{query:{draftsOnly:'1'}});
     }
     const targets=queues.length?[live.includes(mainWindow)?mainWindow:live[0]]:live;
-    await Promise.all(targets.map(async w=>{
-      const token=require('node:crypto').randomUUID(),ack=Promise.withResolvers();
-      const timer=setTimeout(()=>ack.reject(Error('草稿保存超时，已暂停退出。请先检查草稿。')),10000);
-      draftAcks.set(token,{w,ack});
-      try{
-        w.webContents.send('forge-event',{type:'prepareDesktopExit',token,queues});
-        await ack.promise;
-      }finally{clearTimeout(timer);draftAcks.delete(token);}
-    }));
+    await Promise.all(targets.map(w=>flushWindow(w,queues)));
   }catch(error){
     const missing=queues.filter(row=>!error.failedSids||error.failedSids.includes(row.sid));
     if(missing.length){
@@ -277,6 +279,7 @@ const desktopPlan=require('./backend/desktop-plan.cjs')({
 // Renderer-initiated navigation is blocked. Reload only the requesting trusted
 // window, and wait for the new React root to mount before acknowledging it.
 const windowReloads=new Map();
+const windowStates=new WeakMap();
 function reloadWindow(w){
   if(deletion.busy)throw Error('正在删除对话，请稍后重新加载');
   if(windowReloads.has(w))throw Error('当前窗口正在重新加载');
@@ -285,7 +288,7 @@ function reloadWindow(w){
     windowReloads.delete(w);
     if(w.isDestroyed())return;
     lifecycle('window-reload-timeout',{window:w.id});
-    dialog.showMessageBox(w,{type:'warning',message:'窗口未能确认加载完成',detail:'可以从托盘重启桌面端，保留后台任务和终端。',buttons:['知道了']});
+    if(!w.webContents.isCrashed())w.webContents.send('forge-event',{type:'reloadTimeout'});
   },15000);
   windowReloads.set(w,timer);
   lifecycle('window-reload-request',{window:w.id});
@@ -404,7 +407,7 @@ function attachGestures(wc,w){
   wc.on('blur',()=>{down=false;});
 }
 const placementFile=path.join(dataDir,'windows.json');
-function placeWindow(w,pop){
+function placeWindow(w,pop,replacing){
   const {screen}=require('electron');
   const slot=pop?'panel:'+pop.tab.kind:'main';
   let saved={};
@@ -412,7 +415,8 @@ function placeWindow(w,pop){
     try{saved=JSON.parse(fs.readFileSync(placementFile,'utf8'))}catch(error){console.warn(error.message)}
   }
   const prior=saved[slot];
-  if(prior){
+  if(replacing)w.setBounds(replacing.getNormalBounds());
+  else if(prior){
     const {x,y,width,height}=screen.getDisplayMatching(prior.bounds).workArea;
     const b=prior.bounds,w1=Math.min(b.width,width),h1=Math.min(b.height,height);
     w.setBounds({x:Math.min(Math.max(x,b.x),x+width-w1),y:Math.min(Math.max(y,b.y),y+height-h1),width:w1,height:h1});
@@ -427,18 +431,44 @@ function placeWindow(w,pop){
     }catch(error){console.warn('保存窗口位置失败',error.message)}
   });
 }
-function windowFor(pop){
+function windowFor(pop,replacing,budget){
   const w=new BrowserWindow({title:displayName,icon:appIcon,width:pop?930:1450,height:940,minWidth:pop?520:900,minHeight:580,show:false,autoHideMenuBar:true,titleBarStyle:'hidden',titleBarOverlay:overlay(nativeTheme.shouldUseDarkColors),backgroundColor:nativeTheme.shouldUseDarkColors?'#080809':'#ffffff',webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webviewTag:true,zoomFactor:options.zoom/100}});
-  placeWindow(w,pop);
+  placeWindow(w,pop,replacing);
+  const state={recovering:!!replacing,layout:windowStates.get(replacing)?.layout};
+  windowStates.set(w,state);
+  w.webContents.ipc.handle('forge-window-state',e=>{
+    if(!trusted(e))throw Error('拒绝外部页面调用');
+    return {recovering:state.recovering,recoveredLayout:state.layout};
+  });
+  state.health=createWindowHealth({win:w,log:lifecycle,budget,
+    blocked:()=>exiting||drainingViews||desktopPlan.stopping||processControls.busy||deletion.busy||windowReloads.has(w)||!w.isEnabled(),
+    prepare:()=>flushWindow(w,[]),
+    reload:()=>{
+      state.recovering=true;
+      panels.recover(w);
+      w.webContents.reloadIgnoringCache();
+    },
+    rebuild:nextBudget=>{
+      const next=windowFor(pop,w,nextBudget);
+      if(w===mainWindow)mainWindow=next;
+      // Windows can activate a hidden window on maximize. Wait for the user
+      // to activate a background replacement before restoring its zoom state.
+      if(w.isMaximized()&&!w.isFocused()){
+        const bounds=w.getNormalBounds();
+        next.setBounds(w.getBounds());
+        next.once('focus',()=>{next.setBounds(bounds);next.maximize()});
+      }else if(w.isMaximized())next.maximize();
+      next.showInactive();
+      w.destroy();
+    }
+  });
   w.webContents.on('before-input-event',event=>{if(desktopPlan.stopping)event.preventDefault()});
   w.webContents.on('before-mouse-event',event=>{if(desktopPlan.stopping)event.preventDefault()});
   w.on('close',event=>{if(desktopPlan.stopping&&!exiting)event.preventDefault()});
-  w.webContents.on('render-process-gone',async(_,details)=>{
+  w.webContents.on('render-process-gone',(_,details)=>{
     releaseAgentViews(w);
     lifecycle('renderer-gone',{reason:details.reason,code:details.exitCode});
-    if(w.isDestroyed()||details.reason==='clean-exit')return;
-    const result=await dialog.showMessageBox(w,{message:'界面进程已退出',detail:'可以重新载入窗口，并尝试连接原有后台任务。',buttons:['恢复窗口','关闭窗口']});
-    if(!w.isDestroyed())result.response?w.close():w.reload();
+    if(!w.isDestroyed()&&details.reason!=='clean-exit')state.health.gone();
   });
   w.webContents.on('did-start-navigation',(_event,_url,inPlace,main)=>{
     if(main&&!inPlace){releaseHistories(w);releaseAgentViews(w);}
@@ -471,10 +501,13 @@ function windowFor(pop){
     wc.session.setPermissionRequestHandler((contents,permission,answer)=>answer(false));
     attachGestures(wc,w);
   });
-  if(!pop&&process.env.FORGE_UPDATE_TOKEN&&!w.webContents.isOffscreen()){
+  if(!replacing&&!pop&&process.env.FORGE_UPDATE_TOKEN&&!w.webContents.isOffscreen()){
     updateMounted=require('./backend/update-window.cjs')(w,()=>require('./backend/update-install.cjs').confirmStartup(dataDir));
-  }else w.once('ready-to-show',()=>w.show());
-  w.loadFile(ui,pop?{query:{pop:JSON.stringify(pop)}}:{});
+  }else if(!replacing)w.once('ready-to-show',()=>w.show());
+  if(replacing)panels.recover(replacing,w);
+  w.loadFile(ui,pop?{query:{pop:JSON.stringify(pop)}}:{}).catch(error=>{
+    if(!w.isDestroyed())lifecycle('window-load-failed',{window:w.id,code:error.code});
+  });
   return w;
 }
 const gestureFile=path.join(dataDir,'gestures.json');
@@ -560,6 +593,16 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
       catch(error){if(error.message!=='未知操作 topics')console.warn('清理话题组成员失败',error.message)}
       return result;
     }
+    case 'scheduleManage':{
+      if(w!==mainWindow)throw Error('请从主窗口管理定时任务');
+      const reading=p.action==='list'||p.action==='upcoming';
+      if(!reading&&(desktopPlan.stopping||deletion.busy))throw Error('正在关闭或删除会话，请稍后重试');
+      try{return await call(method,p)}catch(error){
+        if(error.message!=='未知操作 scheduleManage')throw error;
+        if(!reading)throw Error('请等任务空闲后完整重启 Forge 再管理定时任务');
+        return require('./backend/schedule-readonly.cjs')(dataDir,p.action);
+      }
+    }
     case 'topics':{
       if(p.op==='forget'||w!==mainWindow)throw Error('请从主窗口管理话题组');
       if(!['list','get','history'].includes(p.op)&&(desktopPlan.stopping||deletion.busy))throw Error('正在关闭或删除会话，请稍后重试');
@@ -577,12 +620,20 @@ ipcMain.handle('forge-call',async(e,method,p={})=>{
         })]);
       return {desktop:{...desktop,uacDisabled:require('./backend/launch-permission.cjs').uacDisabled()},broker};
     }
+    case 'rendererFault':return windowStates.get(w)?.health.fault(p);
+    case 'windowLayout':{
+      if(popouts.has(w))windowStates.get(w).layout=p.layout;
+      return;
+    }
     case 'info':{
       const reloaded=!!p.mounted&&windowReloads.has(w);
       if(p.mounted){
         clearTimeout(windowReloads.get(w));windowReloads.delete(w);
         const build=/^index-[\w-]+\.js$/.test(p.build)?p.build:'unknown';
         lifecycle('window-ready',{window:w.id,reloaded,build});
+        const state=windowStates.get(w);
+        state.recovering=false;
+        state.health.ready(build);
         if(w===mainWindow&&!reloaded){
           process.forgeShellReady?.();
           updateMounted?.();updateMounted=undefined;
@@ -749,7 +800,12 @@ if(!app.requestSingleInstanceLock())app.quit();else{
     lifecycle('quit',{code});
   });
   app.on('child-process-gone',(_,details)=>lifecycle('child-gone',{kind:details.type,reason:details.reason,code:details.exitCode}));
-  process.on('uncaughtExceptionMonitor',error=>lifecycle('exception',{kind:error.name,code:error.code}));
+  // Electron's default listener opens a modal error box when it is the only
+  // handler. Keep the diagnostic local, including when the desktop is hidden.
+  process.on('uncaughtException',error=>lifecycle('exception',{
+    kind:/^[A-Za-z]{1,40}Error$/.test(error?.name)?error.name:'Error',
+    code:/^[A-Z][A-Z0-9_]{1,48}$/.test(error?.code)?error.code:undefined
+  }));
   app.on('second-instance',showMain);
   app.whenReady().then(async()=>{
     Menu.setApplicationMenu(null);

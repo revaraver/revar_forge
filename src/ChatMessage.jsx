@@ -8,6 +8,7 @@ import CopyButton from './CopyButton.jsx'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { mathComponents, remarkMath } from './MarkdownMath.jsx'
+import { MermaidBlock, mermaidSource } from './MarkdownMermaid.jsx'
 import { ArrowUpRight, Bot, ChevronRight, CircleAlert, CornerUpRight, GitFork, Globe, Terminal } from 'lucide-react'
 import { Link, ReferenceText, SessionDirectory, linkPaths } from './ReferenceLinks.jsx'
 import { buildSingleToolReview, chatSessionId, displayToolName, fileBadge, toolArgumentText, toolSummary } from './toolSummary.js'
@@ -25,12 +26,17 @@ function Code({ children, ...props }) {
 }
 const StreamingCode = React.createContext(false)
 function CodeBlock({ node }) {
-  const code = node.children[0]
+  const follow = React.useContext(StreamingCode)
+  const reveal = useBlockReveal()
+  // While streaming or revealing a search match, keep the source visible.
+  const diagram = follow === false ? mermaidSource(node) : null
+  if (diagram !== null) return <MermaidBlock key={diagram} text={diagram} reveal={reveal}/>
+  return <CodeSource code={node.children[0]} follow={follow} reveal={reveal}/>
+}
+function CodeSource({ code, follow, reveal }) {
   const language = code.properties?.className?.[0]?.replace(/^language-/, '')
   const text = code.children?.[0]?.value?.replace(/\n$/, '') || ''
-  const follow = React.useContext(StreamingCode)
   const viewport = useTailScroll(text, follow)
-  const reveal = useBlockReveal()
   return <div className="oc-code" ref={reveal}><div>{language || '代码'}<CopyButton text={text}/></div><pre {...viewport}><code><ReferenceText text={text}/></code></pre></div>
 }
 function RevealParagraph({ node, children, ...props }) {

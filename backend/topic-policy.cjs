@@ -61,8 +61,16 @@ function grants(sql,groupId) {
     .all(groupId,Date.now()).map(row => ({ ...row, once:!!row.once }))
 }
 
-// Role labels only address people. They never decide which capabilities a caller has.
-function resolveTarget(sql,group,actor,p,consume = false) {
+// The private worker supplies only the address extracted from the current
+// human instruction. Re-check uniqueness even when the tool used a UUID.
+function requested(sql, target, address) {
+  if (!address) return false
+  if (address.sid !== undefined) return address.sid === target.sid
+  return address.role === target.role && sql('SELECT count(*) AS n FROM members WHERE groupId=? AND role=?')
+    .get(target.groupId,target.role).n === 1
+}
+
+function resolveTarget(sql,group,actor,p,consume = false,requestedMember) {
   const {id,ownerSid} = group
   const caller = sql('SELECT * FROM members WHERE groupId=? AND sid=?').get(id,actor)
   if (!caller) throw Error('不在本话题组')
@@ -86,8 +94,9 @@ function resolveTarget(sql,group,actor,p,consume = false) {
     if (!permissions.command && !direct) {
       const grant = sql('SELECT id,once FROM grants WHERE groupId=? AND sid=? AND targetSid=? AND expiresAt>?')
         .get(id,actor,target.sid,Date.now())
-      if (!grant) throw Error('无权调度该岗位，请负责人或用户授予定向指挥权')
-      if (consume && grant.once) {
+      if (!grant && (p.intent === 'dispatch' || !requested(sql,target,requestedMember)))
+        throw Error('无权调度该岗位。send 或 steer 需要本轮用户明确点名联系，其他调度请负责人或用户授予定向指挥权')
+      if (consume && grant?.once) {
         sql('DELETE FROM grants WHERE id=?').run(grant.id)
         sql('UPDATE groups SET version=version+1,roster=version+1 WHERE id=?').run(id)
         return { consumed:true }

@@ -1,0 +1,8 @@
+.forge-mermaid .mermaid-actions { display: inline-flex; gap: 4px; align-items: center; }
+.mermaid-actions button:not(.icon) { color: var(--subtext); padding: 2px 8px; }
+.forge-mermaid > small { display: block; padding: 8px 14px; color: var(--muted); font-size: var(--compact-size); }
+.forge-mermaid > .mermaid-error { color: var(--bad); padding-bottom: 0; }
+.mermaid-view { background: var(--bg); padding: 14px; max-height: 65vh; overflow: auto; }
+.forge-mermaid .mermaid-view button { display: block; margin-inline: auto; max-width: 100%; cursor: zoom-in; background: transparent; }
+.mermaid-view button[aria-pressed=true] { max-width: none; cursor: zoom-out; }
+.mermaid-diagram { display: block; width: 100%; height: auto; }

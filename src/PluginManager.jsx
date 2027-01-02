@@ -6,6 +6,7 @@ import {
 } from 'lucide-react'
 import './plugin-manager.css'
 import {sourceOf, names as scopeTitle} from './ScopeChanges.jsx'
+import ModelDirectories from './ModelDirectories.jsx'
 import {isMemoPanel, memoPanelTitle, openFuseSettings, panelTab} from './PluginPanels.jsx'
 import './fuse-settings.css'
 
@@ -194,7 +195,7 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
   const id = session?.id, cwd = session?.cwd, sid = session?.sid, projectId = session?.projectId
   const current = layers[scope] || {}
   const search = query.trim().toLowerCase()
-  const selected = JSON.stringify({ pluginDirs:config.pluginDirs, plugins: config.plugins, mcp: config.mcp, skills: config.skills, rules: config.rules, agents: config.agents })
+  const selected = JSON.stringify({ pluginDirs: config.pluginDirs, modelDirs: config.modelDirs, plugins: config.plugins, mcp: config.mcp, skills: config.skills, rules: config.rules, agents: config.agents })
   const refresh = () => setSerial(n => n + 1)
   useEffect(() => {
     let stale = false
@@ -483,6 +484,8 @@ export default function PluginManager({ session, scope, config = {}, layers = {}
     {page === 'plugins' && <details className="os-directory-settings"><summary>插件工作目录与媒体输出</summary>
       <PluginDirectories {...{scope, config, layers, update, toast, disabled}}/>
     </details>}
+    {page === 'plugins' && <ModelDirectories key={JSON.stringify([scope, id, sid, cwd, projectId])} {...{scope, config, layers, disabled}}
+      update={async patch => { await update(patch); setDirty(true) }}/>}
     {page === 'plugins' && <p className="op-hint">Forge 插件提供面板和 AI 工具。斜杠命令、用户技能和可选扩展见「OMP 扩展与技能」。</p>}
     {page !== 'logs' && <>
       <div className="op-search"><Search size={15} /><input type="search" placeholder={page === 'plugins' ? '搜索插件、服务或技能' : '搜索名称或路径'}

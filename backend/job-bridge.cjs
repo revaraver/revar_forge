@@ -84,9 +84,9 @@ module.exports = async function(worker, broadcast, recordContext) {
       let msg;
       try { msg = JSON.parse(line); } catch { return socket.destroy(); }
       if (msg?.type === 'panel' && Number.isSafeInteger(msg.request)) return void openPanel(msg);
-      if((msg?.type==='fuse'||msg?.type==='chat') && Number.isSafeInteger(msg.request)) {
+      if((msg?.type==='fuse'||msg?.type==='chat'||msg?.type==='schedule') && Number.isSafeInteger(msg.request)) {
         const respond=fields=>{if(connection===socket&&socket.writable)socket.write(JSON.stringify({type:'panelResult',request:msg.request,sid:msg.sid,...fields})+'\n')};
-        const handle=msg.type==='chat'?worker.chatRequest:worker.fuseRequest;
+        const handle=msg.type==='schedule'?worker.scheduleRequest:msg.type==='chat'?worker.chatRequest:worker.fuseRequest;
         if(worker.closing||msg.sid!==worker.sid||!handle)return respond({error:'当前会话不支持此操作'});
         Promise.resolve().then(()=>handle(msg.payload,msg.sid)).then(value=>respond({value}),e=>respond({error:e.message}));
         return;
@@ -189,6 +189,7 @@ module.exports = async function(worker, broadcast, recordContext) {
     report(items) { return request('fuseReport', items); },
     childQueue(item) { return request('childQueue', item); },
     chatMessage(item) { return request('chatMessage', item); },
+    wakeSchedule(item) { return request('wakeSchedule', item); },
     chatTask(item,started) { return request('chatTask', item, started); },
     chatReply(item) { return request('chatReply', item); },
     generateTitle(item) { return request('generateTitle',item); },

@@ -2,10 +2,12 @@ import net from 'node:net'
 import { createHash } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { registerFuse } from './forge-fuse.ts'
+import { registerInstructions } from './forge-instructions.mjs'
 import { registerEffort } from './forge-effort.mjs'
 import { applyAuxiliaryEffort, checkLevel, managedDepths, routeOf, withDepths } from './effort.mjs'
 import { childQueue } from './forge-child-queue.ts'
 import { registerChat, receiveContact, receiveContactReply } from './forge-chat.ts'
+import { registerSchedule, wakeSchedule } from './forge-schedule.mjs'
 import { registerTopicBrief } from './forge-topic.ts'
 import { registerTopicAccess } from './forge-topic-access.mjs'
 import { dispatchChatTask, registerTaskReferences } from './chat-task.ts'
@@ -38,6 +40,16 @@ export default function (pi) {
   // capability but not the private pipe. Native modes and Fuse use it too.
   const checkTopicWrite = process.env.FORGE_TOPIC_ACCESS === '1'
     ? registerTopicAccess(pi,(ctx,payload)=>hostRequest('chat',ctx,payload)) : undefined
+  let prepareFuse, enableChat, enableSchedule
+  registerInstructions(pi, async ctx => {
+    // These all change the same active tool set. Apply the capability checks
+    // in order, with the captain's restricted list after media activation.
+    await prepareMedia(ctx)
+    const policy = await prepareFuse?.(ctx,checkTopicWrite)
+    await enableChat?.(ctx)
+    await enableSchedule?.(ctx)
+    return policy
+  })
   if (!endpoint) return
   registerCompactionCapture(pi, () => socket)
   // Each Forge worker has its own FOMP registry. Only project the summary
@@ -181,7 +193,7 @@ export default function (pi) {
     const abort=()=>result.reject(Error('已停止等待，已发出的消息不会撤回'))
     const background=chat && payload.action==='topic' && !payload.callId
     const limit=background?800:chat?75000:payload.action==='dispatch'?65000:payload.action==='deliver'?35000:8000
-    const warning=chat?'等待对话响应超时，请核对目标，勿重复发送':'等待 Fuse 响应超时，请核对任务树'
+    const warning=type==='schedule'?'定时任务回执超时，请先用 list 核对任务':chat?'等待对话响应超时，请核对目标，勿重复发送':'等待 Fuse 响应超时，请核对任务树'
     const timeout=ctx.setTimeout(()=>result.reject(Error(warning)),limit)
     waiting.set(request,{...result,sid})
     signal?.addEventListener('abort',abort,{once:true})
@@ -190,10 +202,10 @@ export default function (pi) {
       return await result.promise
     }finally{ctx.clearTimer(timeout);waiting.delete(request);signal?.removeEventListener('abort',abort)}
   }
-  let enableChat
   if(process.env.FORGE_FUSE_HOST==='1') {
-    registerFuse(pi,(ctx,payload)=>hostRequest('fuse',ctx,payload),effort)
+    prepareFuse=registerFuse(pi,(ctx,payload)=>hostRequest('fuse',ctx,payload),effort)
     if(process.env.FORGE_FUSE_CAPTAIN!=='1') {
+      if(process.env.FORGE_SCHEDULE_HOST==='1') enableSchedule=registerSchedule(pi,(ctx,payload,signal)=>hostRequest('schedule',ctx,payload,signal))
       registerTopicBrief(pi,(ctx,payload)=>hostRequest('chat',ctx,payload))
       enableChat=registerChat(pi,(ctx,payload,signal)=>{
         // Older daemons silently discard extra send fields. A distinct wire
@@ -204,16 +216,6 @@ export default function (pi) {
         return hostRequest('chat',ctx,wire,signal)
       })
     }
-  }
-  // Idle contacts and receipts start a turn without before_agent_start. Both
-  // hooks update the active tool list, so apply them in normal prompt order.
-  async function prepareContact(ctx,matches) {
-    if (ctx.isIdle()) {
-      await prepareMedia(ctx)
-      if (!matches()) throw Error('会话已切换，未发送')
-      await enableChat?.(ctx)
-    }
-    if (!matches()) throw Error('会话已切换，未发送')
   }
   const cancelPending = () => {
     for (const request of waiting.values()) request.reject(Error('revar_forge 工作区通道已关闭'))
@@ -356,9 +358,11 @@ export default function (pi) {
             const value = await dispatchChatTask(pi,ctx,id,matches,started=>reply({started}),controller.signal)
             reply({value})
           } finally { channel.off('close',abort) }
+        } else if(type==='wakeSchedule' && enableSchedule) {
+          if (compacting?.signal && !compacting.signal.aborted) return reply({value:{busy:true}})
+          reply({value:await wakeSchedule(pi,ctx,id)})
         } else if(type==='chatMessage') {
           if(compacting?.signal && !compacting.signal.aborted)throw Error('目标正在压缩，请稍后发送')
-          await prepareContact(ctx,matches)
           reply({value:await receiveContact(pi,ctx,id,matches)})
         } else if (type === 'chatReply') {
           const ticket = id?.ticket
@@ -372,7 +376,7 @@ export default function (pi) {
           }
           let delivery = chatReplies.get(ticket)
           if (!delivery) {
-            delivery = prepareContact(ctx,matches).then(()=>receiveContactReply(pi,ctx,id)).catch(error => {
+            delivery = receiveContactReply(pi,ctx,id).catch(error => {
               chatReplies.delete(ticket)
               throw error
             })

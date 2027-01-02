@@ -12,9 +12,10 @@ export const labels = {
   originalTurns: '压缩后注入用户原话',
   thresholdPercent: '触发百分比', thresholdTokens: '触发 Token 数', keepRecentTokens: '保留最近 Token 数',
   pluginDirs: '插件目录', work: '工作目录', image: '图片', video: '视频', audio: '音频',
+  modelDirs: '模型与权重目录',
   plugins: '插件', panel: '面板', ai: 'AI 能力', path: '目录', mcp: 'MCP', skills: '技能', rules: '规则', agents: '智能体',
 }
-export const names = { ancestor: '上级项目', global: '全局', project: '项目', session: '会话' }
+export const names = { machine: '本机默认', ancestor: '上级项目', global: '全局', project: '项目', session: '会话' }
 export const choices = {
   theme: { system: '跟随系统', light: '浅色', dark: '深色' },
   layout: { default: '默认', code: '编程', media: '媒体制作', focus: '专注' },
@@ -30,6 +31,10 @@ export function display(path, value) {
   if (path[0] === 'subagentModel') return value == null ? '默认（沿用父模型）' : value === 'parent' ? '沿用父模型' : value
   if (path[0] === 'compactionModel') return value == null ? '默认（沿用当前对话模型）' : value === 'parent' ? '沿用当前对话模型' : value
   if (path[0] === 'originalTurns' && value == null) return '默认（关闭）'
+  if (path[0] === 'modelDirs') {
+    if (value == null) return '未设置'
+    return value.map(({ name, path }, i) => `${i === 0 ? '默认下载' : '查找复用'} · ${name} · ${path}`).join('\n') || '不设目录'
+  }
   if (value === undefined) return '默认'
   if (value === '') return '无'
   if (value === true || value === false) return value ? '开启' : '关闭'
@@ -49,6 +54,8 @@ export function fields(before = {}, after = {}, path = []) {
     const keys = [...path, key]
     if (keys[0] === 'model') {
       if (a?.provider === b?.provider && a?.id === b?.id) continue
+    } else if (keys[0] === 'modelDirs') {
+      if (a && b && a.length === b.length && a.every(({ name, path }, i) => name === b[i].name && path === b[i].path)) continue
     } else if (typeof (a ?? b) === 'object') {
       rows.push(...fields(a, b, keys))
       continue

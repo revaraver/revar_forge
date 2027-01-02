@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronDown, ChevronRight, History } from 'lucide-react'
+import ScheduleDot from './ScheduleDot.jsx'
 import './recentChats.css'
 
 const ranges = [1, 3, 6, 12, 24, 72, 168]
@@ -47,7 +48,9 @@ function RecentList({ entries, now, activeId, onSelect, onMenu, Activity, relati
             data-topic={entry.topic?.style ? '' : undefined} style={entry.topic?.style}
             aria-current={session.id === activeId ? 'page' : undefined} aria-haspopup="menu"
             onClick={() => onSelect(entry)} onContextMenu={e => onMenu(e, entry)}>
-            <Activity state={entry}/><span style={{color:entry.titleColor}}>{title}</span><time>{status || relativeTime(updated, now)}</time>
+            <Activity state={entry}/><span style={{color:entry.titleColor}}>{title}</span>
+            {(!session.source || session.source === 'omp') && <ScheduleDot sid={entry.sid}/>}
+            <time>{status || relativeTime(updated, now)}</time>
           </button>
         </div>
       })}

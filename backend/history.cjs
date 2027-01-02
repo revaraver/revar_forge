@@ -558,8 +558,19 @@ module.exports = function({ompPath, call, storage}) {
 
   const searchBody = require('./history-body.cjs')(records, storage);
   const api = {history: () => listing ??= list().finally(() => { listing = null; }), search, searchBody, transcript, move, projectRows};
-  // Desktop-only checks. These helpers are deliberately excluded from the daemon RPC table.
+  // Private checks. These helpers are deliberately excluded from the daemon RPC table.
   Object.defineProperties(api, {
+    scheduleOrigin: {value: async id => {
+      const record = (await records()).find(r => r.row.id === id && r.row.source === 'omp' && r.row.forkTrigger !== 'task');
+      if (!record || moving.has(id)) throw Error('未找到可用的 Forge 对话，请刷新后重试');
+      if (record.clock?.leaf) return record.clock.leaf;
+      // Header-only sessions and older archives may not have a cached cursor.
+      return require('./sql-history-reader.cjs').withHistoryFile(record.row.file, null, async handle => {
+        const clock = await scanClock(handle, (await handle.stat()).size);
+        if (!clock || (!clock.leaf && (clock.lastPrompt || clock.lastReply))) throw Error('无法确认原对话分支，请打开对话后再试');
+        return clock.leaf ?? null;
+      });
+    }},
     verifyLease: {value: async id => {
       const {held, unknown} = await leases([id]);
       if (unknown.has(id)) throw Error('无法确认 OMP 会话锁状态，已取消删除');

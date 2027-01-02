@@ -101,6 +101,11 @@ function workerOptions(options) {
   // Skills and shell scripts also run with no MCP enabled. Undefined entries
   // clear inherited settings at spawn without creating output directories.
   for (const [key, variable] of Object.entries(variables)) env[variable] = paths[key]
+  // Model roots are session inputs, not panel URLs or media output directories.
+  // Don't create folders when a worker starts, particularly on removable drives.
+  const roots = config.modelDirs
+  env.FORGE_MODEL_DIR = roots?.[0]?.path
+  env.FORGE_MODEL_DIRS = roots?.length ? JSON.stringify(roots) : undefined
   if (!kinds.some(k => Object.keys(config[k] || {}).length) && !Object.values(config.plugins || {}).some(p => typeof p?.ai === 'boolean')) return { args, env }
   const needsLists = ['rules', 'agents', 'skills'].some(k => Object.keys(config[k] || {}).length)
   let defaults = {}

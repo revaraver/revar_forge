@@ -12,7 +12,8 @@ function session(t){
   const store=(...content)=>({role:'toolResult',...hooks.tool_result({content,details:{videoId:'v'}},ctx)})
   const project=messages=>hooks.context({messages},ctx)?.messages??messages
   const end=stopReason=>hooks.message_end({message:{role:'assistant',stopReason}},ctx)
-  return {store,project,end,ctx}
+  const wire = input=>hooks.before_provider_request({payload:{input}},{...ctx,model:{compat:{supportsVideoRead:true}}})?.input ?? input
+  return {store,project,end,ctx,wire}
 }
 
 test('旧版 14 段 WAV 与原生音轨均不随纯文本追问重放，图片、时码和消息不受影响',t=>{
@@ -32,6 +33,25 @@ test('旧版 14 段 WAV 与原生音轨均不随纯文本追问重放，图片�
     assert.equal(result[i].content[0],m.content[0]);assert.equal(result[i].content[2],image)
     assert.equal(m.content[1].type,'audio');assert.match(result[i].content[1].text,/未随本次/)
   }
+})
+
+test('原生视频只发送当前批次音轨，缓存的旧片段保留画面且不改写原请求',t=>{
+  const {ctx,project,end,wire}=session(t)
+  function clipResult(id,frames) {
+    const output={frames,audio:{start_seconds:2,audio_url:`data:audio/wav;base64,${id}`}}
+    const saved=transientVideoResult(ctx,{role:'toolResult',toolCallId:id+'|vrc_'+id,details:{endSeconds:4},providerMetadata:{type:'video_read',output}})
+    return {type:'video_read_call_output',call_id:id,output:project([saved])[0].providerMetadata.output}
+  }
+  const first=clipResult('AAAA',[image]),second=clipResult('BBBB')
+  const original=[first,second]
+  assert.equal(wire(original),original)
+  end('toolUse')
+  const third=clipResult('CCCC',[image])
+  const next=wire([...original,third])
+  assert.deepEqual(next[0].output,{frames:[image]})
+  assert.match(next[1].output,/未随本次/)
+  assert.equal(next[2].output.audio.audio_url,'data:audio/wav;base64,CCCC')
+  assert.equal(original[0].output.audio.audio_url,'data:audio/wav;base64,AAAA')
 })
 
 test('十个并行片段共 20 分钟，拒绝多余片段，下一批可继续，失败后不重发',t=>{

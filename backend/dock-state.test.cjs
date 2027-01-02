@@ -12,7 +12,7 @@ const bundle = buildSync({
 const loaded = { exports: {} }
 new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(loaded, loaded.exports, require)
 const {
-  overview, DOCK_VERSION, hydrateDock, serializeDock,
+  overview, DOCK_VERSION, dockLayout, hydrateDock, serializeDock,
   setDockVisibility, openDockTab, withoutConversation, closeDockTab
 } = loaded.exports
 
@@ -97,6 +97,22 @@ test('pop 强制显示并可选宽度', () => {
   const noWidth = hydrateDock(undefined, { pop: { tab: pop.tab } })
   assert.equal(noWidth.width, 460)
   assert.equal(noWidth.show, true)
+})
+
+test('独立窗恢复保留后开的终端和当前标签，不重开已关闭的原始标签', () => {
+  const pop = { tab: tab('file:original'), width: 680 }
+  const terminal = tab('cli-123', 'terminal')
+  const review = { ...tab('browser:diff-review', 'browser'), review: { callback() {} } }
+  let state = hydrateDock(null, { pop })
+  state = openDockTab(openDockTab(state, review), terminal)
+  state = closeDockTab(state, pop.tab.key)
+  const recoveredLayout = structuredClone(dockLayout(state))
+  const restored = hydrateDock(null, { pop, recoveredLayout })
+  assert.deepEqual(restored.tabs, [tab(review.key, review.kind), terminal])
+  assert.equal(restored.key, terminal.key)
+  assert.equal(restored.width, 680)
+  assert.equal(restored.show, true)
+  assert.deepEqual(hydrateDock(null, { pop }).tabs, [pop.tab])
 })
 
 test('quiet open 不展开面板、不改 show/reveal，但注册并切换 tab', () => {

@@ -4,6 +4,7 @@ import {
   Puzzle, RotateCcw, Save, Trash2, Upload, ArrowUpRight,
 } from 'lucide-react'
 import PluginManager, { PluginDirectories } from './PluginManager.jsx'
+import ModelDirectories from './ModelDirectories.jsx'
 import { openFuseSettings } from './PluginPanels.jsx'
 import ModelPicker, { ModelSettingButton } from './ModelPicker.jsx'
 import ProfileShare from './ProfileShare.jsx'
@@ -15,7 +16,7 @@ import './scope.css'
 async function call(method, params) {
   try { return await window.forge.call(method, params) }
   catch (error) {
-    const unsupported = /未知配置项[：:\s]+(subagentModel|compactionModel|subagentThinkingLevel|compactionThinkingLevel|originalTurns)\b/.exec(error.message)
+    const unsupported = /未知配置项[：:\s]+(subagentModel|compactionModel|subagentThinkingLevel|compactionThinkingLevel|originalTurns|modelDirs)\b/.exec(error.message)
     if (unsupported) {
       throw Error(`当前后台版本不支持${labels[unsupported[1]]}设置。请等任务结束、后台空闲后完整重启 revar_forge，再重试。`)
     }
@@ -365,15 +366,21 @@ export default function ScopeSettings({ session: context, defaultWork, projects 
   }
   if (error) return <div className="os-settings"><p role="alert">{error}</p><button type="button" onClick={reload}>重新读取</button></div>
   if (data?.identity !== identity) return <div className="os-settings">正在读取设置…</div>
-  const current = data[scope]
-  const effective = scope === 'global' ? current : scope === 'project' ? data.projectConfig : data.config
+  const effective = scope === 'global' ? data.global : scope === 'project' ? data.projectConfig : data.config
   const config = scope === 'global' && page !== 'templates' ? effective : portableConfig(effective)
   const layers = { global: data.global }
+  if (scope === 'global' && data.modelDirsDefault) {
+    // Local defaults are effective, but do not belong in the global override or its export.
+    const { modelDirs, ...overrides } = data.global
+    layers.machine = { modelDirs }
+    layers.global = overrides
+  }
   if (scope !== 'global') {
     if (data.ancestorConfig) layers.ancestor = data.ancestorConfig
     layers.project = data.project
   }
   if (scope === 'session') layers.session = data.session
+  const current = layers[scope]
   const selected = project ? { cwd, projectId, projectPath:data.projectPath } : session && {...session, projectId:data.projectId, projectPath:data.projectPath}
   const trail = data.projectPath?.join(' / ') || chosen?.path.join(' / ') || cwd || '未关联项目'
   const title = scope === 'session' ? `${session.title || id} · ${trail}` : scope === 'project' ? trail : '所有项目和会话的默认设置'
@@ -381,7 +388,7 @@ export default function ScopeSettings({ session: context, defaultWork, projects 
   const plugins = page === 'plugins'
   const settings = { scope, config, layers, update, toast }
   const directories = page === 'directories'
-  const reset = plugins ? Object.fromEntries(['plugins','pluginDirs','mcp','skills','rules','agents'].filter(key => current[key]).map(key => [key,null])) : null
+  const reset = plugins ? Object.fromEntries(['plugins','pluginDirs','modelDirs','mcp','skills','rules','agents'].filter(key => current[key] !== undefined).map(key => [key,null])) : null
   const resetTitle = plugins ? `清除${names[scope]}插件与能力设置` : scope === 'global' ? '重置全局设置' : `清除${names[scope]}覆盖项`
   const resetLabel = !plugins ? '重置本层' : scope === 'global' ? '重置全局插件' : '恢复插件继承'
   return <section className="os-settings" aria-label="分层设置">
@@ -410,9 +417,12 @@ export default function ScopeSettings({ session: context, defaultWork, projects 
     </div>
     <div className="os-location"><span title={title}>{title}</span>{!directories && <button type="button" disabled={saving || !Object.keys(reset || current).length}
       onClick={() => preview(reset, resetTitle)}><RotateCcw/>{resetLabel}</button>}</div>
-    {directories ? <PluginDirectories key={`${identity}-${scope}`} {...{scope, config, layers, update, toast}}/> : pending ? <div className="os-review"><h4>{pending.title} · {names[scope]}设置</h4>
-      <p>{plugins ? '清除本层插件目录引用、面板、AI 和独立能力的覆盖项。保留磁盘文件、其他层和 Fuse 独立设置。' : pending.patch ? '同名设置将被覆盖，未列出的设置保持不变。即使值相同，也会在本层建立覆盖。' : '将清除本层所有独立设置。下级已有的覆盖项、对话命名和 Fuse 设置不受影响。'}</p>
-      {pending.imported && <p role="alert">请核对来源，尤其是本地插件目录、AI 工具、审批策略和附加指令。</p>}
+    {directories ? <div key={`${identity}-${scope}`}>
+      <PluginDirectories {...settings}/>
+      <ModelDirectories {...settings}/>
+    </div> : pending ? <div className="os-review"><h4>{pending.title} · {names[scope]}设置</h4>
+      <p>{plugins ? '清除本层的插件目录、模型与权重目录、插件引用、面板、AI 和独立能力设置。保留磁盘文件、其他层和 Fuse 独立设置。' : pending.patch ? '同名设置将被覆盖，未列出的设置保持不变。即使值相同，也会在本层建立覆盖。' : '将清除本层所有独立设置。下级已有的覆盖项、对话命名和 Fuse 设置不受影响。'}</p>
+      {pending.imported && <p role="alert">请核对来源，尤其是本地插件目录、模型与权重目录、AI 工具、审批策略和附加指令。</p>}
       <ScopeChanges {...pending}/>
       {pending.patch && <details><summary>查看完整配置</summary><pre>{JSON.stringify(pending.patch, null, 2)}</pre></details>}
       <div className="os-actions"><button type="button" disabled={saving} onClick={() => setReview(null)}>取消</button><button autoFocus={!pending.imported} type="button" disabled={saving} onClick={confirm}><Check/>确认应用</button></div>
@@ -421,14 +431,14 @@ export default function ScopeSettings({ session: context, defaultWork, projects 
       <div key={`${identity}-${scope}-${page}`} className="os-page">
         {scope === 'session' && selected?.source === 'agy' && page !== 'display' && <p>Antigravity 历史只读。此处保存的 OMP 设置仅可用于导出或创建模板，无法在历史会话中执行。</p>}
         {page === 'model' && <>
-          <p>默认模型和思考强度选后自动保存，供新对话使用。已有对话保留原来的选择。</p>
+          <p>默认模型和思考强度选后自动保存，供新对话使用。已有对话保留原来的选择。本地模型和权重的下载位置可在「插件与能力」中设置。</p>
           <ModelSettings {...settings} session={selected} defaultWork={defaultWork} titleSettings={titleSettings}/>
           {scope === 'global' && <SettingsField field={originalTurns} Toggle={Toggle} {...settings}/>}
           <p>以下设置在下次连接 OMP 时加载。原有 OMP 配置文件保持不变。</p>
         </>}
         {(page === 'display' || page === 'model') && (page === 'display' ? appearance : engine).map(field => <SettingsField key={field[0]} field={field} {...settings}/>) }
         {page === 'plugins' && <PluginManager session={selected} {...{ scope, config, layers, update, toast, openTab }}/>}
-        {page === 'templates' && <Templates list={[...data.templates, ...(templates || [])]} {...{ config, current, cwd, scope, preview, toast, reload }}/>}
+        {page === 'templates' && <Templates list={[...data.templates, ...(templates || [])]} config={layers.machine ? portableConfig(current) : config} {...{ current, cwd, scope, preview, toast, reload }}/>}
       </div>
       <ScopeSummary {...{ config, layers, scope, update, toast }}/>
     </>}

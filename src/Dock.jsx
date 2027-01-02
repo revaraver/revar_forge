@@ -4,7 +4,8 @@ import {Activity,AppWindow,ArrowUpRight,Bot,ChevronRight,Compass,FileCode2,Folde
 import Panel from './Panel.jsx'
 import {useResource, useViewVisible} from './PanelTools.jsx'
 import {PluginMenu, usePluginPanels, useToolPanel} from './PluginPanels.jsx'
-import {closeDockTab, hydrateDock, monitorTab, openDockTab, overview, serializeDock, setDockVisibility, withoutConversation} from './dockState.js'
+import {closeDockTab, dockLayout, hydrateDock, monitorTab, openDockTab, overview, serializeDock, setDockVisibility, withoutConversation} from './dockState.js'
+import {windowState} from './windowState.js'
 const map={sidecar:[Puzzle,'插件'],monitor:[Activity,'ComfyUI Monitor'],changes:[GitCompareArrows,'修改时间线'],artifacts:[Layers,'会话产物'],service:[Activity,'项目服务'],overview:[Layers,'概览'],diff:[GitCompareArrows,'修改审阅'],files:[FolderTree,'文件'],terminal:[SquareTerminal,'终端'],browser:[Globe2,'浏览器'],memo:[NotebookPen,'会话备忘'],context:[ChartPie,'上下文'],tree:[GitBranch,'对话分支'],agent:[Bot,'子代理'],job:[Activity,'任务输出'],file:[FileCode2,'文件'],plugin:[Puzzle,'插件'],chat:[AppWindow,'会话']}
 const api=window.forge
 const noPanels={config:null}
@@ -47,13 +48,28 @@ function Overview({session,connected,readonly,visible,openTab,plugins,panels,arc
 const makeKey=t=>t.key||(['browser','terminal'].includes(t.kind)?crypto.randomUUID():[t.kind,t.path||t.agentId||t.jobId||t.serviceId||t.sessionId||t.url].join(':'))
 export default forwardRef(function Dock(props,ref){
   const {session,pop,toast}=props, id=session.id, storage='forge.dock.'+id
-  const [{tabs,key,show:shown,reveal,full,width},setDock]=useState(()=>hydrateDock(pop?null:localStorage.getItem(storage),{pop}))
+  const [state,setDock]=useState(()=>{
+    if(!pop)return hydrateDock(localStorage.getItem(storage))
+    const recovered=windowState.recoveredLayout
+    return hydrateDock(null,{pop:id===pop.id?pop:{},recoveredLayout:(recovered?.session?.id??pop.id)===id?recovered:null})
+  })
+  const {tabs,key,show:shown,reveal,full,width}=state
+  const savedPopup=useRef(pop&&(windowState.recoveredLayout?.session?.id??pop.id)===id?state:null)
   const [menu,choose]=useState(false)
   const maximize=useCallback(full=>setDock(state=>state.full===full?state:{...state,full}),[])
   const hermes=session.source==='hermes'
   const panels=usePluginPanels(hermes?noPanels:session,props.sid,toast)
   const nav=useRef(),stage=useRef(),drag=useRef(),active=tabs.find(t=>t.key===key)||tabs[0]
-  useEffect(()=>{if(!pop)localStorage.setItem(storage,serializeDock({tabs,key,show:shown,width,reveal}))},[storage,tabs,key,shown,width,reveal])
+  function popupSession(){return {id,cwd:session.cwd,sid:props.sid,title:session.title,source:session.source,file:session.file,held:session.held}}
+  useEffect(()=>{
+    if(!pop){localStorage.setItem(storage,serializeDock(state));return}
+    // The initial layout is already in the window arguments or the host cache.
+    if(savedPopup.current===state||!api.restoreWindow)return
+    savedPopup.current=state
+    const layout={...dockLayout(state),session:popupSession()}
+    windowState.recoveredLayout=layout
+    api.call('windowLayout',{layout}).catch(()=>toast('无法保存独立窗口布局'))
+  },[storage,tabs,key,shown,width,reveal])
   const open=useCallback((t,options)=>{
     if(!pop&&t.kind==='agent'&&t.agentId){
       if(props.readonly||props.nativeMode)return toast('子代理对话需要桌面连接')
@@ -124,7 +140,7 @@ export default forwardRef(function Dock(props,ref){
     return ()=>{document.removeEventListener('keydown',esc);document.removeEventListener('pointerdown',dismiss)}
   },[])
   const isOverview=active.kind==='overview'
-  function popout(){api.call('pop',{id,tab:active,session:{id,cwd:session.cwd,sid:props.sid,title:session.title,source:session.source,file:session.file,held:session.held}}).catch(toast)}
+  function popout(){api.call('pop',{id,tab:active,session:popupSession()}).catch(toast)}
   function beginResize(e){
     if(e.button!==0)return
     const grip=e.currentTarget, dock=stage.current, start=e.clientX

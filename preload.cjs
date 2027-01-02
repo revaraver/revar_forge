@@ -1,6 +1,12 @@
 'use strict';
 const {contextBridge,ipcRenderer,webUtils}=require('electron');
 const subscribers=new Set();
+ipcRenderer.on('forge-window-probe',(_,ticket)=>{
+  const root=document.getElementById('root');
+  const status=document.hidden?'hidden':!root?.firstElementChild?'empty':
+    root.firstElementChild.matches('[data-forge-window-fault="react"]')?'react':'paint';
+  ipcRenderer.send('forge-window-pulse',ticket,status);
+});
 function deliver(event){for(const fn of subscribers)fn(event);}
 let gestures=true,held=false,used=false,lastRight=0,bypassUntil=0;
 ipcRenderer.on('forge-event',(_,event)=>{
@@ -31,6 +37,7 @@ window.addEventListener('contextmenu',e=>{if(used){absorb(e);used=false;lastRigh
 window.addEventListener('click',e=>{if(held&&used)absorb(e);},true);
 window.addEventListener('blur',()=>{held=false;used=false;});
 contextBridge.exposeInMainWorld('forge',{
+  restoreWindow:()=>ipcRenderer.invoke('forge-window-state'),
   call:(method,params={})=>ipcRenderer.invoke('forge-call',method,params),
   filePath:file=>webUtils.getPathForFile(file),
   on(fn){subscribers.add(fn);return ()=>subscribers.delete(fn);},

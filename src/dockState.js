@@ -8,8 +8,10 @@ export function monitorTab(tab){
   return {...tab,kind:'sidecar',compact:false,key:monitorKey,pluginId:'local-comfyui',sidecarId:'comfy_monitor',title:'ComfyUI Monitor'}
 }
 
-export function hydrateDock(raw,{pop}={}){
+export function hydrateDock(raw,{pop,recoveredLayout}={}){
   if(pop){
+    // The original pop-out tab may have been closed. Only use it for a fresh window.
+    if(recoveredLayout?.tabs?.length)return {...hydrateDock(recoveredLayout),show:true,reveal:undefined}
     const tab=monitorTab(pop.tab||overview)
     return {tabs:[tab],key:tab.key,show:true,width:pop.width||460,reveal:undefined,full:false}
   }
@@ -30,10 +32,13 @@ export function hydrateDock(raw,{pop}={}){
   return {tabs,key:tabs.some(t=>t?.key===key)?key:tabs[0].key,show,width,reveal,full:false}
 }
 
-export function serializeDock(state){
-  const {tabs,key,show,width,reveal}=state
+export function dockLayout({tabs,key,show,width,reveal}){
   const cleanTabs=Array.isArray(tabs)?tabs.map(({review,...rest})=>rest):tabs
-  return JSON.stringify({version:DOCK_VERSION,tabs:cleanTabs,key,show:!!show,width,reveal})
+  return {version:DOCK_VERSION,tabs:cleanTabs,key,show:!!show,width,reveal}
+}
+
+export function serializeDock(state){
+  return JSON.stringify(dockLayout(state))
 }
 
 export function setDockVisibility(state,show){

@@ -10,7 +10,7 @@ const { candidates, parameters, metadata, preview } = require('./change-artifact
 const changeStore = require('./change-store.cjs')
 const { pluginRoots } = require('./plugin-catalog.cjs')
 const writing = tool => ['write', 'edit', 'apply_patch', 'fuse_deliver'].includes(tool)
-const reading = tool => ['read', 'forge_audio_read', 'forge_video_read', 'grep', 'glob', 'find', 'web_search', 'ask', 'wait', 'todo', 'task', 'search', 'fetch', 'forge_workspace', 'fuse_dispatch', 'fuse_control', 'fuse_workers', 'fuse_cancel_worker'].includes(tool)
+const reading = tool => ['read', 'forge_audio_read', 'forge_video_read', 'video_read', 'grep', 'glob', 'find', 'web_search', 'ask', 'wait', 'todo', 'task', 'search', 'fetch', 'forge_workspace', 'fuse_dispatch', 'fuse_control', 'fuse_workers', 'fuse_cancel_worker'].includes(tool)
 const timestampMs = t => Number(t) || Date.parse(t) || Date.now()
 const cleanTitle = message => {
   const content = typeof message.content === 'string' ? message.content : message.content?.find?.(block => block.type === 'text')?.text
@@ -210,7 +210,7 @@ module.exports = function changes({ dataDir, broadcast, call, fuseParent }) {
     }
     if (!['assistant', 'toolResult'].includes(role) || message.isError || reading(toolName)) return false
     // Legacy names apply only to recorded messages, never to the live read-only allowlist.
-    if (['forge_chat', 'orbit_chat', 'orbit_workspace'].includes(toolName)) return false
+    if (['forge_chat', 'forge_schedule', 'orbit_chat', 'orbit_workspace'].includes(toolName)) return false
     const source = role === 'assistant' ? '引用' : toolName || '工具'
     const args = state.args.get(toolCallId)
     if (toolCallId) state.args.delete(toolCallId)

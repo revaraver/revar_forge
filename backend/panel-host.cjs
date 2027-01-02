@@ -59,12 +59,13 @@ function run(panel){
 }
 module.exports=function({dataDir,call}){
   const {sidecars:list}=require('./sidecars.cjs')({dataDir,call});
-  const opened=new Map(),trustFile=path.join(dataDir,'trusted-panels.json');
+  const opened=new Map(),windows=new Map(),trustFile=path.join(dataDir,'trusted-panels.json');
+  const trusted=()=>fs.existsSync(trustFile)?JSON.parse(fs.readFileSync(trustFile,'utf8')):{};
   let guest;
-  async function trust(w,entry){
+  async function trust(w,entry,allowPrompt){
     const key=fingerprint(entry);
-    const trusted=()=>fs.existsSync(trustFile)?JSON.parse(fs.readFileSync(trustFile,'utf8')):{};
     if(trusted()[entry.file]===key)return key;
+    if(!allowPrompt)throw Error('此插件版本未经信任，请手动重新打开');
     const {response}=await dialog.showMessageBox(w,{type:'question',message:`信任「${entry.title}」并打开面板？`,
       detail:`此插件将在本机运行 Node.js，可读写文件和启动程序。入口更新后会再次询问。\n${entry.file}`,
       buttons:['取消','信任并打开'],defaultId:0,cancelId:0});
@@ -84,10 +85,11 @@ module.exports=function({dataDir,call}){
         const body=await req.text();
         if(body)Object.assign(data,req.headers.get('content-type')?.includes('form-urlencoded')?Object.fromEntries(new URLSearchParams(body)):JSON.parse(body));
       }
+      if(opened.get(url.hostname)!==panel)return failure('面板已关闭',403);
       if(panel.entry.pluginId==='local-comfyui'&&['/api/free-vram','/api/start-comfy','/api/action'].includes(path)){
         const free=path==='/api/free-vram'||data.action==='free';
         const {response}=await dialog.showMessageBox(panel.w,{message:free?'卸载 ComfyUI 模型并释放显存？':'启动 ComfyUI 服务？',buttons:['取消','确定'],defaultId:1,cancelId:0});
-        if(!response||panel.stopped)return failure('操作已取消',403);
+        if(!response||opened.get(url.hostname)!==panel)return failure('操作已取消',403);
       }
       if(panel.entry.pluginId==='local-comfyui'&&panel.entry.sidecarId==='comfy_monitor'&&path==='/api/node-editor'&&method==='POST'){
         panel.w.webContents.send('forge-event',{type:'navigate',tab:{kind:'browser',url:'http://127.0.0.1:'+comfyPort()}});
@@ -111,30 +113,105 @@ module.exports=function({dataDir,call}){
   }
   function stop(w,handle){
     const panel=opened.get(handle);
-    if(!panel||panel.w!==w)return;
-    opened.delete(handle);panel.stopped=true;
-    w.removeListener('closed',panel.close);
-    if(!w.isDestroyed())w.webContents.removeListener('did-start-navigation',panel.navigate);
-    panel.proc?.kill();
+    if(panel?.w===w)panel.close();
+  }
+  function watch(w){
+    if(windows.has(w))return windows.get(w);
+    const state={panels:new Set()};
+    windows.set(w,state);
+    function release(){
+      clearTimeout(state.timer);state.timer=null;
+      state.pending=false;
+      for(const panel of state.panels)panel.close();
+    }
+    w.once('closed',()=>{release();windows.delete(w)});
+    w.webContents.on('did-start-navigation',(_event,_url,inPlace,main)=>{
+      if(!main||inPlace)return;
+      if(state.automatic)state.automatic=false;
+      else release();
+    });
+    w.webContents.on('did-navigate',()=>{state.automatic=state.pending=false});
+    return state;
+  }
+  // Revoke the old document's handles immediately, even for a same-window reload.
+  // The next committed document must pass discovery and trust checks again.
+  function recover(oldWin,newWin=oldWin){
+    const old=windows.get(oldWin);
+    if(!old?.panels.size)return;
+    const next=watch(newWin);
+    clearTimeout(old.timer);
+    if(old!==next)old.retired=true;
+    for(const panel of old.panels){
+      opened.delete(panel.handle);panel.handle=null;
+      panel.w=newWin;next.panels.add(panel);
+    }
+    if(old!==next)old.panels.clear();
+    next.automatic=next.pending=true;
+    next.timer=setTimeout(()=>{
+      next.timer=null;
+      for(const panel of next.panels)if(!panel.handle)panel.close();
+    },60000);
+    next.timer.unref();
+  }
+  function createPanel(w,entry,sid,cwd,identity,key,unchanged){
+    const panel={w,entry,sid,cwd,dataDir,identity,key};
+    panel.close=()=>{
+      opened.delete(panel.handle);panel.stopped=true;
+      windows.get(panel.w).panels.delete(panel);
+      panel.proc?.kill();
+    };
+    let restarted=false;
+    panel.exited=async error=>{
+      if(panel.handle&&entry.restart&&!restarted&&!panel.w.isDestroyed()){
+        restarted=true;
+        try{
+          if(unchanged()){
+            panel.ready=run(panel);await panel.ready;
+            if(panel.handle&&!panel.stopped)panel.w.webContents.send('forge-event',{type:'panelRestart',handle:panel.handle});
+            return;
+          }
+        }catch(e){error=e}
+      }
+      if(panel.stopped)return;
+      panel.close();
+      if(panel.handle&&!panel.w.isDestroyed())panel.w.webContents.send('forge-event',{type:'panelExit',handle:panel.handle,error:error.message});
+    };
+    windows.get(w).panels.add(panel);
+    return panel;
   }
   async function start(w,p){
+    if(w.isDestroyed())throw Error('窗口已关闭');
+    const state=watch(w),recovery=state.timer;
+    if(state.pending||state.retired)throw Error('窗口正在恢复');
     const find=()=>list({id:p.id,sid:p.sid,cwd:p.cwd,projectId:p.projectId}).find(x=>x.enabled&&x.dynamic&&x.pluginId===p.pluginId&&x.sidecarId===p.sidecarId);
     const entry=find();
     if(!entry)throw Error('请在插件管理中启用此面板');
     const view=entry.views.find(v=>v.path===(p.page||entry.views[0].path));
     if(!view)throw Error('插件未声明此视图');
-    const key=await trust(w,entry);
+    const cwd=p.cwd||'',sid=p.sid||p.id;
+    const identify=item=>JSON.stringify([p.id,sid,cwd,p.projectId,p.linkedSession,item.pluginId,item.sidecarId,
+      item.sourcePath,item.file,item.paths,item.restart,!!item.tools,view.path]);
+    const identity=identify(entry),automatic=recovery&&p.manual!==true;
+    const key=await trust(w,entry,!automatic);
     const unchanged=()=>{
       const current=find();
-      return current?.file===entry.file&&JSON.stringify(current.paths)===JSON.stringify(entry.paths)&&fingerprint(current)===key;
+      return current&&identify(current)===identity&&current.views.some(v=>v.path===view.path)&&
+        fingerprint(current)===key&&trusted()[current.file]===key;
     };
-    if(w.isDestroyed()||!unchanged())throw Error('面板配置已变更');
+    if(w.isDestroyed()||state.retired||state.timer!==recovery||!unchanged())throw Error('面板配置已变更');
+    let panel;
+    if(recovery){
+      for(const candidate of state.panels){
+        if(!candidate.handle&&candidate.identity===identity&&candidate.key===key){panel=candidate;break}
+      }
+      if(!panel&&automatic)throw Error('没有可恢复的同配置面板，请手动重新打开');
+    }
     if(!guest){
       guest=session.fromPartition(partition);
       guest.setPermissionCheckHandler(()=>false);guest.setPermissionRequestHandler((_,__,answer)=>answer(false));
       guest.on('will-download',event=>event.preventDefault());guest.protocol.handle(scheme,serve);
     }
-    const handle=randomUUID(),cwd=p.cwd||'',sid=p.sid||p.id;
+    const handle=randomUUID();
     const url=new URL(`${scheme}://${handle}${view.path}`);
     const workspace=entry.paths.work||cwd;
     url.searchParams.set('conversationId',sid);url.searchParams.set('workspace',workspace);
@@ -145,26 +222,21 @@ module.exports=function({dataDir,call}){
       url.searchParams.set('monitor','1');
       if(typeof p.linkedSession==='string'&&/^[\w.-]{1,160}$/.test(p.linkedSession))url.searchParams.set('selectedSession',p.linkedSession);
     }
-    const panel={w,entry,sid,cwd,dataDir,handle,url:url.href,close:()=>stop(w,handle),navigate:(_e,_url,inPlace,main)=>{if(main&&!inPlace)stop(w,handle)}};
-    opened.set(handle,panel);w.once('closed',panel.close);w.webContents.on('did-start-navigation',panel.navigate);
-    let restarted=false;
-    panel.exited=async error=>{
-      if(entry.restart&&!restarted&&!w.isDestroyed()){
-        restarted=true;
-        try{
-          if(unchanged()){await run(panel);if(!panel.stopped)w.webContents.send('forge-event',{type:'panelRestart',handle});return}
-        }catch(e){error=e}
-      }
-      panel.close();if(!w.isDestroyed())w.webContents.send('forge-event',{type:'panelExit',handle,error:error.message});
-    };
-    try{await run(panel)}catch(e){panel.close();throw e}
+    panel??=createPanel(w,entry,sid,cwd,identity,key,unchanged);
+    panel.handle=handle;panel.url=url.href;
+    opened.set(handle,panel);
+    try{panel.ready??=run(panel);await panel.ready}
+    catch(e){if(!panel.stopped)panel.close();throw e}
+    if(panel.stopped||panel.handle!==handle)throw Error('面板已关闭或交接');
     return {handle,partition,url:url.href,paths:entry.paths};
   }
-  app.on('before-quit',()=>{for(const panel of opened.values())panel.close()});
+  app.on('before-quit',()=>{for(const {panels} of windows.values())for(const panel of panels)panel.close()});
   function inUse(dir){
-    return typeof dir==='string'&&path.isAbsolute(dir)&&[...opened.values()].some(panel=>!path.relative(dir,panel.entry.sourcePath));
+    if(typeof dir!=='string'||!path.isAbsolute(dir))return false;
+    for(const {panels} of windows.values())for(const panel of panels)if(!path.relative(dir,panel.entry.sourcePath))return true;
+    return false;
   }
-  return {list,start,stop,inUse,isGuest:wc=>!!guest&&wc.session===guest,accepts(w,params){
+  return {list,start,stop,recover,inUse,isGuest:wc=>!!guest&&wc.session===guest,accepts(w,params){
     if(params.partition!==partition||!params.src.startsWith(scheme+'://'))return false;
     const panel=opened.get(new URL(params.src).hostname);
     return panel?.w===w&&panel.url===params.src;

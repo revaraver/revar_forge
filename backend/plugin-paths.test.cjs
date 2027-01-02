@@ -18,7 +18,7 @@ function plugin(dir, panel) {
   if (panel) write(join(dir, 'sidecars', panel, 'sidecar.json'), { has_web_ui: true, command: 'node', args: ['./main.mjs'] })
   return dir
 }
-function fixture(t) {
+function fixture(t, initialLocal) {
   const root = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), 'forge plugin-')))
   // The panel child may still be releasing its working directory on Windows.
   t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 8 }))
@@ -40,6 +40,7 @@ function fixture(t) {
     'forge-plugins.mjs','panel-host.cjs','sidecars.cjs','monitor-library.cjs','panel-worker.mjs','mcp-services.cjs']) {
     fs.copyFileSync(join(__dirname, name), join(backend, name))
   }
+  if (initialLocal) write(localFile,initialLocal(root))
   const ctx = { dataDir, broadcast() {} }
   const service = require(join(backend, 'plugins.cjs'))
   const scopes = require(join(backend, 'scopes.cjs'))(ctx)
@@ -148,6 +149,24 @@ test('reload without cwd requires the live session to belong to the requested pr
   assert.deepEqual(released, ['worker'])
 })
 
+test('本机预设可覆盖、清空和恢复，不会随其他设置写入个人作用域', t => {
+  const defaults = root => ({modelDirs:[{name:'本机库',path:join(root,'weights')}]})
+  const { launch, scopes, dataDir, root } = fixture(t,defaults)
+  const preset = defaults(root).modelDirs
+  const custom = [{name:'新模型',path:join(root,'other')}]
+  const save = modelDirs => scopes.scopeUpdate({scope:'global',patch:{modelDirs}})
+  assert.equal(scopes.scopeGet().modelDirsDefault,true)
+  assert.equal(launch().env.FORGE_MODEL_DIR,preset[0].path)
+  assert.equal(JSON.parse(fs.readFileSync(join(dataDir,'scopes.json'),'utf8')).global.modelDirs,undefined)
+  assert(!save(custom).modelDirsDefault)
+  assert.equal(launch().env.FORGE_MODEL_DIR,custom[0].path)
+  assert.deepEqual(save([]).config.modelDirs,[])
+  assert.equal(launch().env.FORGE_MODEL_DIR,undefined)
+  assert.deepEqual(scopes.scopePreview({scope:'global',patch:{modelDirs:null}}).after.modelDirs,preset)
+  assert.deepEqual(save(null).global.modelDirs,preset)
+  assert.equal(launch().env.FORGE_MODEL_DIR,preset[0].path)
+})
+
 test('scripts inherit effective directories without enabling a plugin or creating its output folders', t => {
   const { launch, paths } = fixture(t)
   const { env } = launch()
@@ -157,6 +176,36 @@ test('scripts inherit effective directories without enabling a plugin or creatin
   assert.deepEqual(read(env), [paths.work, paths.image, paths.video, paths.audio])
   assert.deepEqual(read(launch({config:{pluginDirs:{work:paths.work}}}).env), [paths.work, null, null, null])
   for (const dir of Object.values(paths)) assert.equal(fs.existsSync(dir), false)
+})
+
+test('模型目录整组继承，首项决定新下载位置，空列表和还原不泄露其他作用域的路径', t => {
+  const { launch, scopes, id, parent, set, root } = fixture(t)
+  const fast = { name:'高速盘', path:join(root,'模型 A') }, archive = { name:'旧模型', path:join(root,'模型 B') }
+  const read = () => launch().env
+  const session = modelDirs => scopes.scopeUpdate({scope:'session',id,patch:{modelDirs}})
+  scopes.scopeUpdate({scope:'global',patch:{modelDirs:[fast,archive]}})
+  assert.equal(read().FORGE_MODEL_DIR,fast.path)
+  assert.deepEqual(JSON.parse(read().FORGE_MODEL_DIRS),[fast,archive])
+  set(parent,{modelDirs:[archive,fast]})
+  assert.equal(read().FORGE_MODEL_DIR,archive.path)
+  session([fast])
+  assert.deepEqual(JSON.parse(read().FORGE_MODEL_DIRS),[fast])
+  for (const invalid of ['models','C:models','',fast.path+'\nother']) {
+    assert.throws(()=>session([{name:'错误',path:invalid}]),/配置值无效/)
+  }
+  assert.throws(()=>session([fast,{...archive,path:fast.path+sep}]),/重复/)
+  assert.throws(()=>session([fast,{...archive,name:fast.name}]),/重复/)
+  assert.throws(()=>session([{...fast,name:' '}]),/配置值无效/)
+  assert.equal(read().FORGE_MODEL_DIR,fast.path)
+  session([])
+  const clean = execFileSync(process.execPath,['-p','JSON.stringify([process.env.FORGE_MODEL_DIR,process.env.FORGE_MODEL_DIRS])'],
+    {env:{FORGE_MODEL_DIR:'old',FORGE_MODEL_DIRS:'old',...read()},encoding:'utf8',windowsHide:true})
+  assert.deepEqual(JSON.parse(clean),[null,null])
+  session(null)
+  assert.equal(read().FORGE_MODEL_DIR,archive.path)
+  set(parent,{modelDirs:null})
+  assert.equal(read().FORGE_MODEL_DIR,fast.path)
+  for (const item of [fast,archive]) assert(!fs.existsSync(item.path))
 })
 
 test('stdio runs relative scripts in the selected work directory and preserves explicit cwd, HTTP and secret references', t => {
@@ -336,6 +385,8 @@ for (const source of ['installed','import']) test(`a real ${source} panel child 
   write(join(dir, 'sidecars', 'preview', 'main.mjs'), `
     import { SidecarApp } from 'sidecar_sdk'
     const app = new SidecarApp()
+    let calls = 0
+    app.api('/count', () => ++calls)
     app.page('/', () => ({ cwd: process.cwd(), ...Object.fromEntries(Object.entries(process.env)
       .filter(([k]) => /^(FORGE_|COMFY_|ANTIGRAVITY_)/.test(k))) }))
     app.run()
@@ -356,7 +407,13 @@ for (const source of ['installed','import']) test(`a real ${source} panel child 
     exports.app = { on(){} }
   `)
   const host = require(join(backend, 'panel-host.cjs'))({ dataDir })
-  const w = Object.assign(new EventEmitter(), { webContents: new EventEmitter(), isDestroyed: () => false })
+  const makeWindow = () => Object.assign(new EventEmitter(), { webContents: new EventEmitter(), isDestroyed: () => false })
+  const w = makeWindow(), popup = makeWindow()
+  const navigate = win => {
+    win.webContents.emit('did-start-navigation', {}, 'file:///index.html', false, true)
+    win.webContents.emit('did-navigate')
+  }
+  const count = async panel => (await require(electron).serve(new Request(new URL('/count',panel.url)))).json()
   const before = process.cwd()
   assert.equal(host.inUse(dir), false)
   const opened = await host.start(w, target)
@@ -373,7 +430,62 @@ for (const source of ['installed','import']) test(`a real ${source} panel child 
     assert.deepEqual(await response.json(), { ...expected(paths), cwd: paths.work, FORGE_WORKSPACE: cwd,
       FORGE_SESSION_ID: id, COMFY_SESSION_ID: id, FORGE_PANEL: 'demo/preview' })
     assert.equal(process.cwd(), before)
-  } finally { host.stop(w, opened.handle) }
+    assert.equal(await count(opened), 1)
+    const other = await host.start(popup,target)
+    const prompt = t.mock.method(require(electron).dialog,'showMessageBox')
+    host.recover(w)
+    host.stop(w, opened.handle)
+    assert.equal((await require(electron).serve(new Request(url))).status, 403)
+    await assert.rejects(host.start(w,target), /窗口正在恢复/)
+    navigate(w)
+    const resumed = await host.start(w,target)
+    assert.notEqual(resumed.handle,opened.handle)
+    host.stop(w, opened.handle)
+    host.stop(popup, resumed.handle)
+    assert.equal(await count(resumed), 2)
+    assert.equal(await count(other), 1)
+    assert.equal(host.accepts(w,{partition:resumed.partition,src:resumed.url}),true)
+    assert.equal(host.accepts(popup,{partition:resumed.partition,src:resumed.url}),false)
+    navigate(w)
+    assert.equal((await require(electron).serve(new Request(resumed.url))).status, 403)
+
+    host.recover(popup)
+    navigate(popup)
+    host.recover(popup,w)
+    popup.emit('closed')
+    navigate(w)
+    assert.equal(host.inUse(dir),true)
+    await assert.rejects(host.start(w,{...target,id:'different'}), /没有可恢复/)
+    const panelDir = join(dir,'sidecars','preview'), file = join(panelDir,'main.mjs')
+    const manifest = join(panelDir,'sidecar.json'), original = fs.readFileSync(file,'utf8')
+    write(manifest,{has_web_ui:true,command:'node',args:['./main.mjs'],ui_config:{views:[{path:'/'},{path:'/other'}]}})
+    await assert.rejects(host.start(w,{...target,page:'/other'}), /没有可恢复/)
+    set(leaf,{plugins:{demo:{path:dir,panel:false}}})
+    await assert.rejects(host.start(w,target), /启用此面板/)
+    set(leaf,{plugins:{demo:{path:dir,panel:true}}})
+    const trustFile = join(dataDir,'trusted-panels.json'), trust = fs.readFileSync(trustFile,'utf8')
+    write(file,original+'\n')
+    await assert.rejects(host.start(w,target), /未经信任/)
+    // Trust granted to the new code elsewhere cannot replace a retained worker.
+    const [entry] = sidecars(target)
+    const hash = require('node:crypto').createHash('sha256').update(entry.file).update(JSON.stringify(entry.args)).update(fs.readFileSync(file))
+    write(trustFile,{[entry.file]:hash.digest('hex')})
+    await assert.rejects(host.start(w,target), /没有可恢复/)
+    write(file,original)
+    write(trustFile,{})
+    await assert.rejects(host.start(w,target), /未经信任/)
+    write(trustFile,trust)
+    assert.equal(prompt.mock.callCount(),0)
+    const moved = await host.start(w,target)
+    host.stop(w,other.handle)
+    assert.equal(await count(moved),2)
+    t.mock.timers.enable({apis:['setTimeout']})
+    host.recover(w)
+    navigate(w)
+    t.mock.timers.tick(60000)
+    t.mock.timers.reset()
+    assert.equal(host.inUse(dir),false)
+  } finally { w.emit('closed'); popup.emit('closed') }
   assert.equal(host.inUse(dir), false)
 })
 

@@ -69,12 +69,29 @@ test('独立管道早到和晚到均绑定同一次压缩，旧会话和相邻�
   const start=()=>api.observe({type:'rpc',id,frame:{type:'manual_compaction_start'}})
   const finish=firstKeptEntryId=>api.observe({type:'rpc',id,frame:{type:'manual_compaction_end',result:{summary:'相同摘要',firstKeptEntryId,tokensAfter:123}}})
   const attach=(entryId,firstKeptEntryId,session=sid)=>api.recordContext(id,{type:'compactionIdentity',sid:session,entryId,firstKeptEntryId})
+  attach('early','before');start();finish('before')
   start();attach('one','left');finish('left')
   start();finish('right');attach('wrong','right','old');attach('one','left');attach('two','right')
   await api.compactions({sid,id,readonly:true})
   const {rows}=await require('./compactions.cjs')({dataDir,broadcast(){}}).compactions({sid,id,readonly:true})
-  assert.deepEqual(rows.map(r=>[r.firstKeptEntryId,r.nativeEntryId]),[['left','one'],['right','two']])
-  assert.equal(events.at(-1).record.id,rows[1].id)
+  assert.deepEqual(rows.map(r=>[r.firstKeptEntryId,r.nativeEntryId]),[['before','early'],['left','one'],['right','two']])
+  assert.equal(events.at(-1).record.id,rows[2].id)
+})
+
+test('压缩开始前的标识不串到其他保留边界或取消后的下一次压缩',async t=>{
+  const api=require('./compactions.cjs')({dataDir:temporary(t),broadcast(){}})
+  const id='view',sid='early-session'
+  api.observe({type:'worker',id,sid})
+  const attach=entryId=>api.recordContext(id,{type:'compactionIdentity',sid,entryId,firstKeptEntryId:'early'})
+  const finish=firstKeptEntryId=>{
+    api.observe({type:'rpc',id,frame:{type:'auto_compaction_start'}})
+    const result=firstKeptEntryId && {firstKeptEntryId,tokensAfter:50}
+    api.observe({type:'rpc',id,frame:{type:'auto_compaction_end',result,aborted:!result}})
+  }
+  attach('mismatch');finish('other')
+  attach('cancelled');finish();finish('early')
+  const {rows}=await api.compactions({id,sid,readonly:true})
+  assert.deepEqual(rows.map(r=>[r.status,r.nativeEntryId]),[['done',undefined],['cancelled',undefined],['done',undefined]])
 })
 
 test('工作区只接受本会话确认的项目内文件和允许的面板，返回值不含文件内容',async t => {

@@ -78,7 +78,8 @@ export function useToolPanel({session,pop,readonly},panels,open){
 export function Sidecar({session,sid,tab,visible}){
   const [attempt,retry]=useState(0),[host,set]=useState(null),[error,fail]=useState('')
   const {id,cwd}=session,{pluginId,sidecarId,page,linkedSession}=tab
-  const view=useRef(null)
+  const view=useRef(null),lastAttempt=useRef(0)
+  const loadingScope=session.config===null
   const sourcePath=session.config?.plugins?.[pluginId]?.path
   const monitor=pluginId==='local-comfyui'&&sidecarId==='comfy_monitor'
   const projectName=monitor&&session.projectPath?.at(-1)
@@ -86,8 +87,16 @@ export function Sidecar({session,sid,tab,visible}){
   useEffect(()=>{
     let alive=true,handle
     set(null);fail('')
-    const stop=()=>api.call('panelStop',{handle}).catch(e=>console.warn(e.message))
-    api.call('panelStart',{id,sid,cwd,pluginId,sidecarId,page,linkedSession}).then(result=>{
+    // Wait for the source path before claiming a worker. A second mount would stop it.
+    if(loadingScope)return
+    const manual=attempt!==lastAttempt.current
+    lastAttempt.current=attempt
+    const stop=()=>{
+      // The window boundary commits before passive cleanups, ahead of recovery IPC.
+      if(document.querySelector('#root > [data-forge-window-fault="react"]'))return
+      api.call('panelStop',{handle}).catch(()=>console.warn('停止面板失败'))
+    }
+    api.call('panelStart',{id,sid,cwd,pluginId,sidecarId,page,linkedSession,manual}).then(result=>{
       handle=result.handle
       if(!alive)stop();else set(result)
     },e=>{if(alive)fail(e.message)})
@@ -97,7 +106,7 @@ export function Sidecar({session,sid,tab,visible}){
       if(e.type==='panelRestart')view.current?.reload()
     })
     return ()=>{alive=false;off();if(handle)stop()}
-  },[id,cwd,sid,pluginId,sidecarId,page,linkedSession,sourcePath,attempt])
+  },[id,cwd,sid,pluginId,sidecarId,page,linkedSession,sourcePath,loadingScope,attempt])
   useLayoutEffect(()=>{
     const wc=view.current,root=document.documentElement
     if(!wc)return

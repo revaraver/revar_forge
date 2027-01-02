@@ -6,7 +6,7 @@ revar_forge 是一款 Windows x64 桌面工作台，内置基于 [Oh My Pi](http
 
 ## 安装与更新
 
-**v0.5.0 是新的完整包基线。** 首次使用这一系列时，请从 GitHub Releases 的 Assets 下载 `revar_forge-v0.5.0-windows-x64.zip`，核对发布页列出的 SHA-256。GitHub 自动生成的 Source code 压缩包只含源码。
+**v0.6.0 已提供完整包和从 v0.5.0 升级的增量包。** 已安装 v0.5.0 的用户可在「设置 → 关于」检查 Stable 更新。首次安装或仍使用 v0.4 系列及更早版本时，请从 GitHub Releases 的 Assets 下载 `revar_forge-v0.6.0-windows-x64.zip`，核对发布页列出的 SHA-256。GitHub 自动生成的 Source code 压缩包只含源码。
 
 1. 已有安装时，先选择「全部退出」，等后台和命令行退出，备份完整的 `revar_forge-data/`。将旧程序目录移到一旁，保留原数据目录。
 2. 将 ZIP 完整解压到当前用户可写的位置。让新的 `revar_forge/` 与 `revar_forge-data/` 同级，切勿只替换 EXE。首次启动会创建缺少的数据目录。
@@ -56,6 +56,8 @@ Stable 和 Nightly 均不捆绑外部插件。在「设置 → 配置与插件 �
 3. 「引用原目录」直接使用来源文件，「安装独立副本」将文件复制到用户数据目录。确认来源可信后，按需启用面板和 AI 工具。移除仓库记录会保留文件和已安装的插件。
 
 在「OMP 扩展与技能」查看已安装的扩展和技能。新装的扩展在下次启动会话进程时加载。
+
+在「设置 → 插件目录 → 模型与权重目录」添加本地模型库，选择新下载的默认位置。其他目录供 AI 查找已有权重。项目和会话可单独设置整组目录，修改后重载对应会话生效。移除目录会保留磁盘文件。此设置不会迁移正在下载的文件或改写 ComfyUI 配置。可选的本机预设来自 `forge.local.json` 的 `modelDirs` 数组，每项填写 `name` 和绝对路径 `path`，首项为默认目录。全局清空列表后不使用预设，恢复默认后重新使用。
 
 Forge 内置第三方 Responses 接口的 GPT-6.2 至 GPT-9 系列提示词兼容。GPT-6.3 Astra 可按需读取本机视频片段。网关未声明音频输入时，中转通道只回传画面。若 Magpie 使用自定义模型名，可在 `revar_forge-data/magpie-model-compat.json` 写入 `{"aliases":{"relay/turbo":"gpt-6.3-astra"}}`，用实际模型 ID 替换 `relay/turbo`，重启会话进程后生效。动态路由组的最终上游由网关决定，需按每次路由转换提示词时可在网关使用 `magpie-model-compat`。
 

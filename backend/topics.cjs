@@ -413,7 +413,7 @@ function createTopics({ dataDir, broadcast }) {
     return { text: lines.join('\n'), version, groupId: id }
   }
 
-  function run(p, actorSid) {
+  function run(p, actorSid, requestedMember) {
     const actor = actorSid === undefined ? undefined : key(actorSid)
     switch (p.op) {
       case 'list':
@@ -445,7 +445,7 @@ function createTopics({ dataDir, broadcast }) {
       }
       case 'resolve':
         if (!actor || !open()) throw Error('当前会话尚未入组')
-        return transaction(false, () => resolveTarget(sql,resolve(p,actor),actor,p))
+        return transaction(false, () => resolveTarget(sql,resolve(p,actor),actor,p,false,requestedMember))
       case 'permissions': case 'grant': case 'revoke': case 'respond':
       case 'create': case 'add': case 'edit': case 'member': case 'detach': case 'remove': case 'disband':
       case 'work': case 'note': case 'deleteNote':
@@ -472,14 +472,14 @@ function createTopics({ dataDir, broadcast }) {
 
   // Check at admission and again immediately before enqueueing. Only the latter
   // consumes a single-use grant. This is internal, not a user-selectable topic op.
-  function authorize(sid, target, intent, groupId, consume = false) {
+  function authorize(sid, target, intent, groupId, consume = false, requestedMember) {
     const caller = access(sid)
     if (groupId === undefined && (!caller.grouped || access(target).groupId !== caller.groupId)) {
       if (!caller.write) throw Error('工程只读时只能调度授权的本组成员')
       return
     }
     if (!open()) throw Error('话题组已变更')
-    const result = transaction(consume, () => resolveTarget(sql,resolve({groupId},sid),sid,{sid:target,intent},consume))
+    const result = transaction(consume, () => resolveTarget(sql,resolve({groupId},sid),sid,{sid:target,intent},consume,requestedMember))
     if (result.consumed) broadcast?.({ type:'topicsChanged' })
     return result.groupId
   }

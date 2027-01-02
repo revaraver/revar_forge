@@ -232,6 +232,9 @@ test('Forge independent packages', {skip: !Object.keys(names).length && 'No opti
       }
       if (pathname === '/internal/logs/raw') return Response.json({ entries: [{ m: 'ready\n' }] })
       if (pathname === '/queue') return Response.json({ queue_running: [prompt], queue_pending: [other] })
+      if (pathname === '/history/failing') return Response.json({ failing: {
+        ...history.job, prompt: [3, 'failing', {}, { forge_session: scope }]
+      } })
       if (pathname.startsWith('/history')) return Response.json(history)
       if (pathname === '/view') {
         const name = searchParams.get('filename')
@@ -257,8 +260,10 @@ test('Forge independent packages', {skip: !Object.keys(names).length && 'No opti
     }
     const day = dirname(files[0].path)
     assert.match(require('node:path').basename(day), /^\d{4}-\d{2}-\d{2}$/)
-    const [error] = run('comfy', [save('job')], { FAIL_DOWNLOAD: '1' }, serviceMock)
+    const [again, error] = run('comfy', [save('job'), save('failing')], { FAIL_DOWNLOAD: '1' }, serviceMock)
+    assert.deepEqual(value(again).files, files)
     assert.equal(error.result.isError, true)
+    assert.match(error.result.content[0].text, /HTTP 500/)
     for (const file of files) assert.equal(fs.readdirSync(dirs[file.kind]).length, 1)
     assert.deepEqual(fs.readdirSync(day), [require('node:path').basename(files[0].path)])
     assert.equal(fs.readFileSync(files[0].path, 'utf8'), 'a.png')

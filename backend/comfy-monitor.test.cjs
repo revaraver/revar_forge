@@ -7,14 +7,15 @@ const os = require('node:os')
 const { fork } = require('node:child_process')
 const { once } = require('node:events')
 const { pathToFileURL } = require('node:url')
-const test = fs.existsSync(path.resolve(__dirname, '../plugins/local-comfyui')) ? nodeTest : nodeTest.skip
+const plugin = path.resolve(process.env.TEST_PLUGIN || path.join(__dirname, '../plugins/local-comfyui'))
+const test = process.env.TEST_PLUGIN || fs.existsSync(plugin) ? nodeTest : nodeTest.skip
 
 test('本地配置只识别守卫端口的指定后台进程，启动脚本限定在安装目录', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-comfy-settings-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   t.mock.property(process, 'env', { ...process.env, FORGE_COMFY_GUARD: '1' })
   const module = path.join(root, 'local.mjs')
-  fs.copyFileSync(path.resolve(__dirname, '../plugins/local-comfyui/local.mjs'), module)
+  fs.copyFileSync(path.join(plugin, 'local.mjs'), module)
   fs.mkdirSync(path.join(root, 'sidecars'))
   const settings = path.join(root, 'sidecars/comfy.local')
   fs.writeFileSync(settings, JSON.stringify({ backgroundProcess: 'worker.exe', launchScript: 'custom.cmd' }))
@@ -36,7 +37,6 @@ test('本地配置只识别守卫端口的指定后台进程，启动脚本限�
 test('合并包离线显示会话历史，切换项目后不能再访问上一会话的媒体', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-comfy-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 6 }))
-  const plugin = path.resolve(__dirname, '../plugins/local-comfyui')
   const panel = path.join(plugin, 'sidecars/comfy_monitor/main.mjs')
   assert.equal(require(path.join(plugin, 'plugin.json')).name, 'local-comfyui')
   assert.deepEqual(Object.keys(require(path.join(plugin, 'mcp.json')).mcpServers), ['comfy'])
@@ -58,7 +58,7 @@ test('合并包离线显示会话历史，切换项目后不能再访问上一�
       done(fs.existsSync('fail-opus') ? Error('unavailable') : null)
     }
     cp.spawn = (file, args, options) => {
-      record(file, args, options.windowsHide)
+      record(file, args, options.windowsHide, options.windowsVerbatimArguments)
       const child = new (require('node:events').EventEmitter)()
       child.unref = () => {}
       process.nextTick(() => child.emit('spawn'))
@@ -70,7 +70,7 @@ test('合并包离线显示会话历史，切换项目后不能再访问上一�
   for (const id of ['a','b']) {
     const workspace = path.join(root, id)
     fs.mkdirSync(workspace)
-    fs.writeFileSync(path.join(workspace, id === 'a' ? '测试 1.png' : 'b.png'), id)
+    fs.writeFileSync(path.join(workspace, id === 'a' ? '测试 1, #2.png' : 'b.png'), id)
     const row = { session_id: id, workspace, gallery_dirs: [workspace], policy_overrides: { model: id } }
     fs.writeFileSync(path.join(data, 'sessions', id + '.json'), JSON.stringify(row))
     fs.appendFileSync(path.join(data, 'history.jsonl'), JSON.stringify({ ...row, prompt_id: id, status: 'success' }) + '\n')
@@ -121,10 +121,10 @@ test('合并包离线显示会话历史，切换项目后不能再访问上一�
     assert.deepEqual(second.gallery.items.map(item => item.name), ['b.png'])
     assert.equal((await get('/api/media', { path: image })).status, 404)
     assert.equal((await open(image, 'dir')).status, 404)
-    const go = [opus, ['/acmd', 'Go', dir, 'NEWTAB=findexisting', 'TOFRONT']]
+    const go = [opus, ['/acmd', 'Go', file, 'OPENCONTAINER', 'NEWTAB=findexisting', 'TOFRONT']]
     const explorer = path.join(process.env.SystemRoot || '', 'explorer.exe')
     assert.deepEqual(fs.readFileSync(path.join(root, 'launch.jsonl'), 'utf8').trim().split('\n').map(JSON.parse),
-      [go, go, [explorer, [dir], false], [explorer, [file], true]])
+      [go, go, [explorer, [`/select,"${file}"`], false, true], [explorer, [file], true, false]])
     assert.equal((await state({ scope: 'all' })).gallery.total_count, 2)
     assert.equal((await state({ scope: 'session', sessionId: 'missing' })).gallery.total_count, 0)
 

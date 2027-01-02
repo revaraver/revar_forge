@@ -56,6 +56,15 @@ async function main() {
   async function model({messages,tools:catalog}) {
     if (!catalog?.length) return text('Offline title')
     const last = messages.at(-1), input = JSON.stringify(last.content)
+    const system = JSON.stringify(messages.filter(m=>['system','developer'].includes(m.role)))
+    assert.equal(system.split('<forge-environment>').length-1,1,'Missing or duplicate environment on wake')
+    if (last.role==='user' && (input.includes('复核参谋默认只读权限') || input.includes('核查航线规划的结论'))) {
+      assert(!system.includes('主动同时派给多个子代理'),'Read-only advisor received a dispatch instruction')
+      assert(system.includes('当前话题组成员对工程只读'))
+      assert(catalog.some(t=>t.function?.name==='forge_skill_status'),'Read-only advisor needs standalone skill lookup')
+    }
+    if (last.role==='user' && input.includes('保存已授权的试航结果'))
+      assert.equal(system.split('主动同时派给多个子代理').length-1,1,'Write override did not restore ordinary policy')
     if (route && last.role==='user') {
       // A silent notice may be batched with the real report in the last user message.
       if (input.includes(route.reply)) {
@@ -205,7 +214,7 @@ async function main() {
     assert.equal(receipt.status,'sent')
     await settled(target,delivered)
     assert.equal((await current()).grants.length,0)
-    await prompt(advisor,'再次通知航线规划',[send('spent','ALREADY_USED')])
+    await prompt(advisor,'检查刚才的单次授权是否已消耗',[send('spent','ALREADY_USED')])
     assert.match(result('spent',true),/无权|调度|指挥权/)
     assert.deepEqual((await contacts()).map(c=>[c.id,c.sourceId,c.ticket]),[[target,advisor,receipt.ticket]])
 

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { mathComponents, remarkMath } from './MarkdownMath.jsx'
+import { MermaidPre } from './MarkdownMermaid.jsx'
 import { Archive, ArrowLeft, ArrowUpRight, AudioLines, ChevronLeft, ChevronRight, Code2, Copy, File, FileText, FolderOpen, Image as ImageIcon, Images, MessageSquareText, Search, Video, X } from 'lucide-react'
 import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 
@@ -66,6 +67,7 @@ function Media({ row, detail }) {
   if (detail.pdf) return <Pdf encoded={detail.pdf}/>
   if (detail.ext === 'md' || detail.ext === 'markdown') return <article className="ch-markdown"><ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkMath]} components={{
     ...mathComponents,
+    pre: MermaidPre,
     a: ({ children }) => <span>{children}</span>, img: ({ alt }) => <span>{alt}</span>
   }}>{detail.text}</ReactMarkdown></article>
   return <pre className="ch-source">{detail.text}</pre>

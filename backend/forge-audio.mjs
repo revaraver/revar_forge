@@ -73,8 +73,13 @@ function projectResult(message,ctx) {
     const frames = metadata.output?.frames
     const audio = native && restoreAudio(ctx,native)
     let output = frames ? {frames} : native?.omitted || expired
-    if (audio) output = { ...frames && {frames},audio:{start_seconds:native.start_seconds,
-      audio_url:`data:${audio.mimeType};base64,${audio.data}`} }
+    if (audio) {
+      // FOMP's native tool ID pairs the wire call_id with the response item ID.
+      const batch = batches.get(ctx.sessionManager.getSessionId())
+      if (message.toolCallId) (batch.videoCalls ??= new Set()).add(message.toolCallId.split('|',1)[0])
+      output = { ...frames && {frames},audio:{start_seconds:native.start_seconds,
+        audio_url:`data:${audio.mimeType};base64,${audio.data}`} }
+    }
     next = {...message,providerMetadata:{...metadata,output}}
   }
   if (!Array.isArray(message.content)) return next
@@ -107,6 +112,19 @@ export function registerAudio(pi) {
       next[index] = projected
     }
     if (next) return {messages:next}
+  })
+  // Responses can reuse a serialized native output even after projectResult
+  // expired its audio. Keep cached frames, but only send audio for live calls.
+  pi.on('before_provider_request', ({payload},ctx)=>{
+    if (!ctx.model?.compat?.supportsVideoRead || !Array.isArray(payload?.input)) return
+    const live = batches.get(ctx.sessionManager.getSessionId())?.videoCalls
+    let input
+    for (const [index,item] of payload.input.entries()) {
+      if (item.type !== 'video_read_call_output' || !item.output?.audio || live?.has(item.call_id)) continue
+      input ??= payload.input.slice()
+      input[index] = {...item,output:item.output.frames ? {frames:item.output.frames} : expired}
+    }
+    if (input) return {...payload,input}
   })
   // Context can be projected more than once while preparing a single request.
   // The assistant response, not the first projection, consumes its input.

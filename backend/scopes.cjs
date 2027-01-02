@@ -23,6 +23,24 @@ const range = (min, max) => value => Number.isInteger(value) && value >= min && 
 const bool = value => typeof value === 'boolean'
 const font = value => string(200)(value) && value.trim() && !/[\n\r;{}]/.test(value)
 const folder = value => string(32767)(value) && (path.isAbsolute(value) || path.win32.isAbsolute(value))
+// A scope replaces the whole ordered list. Removing an override restores the
+// parent's default and search roots together, without retaining stale entries.
+function modelDirectories(dirs) {
+  if (!Array.isArray(dirs)) return false
+  const names = new Set(), paths = new Set()
+  for (const entry of dirs) {
+    if (!record(entry) || Object.keys(entry).length !== 2) return false
+    const { name, path: dir } = entry
+    if (!identifier(name) || name.length > 64 || !folder(dir) || dir !== dir.trim() || /[\x00-\x1f]/.test(dir)) return false
+    const win = process.platform === 'win32' || /^[a-z]:|^\\\\/i.test(dir)
+    if (win && (!/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(dir) || /[<>"|?*:]/.test(dir.replace(/^[a-z]:/i,'')))) return false
+    const label = name.toLowerCase(), key = projectKey(dir).toLowerCase()
+    if (names.has(label) || paths.has(key)) throw Error('模型目录名称或路径重复')
+    names.add(label)
+    paths.add(key)
+  }
+  return true
+}
 const flags = { '*': bool }
 const modelRoute = value => value === 'parent' || (typeof value === 'string' && /^[^@/\s\x00-\x1f][^/\s\x00-\x1f]{0,511}\/[^\s\x00-\x1f]{1,512}$/u.test(value))
 const thinkingLevel = oneOf(...require('./effort.mjs').selectors)
@@ -44,6 +62,7 @@ const schema = {
     keepRecentTokens: range(1, 10000000),
   },
   pluginDirs: { work: folder, image: folder, video: folder, audio: folder },
+  modelDirs: modelDirectories,
   plugins: { '*': { panel: bool, ai: bool, path: folder } }, mcp: flags, skills: flags, rules: flags, agents: flags,
 }
 const globalSchema = { ...schema, originalTurns: bool }
@@ -116,11 +135,31 @@ function membership(store, { id, projectId }) {
   return projectId === undefined ? id && store.members?.[sessionKey(id)] : projectId
 }
 function nodeKey(projectId) { return `project:${projectId}` }
-function layers(store, target) {
+// Installation defaults stay out of scopes.json. A saved empty list explicitly
+// disables them, while resetting the global override restores them.
+let defaultsRoot, localModels
+function modelDefaults(dataDir) {
+  const root = process.env.FORGE_PRIVATE_ROOT
+  if (!root || path.relative(path.join(root, 'data'),dataDir)) return
+  if (defaultsRoot !== root) {
+    defaultsRoot = root
+    localModels = undefined
+    try {
+      const dirs = require('./plugin-paths.cjs').localConfig().modelDirs
+      if (dirs !== undefined) {
+        if (!modelDirectories(dirs)) throw Error('需要有效的名称和绝对路径')
+        if (dirs.length) localModels = dirs
+      }
+    } catch (error) { console.warn('未加载 forge.local.json 的 modelDirs',error.message) }
+  }
+  return localModels
+}
+function layers(store, target, dataDir) {
   const { id, cwd } = target
   const projectId = membership(store, target)
   const nodes = ancestry(store, projectId)
-  const global = store.global
+  const preset = store.global.modelDirs === undefined && modelDefaults(dataDir)
+  const global = preset ? { ...store.global, modelDirs:preset } : store.global
   const projectLayers = nodes.length ? nodes.map(node => store.projects[nodeKey(node.id)] || {}) :
     [(cwd && store.projects[projectKey(cwd)]) || {}]
   const project = projectLayers[0]
@@ -128,7 +167,7 @@ function layers(store, target) {
   const parentConfig = merge(global, ancestorConfig)
   const projectConfig = merge(parentConfig, project)
   const session = (id && store.sessions[sessionKey(id)]) || {}
-  return { global, project, session, projectConfig, config: merge(projectConfig, session),
+  return { global, project, session, projectConfig, config: merge(projectConfig, session), ...(preset && { modelDirsDefault:true }),
     projectId, projectPath: nodes.map(n => n.name).reverse(), projectLayers, parentConfig, ancestorConfig }
 }
 function treeSnapshot(store) {
@@ -218,8 +257,8 @@ function editTree(store, {action, projectId, name, parentId, expectedParentId, c
   }
   return key
 }
-function snapshot(store, target) {
-  return { ...layers(store, target), templates: [...store.templates, ...defaults] }
+function snapshot(store, target, dataDir) {
+  return { ...layers(store, target, dataDir), templates: [...store.templates, ...defaults] }
 }
 function change(store, target) {
   const { scope, patch, id, cwd } = target
@@ -335,11 +374,11 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
       save(store, {type:'scopeChanged', scope:'global'})
       return result
     },
-    scopeGet(target = {}) { return snapshot(read(dataDir), target) },
+    scopeGet(target = {}) { return snapshot(read(dataDir), target, dataDir) },
     scopeUpdate(target) {
       const store = read(dataDir)
       change(store, target)
-      const result = snapshot(store, target)
+      const result = snapshot(store, target, dataDir)
       const { scope, id, cwd } = target
       save(store, { type: 'scopeChanged', scope, id, cwd, projectId:result.projectId })
       return result
@@ -347,13 +386,13 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
     scopePreview(target) {
       const store = read(dataDir)
       const { scope, id, to } = target
-      const before = layers(store, target)
+      const before = layers(store, target, dataDir)
       if (Object.hasOwn(target, 'toProjectId')) {
-        return {before:before.config, after:layers(store,{id,cwd:to || target.cwd,projectId:target.toProjectId}).config}
+        return {before:before.config, after:layers(store,{id,cwd:to || target.cwd,projectId:target.toProjectId},dataDir).config}
       }
       if (to !== undefined) {
         if (!folder(to)) throw Error('目标项目路径无效')
-        return { before: before.config, after: layers(store, { id, cwd: to }).config }
+        return { before: before.config, after: layers(store, { id, cwd: to }, dataDir).config }
       }
       // A template preview may precede allocation of the new session ID.
       if (scope === 'session' && !id) {
@@ -361,7 +400,7 @@ module.exports = function scopes({ dataDir, broadcast, pluginInUse, editFuseProj
         return { before: before.config, after: merge(before.config, target.patch) }
       }
       change(store, target)
-      const after = layers(store, target)
+      const after = layers(store, target, dataDir)
       const key = scope === 'global' ? 'global' : scope === 'project' ? 'projectConfig' : 'config'
       return { before: before[key], after: after[key] }
     },
@@ -419,7 +458,7 @@ module.exports.forkScope = async (dataDir,source,id,publish) => {
   }
 }
 module.exports.resolve = ({ dataDir, ...target }) => {
-  const { global, config } = layers(read(dataDir), target)
+  const { global, config } = layers(read(dataDir), target, dataDir)
   config.originalTurns = global.originalTurns === true
   // A parent route inherits its live effort, even if an ancestor pinned a level.
   if (!config.subagentModel || config.subagentModel === 'parent') delete config.subagentThinkingLevel

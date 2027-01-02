@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import {
-  Archive, ArchiveRestore, ArrowDownWideNarrow, BellRing, Bookmark, BookmarkMinus, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy,
+  Archive, ArchiveRestore, ArrowDownWideNarrow, BellRing, Bookmark, BookmarkMinus, CalendarClock, Check, ChevronDown, ChevronRight, CircleAlert, Columns2, Copy,
   ArrowLeft, Ellipsis, Folder, FolderInput, FolderMinus, FolderOpen, FolderPlus, Folders, GitFork, Network,
   ListFilter, LocateFixed, LockKeyhole, Palette, Pencil, Puzzle, Pin, PinOff, Plus, Power, RefreshCw, RotateCw, Search, Settings, SlidersHorizontal, Square, SquarePen, Trash2, X,
 } from 'lucide-react'
@@ -23,6 +23,7 @@ import { copySpacePins, makeSpace, pinScopeFor, remapSpaces, removeSpacePins, se
 import PinRange, { pinDescription, togglePinSpace } from './PinRange.jsx'
 import SidebarSubmenu from './SidebarSubmenu.jsx'
 import RecentChats from './RecentChats.jsx'
+import ScheduleDot from './ScheduleDot.jsx'
 import { spaceIndex, visibleSpaceTree } from './spaceTree.mjs'
 import SpaceBar from './SpaceBar.jsx'
 import SpaceMembers from './SpaceMembers.jsx'
@@ -410,7 +411,7 @@ function useFuseLinks(workers) {
   return links
 }
 
-export default function Sidebar({ tree, setTree, catalog, resolveProject, readArchiveList, standalone, saved:baseLayout, setLayout:setBaseLayout, agySidebar, hermesSidebar, sources, sourceLabel, sessions, activeId, workers, native, activity, topicIndex, openTopics, onSelect, onNew, onRename, onMove, onDelete, onSplit, onSettings, onPlugins, onConfigure, toast, refresh }) {
+export default function Sidebar({ tree, setTree, catalog, resolveProject, readArchiveList, standalone, saved:baseLayout, setLayout:setBaseLayout, agySidebar, hermesSidebar, sources, sourceLabel, sessions, activeId, workers, native, activity, topicIndex, openTopics, onSelect, onNew, onRename, onMove, onDelete, onSplit, onSettings, onPlugins, onSchedules, onConfigure, toast, refresh }) {
   const sourceLabels = useMemo(() => new Map(sources), [sources])
   const source = sourceLabels.has(baseLayout.source) ? baseLayout.source : sources[0]?.[0] || 'omp'
   const spaces = baseLayout.spaces || emptySpaces
@@ -1724,6 +1725,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
         {session.held ? <LockKeyhole title="由外部会话占用" /> : text && data.archived ? <Archive /> : null}
         {session.parent && <GitFork aria-label="分支会话"/>}
         <span style={{color:row.titleColor}}>{text ? highlighted(title, text, false, item.match) : title}</span>
+        {origin === 'omp' && <ScheduleDot sid={row.sid}/>}
         <time>{status || relativeTime(row.updated, now)}</time>
       </button>
       {own && <div className="on-actions"><IconButton title="对话操作" icon={Ellipsis} onClick={e => showMenu(e, { entry: row, shortcut })} /></div>}
@@ -1775,6 +1777,7 @@ export default function Sidebar({ tree, setTree, catalog, resolveProject, readAr
       <div className="on-new"><button title={current?.cwd ? `在 ${current.cwd} 新建 ${sourceLabel} 对话` : `选择项目并新建 ${sourceLabel} 对话`} onClick={() => createSession(current)}><SquarePen />新建对话</button>
         <IconButton title={`选择项目并新建 ${sourceLabel} 对话`} icon={ChevronDown} onClick={() => setDialog({ mode: 'create' })} /></div>
       <button className="entry forge-plugin-manage" onClick={onPlugins}><Puzzle/><span>插件</span></button>
+      <button className="entry" onClick={onSchedules}><CalendarClock/><span>定时任务</span></button>
       <div className="on-search">
         <button className="on-search-mode" aria-label="搜索范围" title={`${searchScopes[scope]} · ${searchModes[mode]}`}
           aria-haspopup="menu" aria-expanded={menu?.view === 'search'} onClick={e => showView(e, 'search')}>

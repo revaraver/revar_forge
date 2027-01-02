@@ -121,7 +121,7 @@ function checkOwnership({ held, unknown }, sid) {
   if (held.includes(sid)) throw Object.assign(new Error('此会话正由其他 OMP 进程使用，请以只读方式打开'),{code:'session_held'})
 }
 
-module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, call, storage, recordContext, forkPolicy, conversationSearch, isShuttingDown=()=>false }) {
+module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, call, storage, recordContext, forkPolicy, conversationSearch, schedules, isShuttingDown=()=>false }) {
   const {sessions, agent} = paths()
   const workers = new Map()
   const forking = new Set()
@@ -177,6 +177,10 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       this.claim(sid)
       this.recovery=new Recovery(this,recoverySettings)
       fuse.attach(this)
+      if (schedules) this.scheduleRequest = (payload,sid) => {
+        if (this.closing || this.rewinding || this.sid !== sid || owners.get(sid) !== this || fuse.group(sid)) throw Error('仅可管理当前普通对话的定时任务')
+        return schedules.request(sid,payload)
+      }
       this.chatRequest = (payload,sid) => payload.action === 'topic' && payload.topic?.op === 'access'
         ? topics.access(fuse.group(sid)?.rootSid || sid) : chat.request(this,payload,sid)
     }
@@ -309,6 +313,8 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
           '--extension', path.join(__dirname,'forge-jobs.ts'), ...extra]
         env.FORGE_JOB_PIPE=this.jobs.pipe
         env.FORGE_FUSE_HOST='1'
+        if (schedules) env.FORGE_SCHEDULE_HOST='1'
+        else delete env.FORGE_SCHEDULE_HOST
         // OMP disables the `i` (concise intent / step title) tool parameter in non-TUI
         // RPC mode by default. Enable it and guide concise Chinese titles on every step.
         if (env.PI_INTENT_TRACING === undefined) env.PI_INTENT_TRACING = '1'
@@ -1248,6 +1254,47 @@ module.exports = function ({ broadcast, ompPath, dataDir, modes, openNative, cal
       if (storage?.primary && !isShuttingDown()) await (worker.finalCheckpoint ??= storage.checkpoint(true))
     }
   }
+  // A manual schedule binds to the same branch as the AI tool. Reading an
+  // offline cursor must not start a model, acquire a lease or load a worker.
+  Object.defineProperty(api,'scheduleOrigin',{value:async (sid,offline)=>{
+    const worker = owners.get(sid)
+    const verify = () => {
+      if (typeof sid !== 'string' || !UUID.test(sid) || fuse.group(sid) || forking.has(sid) || modes.has(sid) ||
+          owners.get(sid) !== worker || worker && (worker.sid !== sid || worker.closing || worker.rewinding || !worker.jobs?.connected))
+        throw Error('请选择当前可用的普通 Forge 对话')
+    }
+    verify()
+    const leaf = worker ? await worker.jobs.compactLeaf() : await offline(sid)
+    verify()
+    if (leaf === null) return `root:${sid}`
+    if (typeof leaf !== 'string' || !leaf) throw Error('无法确认当前会话分支')
+    return leaf
+  }})
+  // Resume an existing journal only. A timer must never open a replacement
+  // conversation or interrupt recovery, user input, or a branch switch.
+  Object.defineProperty(api,'wakeSchedule',{value:async (task,begin)=>{
+    const {sid} = task
+    const busy = {busy:true}
+    if (isShuttingDown() || modes.has(sid) || fuse.group(sid)) return busy
+    if (!owners.has(sid)) {
+      const row = (await rows()).find(r=>r.source==='omp' && r.id===sid)
+      if (isShuttingDown() || fuse.group(sid)) return busy
+      if (!owners.has(sid)) {
+        if (!row) return {error:'未找到原会话，定时任务已暂停'}
+        if (workers.has(sid)) return busy
+        const snapshot = await call('connect',{id:sid,sid,cwd:row.cwd})
+        if (snapshot.sid !== sid) return {error:'会话标识已改变，未投递'}
+      }
+    }
+    const worker = owners.get(sid)
+    if (!worker || worker.sid !== sid || worker.closing || worker.busy || worker.admitting || worker.snapshotting ||
+        !worker.initialized || !worker.jobs?.connected || forking.has(sid) || fuse.group(sid) || !begin()) return busy
+    worker.turn++
+    worker.abortGuard = null
+    worker.admitting++
+    try { return await worker.jobs.wakeSchedule(task) }
+    finally { worker.admitting-- }
+  }})
   // Private broker operations. Check the entire set before closing any worker,
   // then synchronously fence admission before waiting for the last stdio close.
   Object.defineProperty(api,'shutdownWorkers',{value:()=>Array.from(workers.values(),w=>({

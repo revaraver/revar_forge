@@ -155,16 +155,17 @@ module.exports = function ({dataDir, broadcast, call, storage}) {
   }
   function recordContext(id,{type,sid,entryId,firstKeptEntryId,snapshot}) {
     if (type === 'compactionIdentity') {
-      // RPC completion and the extension use independent pipes. Attach the
-      // native ID on either side of completion without changing the card ID.
+      // The independent extension pipe can beat even auto_compaction_start.
+      // Match the committed boundary before assigning a native ID to the card.
       const s = sessions.get(id)
-      if (!entryId || s?.sid !== sid) return
-      const row = s.running || s.latest
-      if (!row || row.nativeEntryId || (!s.running && row.status !== 'done')) return
-      if (row.firstKeptEntryId && firstKeptEntryId && row.firstKeptEntryId !== firstKeptEntryId) return
-      row.nativeEntryId = entryId
-      row.firstKeptEntryId ??= firstKeptEntryId
-      if (!s.running) publish(s,row)
+      if (!entryId || s?.sid !== sid || s.latest?.nativeEntryId === entryId) return
+      const row = s.latest
+      if (row?.status === 'done' && !row.nativeEntryId && firstKeptEntryId && row.firstKeptEntryId === firstKeptEntryId) {
+        row.nativeEntryId = entryId
+        publish(s,row)
+      } else {
+        s.identity = {entryId,firstKeptEntryId}
+      }
       return
     }
     if (!snapshot?.entryId || !storage) return
@@ -227,11 +228,14 @@ module.exports = function ({dataDir, broadcast, call, storage}) {
     updateMetrics(row,frame)
     if (phase !== 'end') return publish(s,row,phase === 'start')
     s.running = null
+    const identity = s.identity
+    s.identity = undefined
     row.ended = Date.now()
     row.status = frame.result ? 'done' : frame.skipped ? 'skipped' : frame.aborted ? 'cancelled' : 'failed'
     if (frame.errorMessage) row.error = frame.errorMessage
     if (frame.result) {
       for (const [key,value] of Object.entries(fields(frame.result))) if (value != null) row[key] = value
+      if (identity && identity.firstKeptEntryId === row.firstKeptEntryId) row.nativeEntryId = identity.entryId
       updateMetrics(row,frame.result)
       s.hasSummary = true
     }

@@ -45,6 +45,8 @@
 
 ## 插件
 
+- **模型权重放在哪里**　在「设置 → 插件目录 → 模型与权重目录」添加或修改目录。默认目录用于新下载，其他目录供 AI 查找已有模型。项目或会话可覆盖整组目录，恢复继承后跟随上级。重载会话进程后生效。移除目录只移除配置，不改已有文件、下载任务或 ComfyUI 的搜索路径。
+
 - **同名插件选错**　`PluginManager.jsx` → `plugins.cjs` 的 `pluginCatalog` → `plugin-catalog.cjs` 的 `pluginScope`、`selectPlugins`。独立版依次看显式路径、`data/plugins/` 安装副本、包内 `plugins/`。引用保留原路径，安装走 `plugin-install.cjs` 的 `installCopy`。查 `plugin-install.test.cjs`、`plugin-uninstall.test.cjs`。
 - **工具缺失**　`launchOptions` → `plugins.cjs` 的 `workerOptions`，按 AI 授权及 `plugin-paths.cjs` 生成启动配置。`pluginReload` 释放空闲 Worker 并广播重连。查 `plugin-paths.test.cjs`、`forge-packages.test.cjs`。
 - **面板缺失**　面板授权与 AI 授权分开。`PluginPanels.jsx` 从 `sidecars.cjs` 取清单，动态面板经 `panelStart` → `panel-host.cjs` 的 `start` → `panel-worker.mjs`。查 `plugin-inheritance-smoke.cjs`、`comfy-monitor.test.cjs`。

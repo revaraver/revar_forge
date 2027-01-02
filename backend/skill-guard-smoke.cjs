@@ -11,7 +11,7 @@ const {respond,text,tools,call} = require('./fuse-smoke.cjs')
 
 const pkg = path.resolve(process.env.FORGE_UPDATE_SMOKE_ROOT || path.join(__dirname,'../revar_forge'))
 const exe = path.join(pkg,'runtime/omp/fomp.exe')
-const extension = path.join(process.argv.includes('--installed')?path.join(pkg,'backend'):__dirname,'forge-changes.ts')
+const backend = process.argv.includes('--installed')?path.join(pkg,'backend'):__dirname
 const provider = 'demo-local', model = 'demo-skill-guard', ref = `${provider}/${model}`
 const question = '能提取视频的文字稿吗，看看有没有 skill'
 const delegate = 'DELEGATE_ENV_CHECK', assignment = 'CHILD_ENV_CHECK'
@@ -45,6 +45,7 @@ function profile(base,port) {
     PI_CONFIG_DIR:'.omp',PI_CODING_AGENT_DIR:agent,ANTIGRAVITY_GEMINI_DIR:path.join(base,'.gemini'),
     OMP_DAEMON_DIR:path.join(base,'daemon'),FORGE_DATA:path.join(base,'custom data'),
     FORGE_PLUGIN_WORK_DIR:path.join(base,'plugin work'),FORGE_AUDIO_DIR:path.join(base,'audio output'),
+    FORGE_MODEL_DIR:path.join(base,'model weights'),
     HTTP_PROXY:'http://127.0.0.1:1',HTTPS_PROXY:'http://127.0.0.1:1',NO_PROXY:'127.0.0.1,localhost'}
   for(const d of [cwd,dir,env.APPDATA,env.LOCALAPPDATA,env.FORGE_DATA,path.join(agent,'resources'),
     env.FORGE_PLUGIN_WORK_DIR,env.FORGE_AUDIO_DIR]) fs.mkdirSync(d,{recursive:true})
@@ -74,6 +75,7 @@ function checkEnvironment(messages,env,role) {
   for(const dir of [env.FORGE_DATA,path.join(env.PI_CODING_AGENT_DIR,'resources'),env.FORGE_PLUGIN_WORK_DIR,env.FORGE_AUDIO_DIR]) {
     assert(blocks[0][1].includes(dir),`${role}: missing ${dir} in ${blocks[0][1]}`)
   }
+  assert(blocks[0][1].includes(`FORGE_MODEL_DIR=${env.FORGE_MODEL_DIR}\n`),`${role}: missing model directory`)
   assert(instructions.includes(`- ${skill}:`),`${role}: missing public skill`)
   assert(instructions.includes('forge_skill_status'),`${role}: missing skill guide`)
 }
@@ -185,7 +187,8 @@ async function test() {
     await once(server,'listening')
     options = profile(base,server.address().port)
     child = spawn(exe,['--offline','--no-title','--no-lsp','--no-context-files','--no-rules','--no-prewalk',
-      '--mode','rpc-ui','--session-id',randomUUID(),'--extension',extension,'--model',ref],options)
+      '--mode','rpc-ui','--session-id',randomUUID(),'--extension',path.join(backend,'forge-jobs.ts'),
+      '--extension',path.join(backend,'forge-changes.ts'),'--model',ref],options)
     closed = once(child,'close').catch(error=>{failure ??= error})
     child.stderr.setEncoding('utf8').on('data',chunk=>{stderr=(stderr+chunk).slice(-2000)})
     child.stdin.on('error',error=>{failure ??= error})

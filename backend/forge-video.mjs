@@ -49,6 +49,7 @@ export function registerVideo(pi,discover) {
       modalities:z.array(z.enum(['frames','audio'])).optional(),frames:z.object({fps:z.number().positive(),
         crop:z.object({x:z.number().int().nonnegative(),y:z.number().int().nonnegative(),...dimensions}).optional(),size:z.object(dimensions).optional()}).optional()}),
     async execute(_call, args, signal, _update, ctx) {
+      if (ctx.agent.kind !== 'main' && !pi.getActiveTools().includes('read')) throw Error('当前会话未启用文件读取。')
       const path = astraVideo(ctx.model) && sources.get(ctx.sessionManager)?.get(args.video_id)
       if (!path) throw Error('未知 video_id。请使用当前会话中视频附件的 ID，只有路径时先用文件工具 read 打开视频取得 ID。')
       if (!existsSync(path)) throw Error('原视频已移动或删除，请重新拖入视频以更新路径。')
@@ -85,8 +86,8 @@ export function registerVideo(pi,discover) {
     if (!['main','sub'].includes(ctx.agent.kind)) return
     const model = ctx.model
     const responses = ['openai-responses','openai-codex-responses','azure-openai-responses'].includes(model?.api)
-    const enabled = astraVideo(model) && ctx.agent.kind === 'main'
-    if (responses && (model.provider === 'magpie' || astraVideo(model))) {
+    const enabled = astraVideo(model)
+    if (responses && (model.provider === 'magpie' || enabled)) {
       if (!inputs.has(model)) inputs.set(model,model.input)
       const declared = model.provider === 'magpie' && (await discover(ctx)).get(model.id)?.modalities?.input
       const audio = Array.isArray(declared) ? declared.includes('audio') :
@@ -96,14 +97,21 @@ export function registerVideo(pi,discover) {
       }
     }
     const active = pi.getActiveTools()
-    const audio = responses && model.input.includes('audio') && active.includes('read')
+    const read = active.includes('read')
+    const audio = responses && model.input.includes('audio') && read
+    const video = enabled && (ctx.agent.kind === 'main' || read)
     let next = active
-    for (const [name,on] of [[tool,enabled],[audioTool,audio]]) {
+    // FOMP creates the native reader but a child's explicit tool list (e.g.
+    // scout) can omit it. Only restore the built-in for a read-capable child.
+    if (ctx.agent.kind === 'sub' && read && model.compat?.supportsVideoRead && !active.includes('video_read') &&
+        pi.getAllTools().some(t => t.name === 'video_read' && t.sourceInfo.source === 'builtin')) {
+      next = [...active,'video_read']
+    }
+    for (const [name,on] of [[tool,video],[audioTool,audio]]) {
       if (on !== active.includes(name)) next = on ? [...next,name] : next.filter(item=>item!==name)
     }
     if (next !== active) await pi.setActiveTools(next)
   }
-  pi.on('before_agent_start', (_event,ctx) => prepareMedia(ctx))
   return prepareMedia
 }
 
