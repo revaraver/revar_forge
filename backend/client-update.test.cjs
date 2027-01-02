@@ -7,6 +7,7 @@ const path=require('node:path')
 const crypto=require('node:crypto')
 const createUpdate=require('./client-update.cjs')
 const {packageName,BASE_FILE,baseBytes,nightlyBytes,deltaName,deltaIndex,signedBytes}=require('./update-fetch.cjs')
+const releases='https://github.com/revaraver/revar_forge/releases',latest=`${releases}/latest/download/update.json`
 
 function fixture(t,release=true,{current='0.3.0',forgeBase,version='0.3.1'}={}){
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'forge-client-update-'))
@@ -22,12 +23,12 @@ function fixture(t,release=true,{current='0.3.0',forgeBase,version='0.3.1'}={}){
   const sha256=crypto.createHash('sha256').update(zip).digest('hex')
   const signature=crypto.sign(null,Buffer.from(JSON.stringify([version,file,size,sha256])),privateKey).toString('base64')
   const json=JSON.stringify({version,file,size,sha256,signature})
-  const releases='https://github.com/revaraver/revar_forge/releases',download=`${releases}/download/v${version}`
+  const download=`${releases}/download/v${version}`
   const stages=[],revealed=[],installs=[]
   const options={root,dataDir,downloads:()=>tmp,notify:s=>stages.push(s.stage),reveal:f=>revealed.push(f),publicKey,
     list:async()=>[{version,full:true,deltas:[]}],
     fetch:async url=>{
-      if(url===`${releases}/latest/download/update.json`)return Response.redirect(`${download}/update.json`,302)
+      if(url===latest)return Response.redirect(`${download}/update.json`,302)
       if(url===`${download}/update.json`)return new Response(json)
       if(url===`${download}/delta-v0.3.0.json`)return new Response(null,{status:404})
       assert.equal(url,`${download}/${file}`)
@@ -87,12 +88,23 @@ test('交接失败仍可撤销，撤销仅移除当次下载目录',async t=>{
   assert.equal(fs.readFileSync(f.original,'utf8'),'keep')
 })
 
-test('禁止并行检查，取消检查后不残留可安装状态',async t=>{
-  const f=fixture(t),up=createUpdate({...f.options,fetch:(_,opts)=>new Promise((resolve,reject)=>opts.signal.addEventListener('abort',()=>reject(opts.signal.reason)))})
+test('Nightly 同时查询两路，禁止重复检查，取消时中止两路且不残留可安装状态',async t=>{
+  const {options}=fixture(t),pending=new Map(),started=Promise.withResolvers()
+  const up=createUpdate({...options,fetch:(url,{signal})=>new Promise((resolve,reject)=>{
+    pending.set(url,signal)
+    signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+    if(pending.size===2)started.resolve()
+  })})
+  t.after(()=>up.close())
+  await up.run('channel','nightly')
   const checking=up.run('check')
+  await started.promise
+  assertChecks([...pending.keys()])
   await assert.rejects(up.run('check'),/进行/)
   await up.run('cancel')
-  assert.equal((await checking).message,'已取消')
+  const cancelled=await checking
+  assert.equal(cancelled.stage,'idle');assert.equal(cancelled.message,'已取消')
+  for(const signal of pending.values())assert.equal(signal.aborted,true)
   await assert.rejects(up.run('download'),/请先检查/)
 })
 
@@ -156,21 +168,31 @@ test('正式版签名说明随清单到达，目录限流仍可显示增量目�
 })
 
 const from='0.4.0',version='0.4.1-nightly.12',prior='0.4.1-nightly.2'
-const nightlyURL='https://github.com/revaraver/revar_forge/releases/download/nightly/',index=nightlyURL+'nightly-v2.json'
+const nightlyURL=`${releases}/download/nightly/`,index=nightlyURL+'nightly-v2.json'
 const base=Buffer.from('business source'),baseSha256=crypto.createHash('sha256').update(base).digest('hex')
-function nightlyFixture(t,{current=from,forgeBase,release=true}={}){
-  const f=fixture(t,release,{current,forgeBase,version:from}),requests=[]
+function assertChecks(requests,...assets){
+  assert.deepEqual(requests.toSorted(),[latest,index,...assets].sort())
+}
+function nightlyFixture(t,{current=from,forgeBase,release=true,stable=from}={}){
+  const f=fixture(t,release,{current,forgeBase,version:stable}),requests=[]
   const key=crypto.generateKeyPairSync('ed25519')
   const m={version,from,file:`revar_forge-v${version}-windows-x64.delta`,size:128,sha256:'1'.repeat(64),
     baseSize:base.length,baseSha256,commit:'a'.repeat(40),notes:'实验功能'}
   m.signature=crypto.sign(null,nightlyBytes(m),key.privateKey).toString('base64')
   const restore={version:from,file:BASE_FILE,size:base.length,sha256:baseSha256}
   restore.signature=crypto.sign(null,baseBytes(restore),f.privateKey).toString('base64')
-  const responses=new Map([[index,m],[`${f.download}/nightly-base.json`,restore],[`${f.download}/${BASE_FILE}`,base]])
+  const baseURL=`${releases}/download/v${from}`
+  const responses=new Map([[index,m],[`${baseURL}/nightly-base.json`,restore],[`${baseURL}/${BASE_FILE}`,base]])
+  if(stable!==from){
+    const full={version:stable,file:f.file,size:f.zip.length,sha256:crypto.createHash('sha256').update(f.zip).digest('hex'),notes:'正式发布'}
+    full.signature=crypto.sign(null,signedBytes(full),f.privateKey).toString('base64')
+    responses.set(`${f.download}/update-v2.json`,full)
+  }
   const options={...f.options,nightlyKey:key.publicKey,fetch:async(url,opts)=>{
     requests.push(url)
     if(!responses.has(url))return f.options.fetch(url,opts)
     const value=responses.get(url)
+    if(value instanceof Response)return value
     if(value===null)return new Response(null,{status:404})
     return Buffer.isBuffer(value)?new Response(value):Response.json(value)
   }}
@@ -203,13 +225,13 @@ test('正式基线只需最新 Nightly 与首次基线缓存，滚动标签说�
   const {up,requests,m,options}=nightlyFixture(t)
   await up.run('channel','nightly')
   const offer=await up.run('check')
-  assert.deepEqual(requests,[index]);assert.deepEqual(offer.route,[version])
+  assert.deepEqual(offer.route,[version])
   assert.equal(offer.size,m.size+base.length);assert.equal(offer.baseCached,false)
   assert.equal(offer.base,from);assert.equal(offer.commit,m.commit)
   assert.equal(offer.hasFull,false)
   await assert.rejects(up.run('downloadFull'),/完整包/)
   assert.deepEqual(await up.run('notes'),{version,body:m.notes,signed:true})
-  assert.deepEqual(requests,[index])
+  assertChecks(requests)
   fs.writeFileSync(path.join(options.dataDir,`nightly-base-${baseSha256}.delta`),base)
   const cached=await up.run('check')
   assert.equal(cached.baseCached,true);assert.equal(cached.size,m.size)
@@ -234,7 +256,7 @@ test('本机改过的 Stable 不重装同版，转入同基线 Nightly 不额外
   const offer=await up.run('check')
   assert.equal(offer.localBuild,true)
   assert.deepEqual(offer.route,[version])
-  assert.deepEqual(requests,[index])
+  assertChecks(requests)
 })
 
 test('同基线 Nightly 无需中间版本，失败重试扣除已下载的基线',async t=>{
@@ -243,41 +265,115 @@ test('同基线 Nightly 无需中间版本，失败重试扣除已下载的基�
   const state=await up.run('check')
   assert.equal(state.current,prior);assert.equal(state.currentBase,from)
   assert.deepEqual(state.route,[version]);assert.equal(state.downgrade,false)
+  assertChecks(requests)
+  requests.length=0
   responses.set(nightlyURL+m.file,null)
   const failed=await up.run('download')
   assert.equal(failed.stage,'available');assert.equal(failed.baseCached,true);assert.equal(failed.size,m.size)
   await up.run('download')
-  assert.deepEqual(requests,[index,`${download}/${BASE_FILE}`,nightlyURL+m.file,nightlyURL+m.file])
+  assert.deepEqual(requests,[`${download}/${BASE_FILE}`,nightlyURL+m.file,nightlyURL+m.file])
   assert.equal(up.target(),null)
 })
 
 test('首次开发版另存和跨基线 Nightly 都从正式完整包开始，不复用当前目录',async t=>{
   for(const config of [{release:false},{current:'0.3.10-nightly.8',forgeBase:'0.3.9'}]){
-    const {up,m,requests,download,zip}=nightlyFixture(t,config)
+    const {up,m,requests,download,zip,responses}=nightlyFixture(t,config)
+    if(config.forgeBase)responses.set(latest,Response.redirect(`${releases}/download/v0.3.11/update.json`,302))
     await up.run('channel','nightly')
     const offer=await up.run('check')
     assert.equal(offer.stage,'available',offer.message)
     assert.deepEqual(offer.route,[from,version]);assert.equal(offer.baseFull,true)
     assert.equal(offer.size,zip.length+base.length+m.size);assert.equal(offer.hasFull,false)
-    assert.deepEqual(requests,[index,`${download}/update.json`])
+    assertChecks(requests,`${download}/update.json`)
   }
 })
 
-test('空清单、被篡改的清单和已安装版本不会产生可执行的 Nightly 下载',async t=>{
-  const {up,responses,m}=nightlyFixture(t,{current:version,forgeBase:from})
+test('Nightly 选择同版本号无后缀的正式版，安装交接后保留 Nightly 订阅',async t=>{
+  const stable='0.4.1'
+  const {up,requests,download,installs,options}=nightlyFixture(t,{current:prior,forgeBase:from,stable})
+  await up.run('channel','nightly')
+  const offer=await up.run('check')
+  assert.equal(offer.stage,'available',offer.message)
+  assert.equal(offer.channel,'nightly');assert.equal(offer.version,stable)
+  assert.equal(offer.commit,undefined);assert.equal(offer.downgrade,false)
+  assertChecks(requests,`${download}/update-v2.json`)
+  assert.deepEqual(await up.run('notes'),{version:stable,body:'正式发布',signed:true})
+  const ready=await up.run('download')
+  assert.equal(ready.stage,'ready',ready.message);assert.equal(ready.channel,'nightly')
+  await up.apply()
+  assert.equal(installs[0].manifest.file,packageName(stable))
+  const restarted=createUpdate(options)
+  assert.equal((await restarted.run('status')).channel,'nightly')
+  restarted.close()
+})
+
+test('Nightly 不回退到较旧的正式版或夜版，也不请求较旧的正式清单',async t=>{
+  const {up,requests}=nightlyFixture(t,{current:'0.4.2-nightly.1',forgeBase:'0.4.1',stable:'0.4.1'})
   await up.run('channel','nightly')
   assert.equal((await up.run('check')).stage,'current')
-  m.baseSize++
-  assert.match((await up.run('check')).message,/签名/)
-  responses.set(index,null)
-  assert.match((await up.run('check')).message,/没有已发布/)
+  assertChecks(requests)
   await assert.rejects(up.run('download'),/请先检查/)
 })
 
-test('Nightly 默认检查能返回同基线正式版，缓存还原失败需手动选择完整包',async t=>{
+test('夜版指针 404 仍可更新到更高正式版，没有新版时正常结束',async t=>{
+  const stable='0.6.0'
+  const {up,responses}=nightlyFixture(t,{current:version,forgeBase:from,stable})
+  await up.run('channel','nightly')
+  responses.set(index,null)
+  const offer=await up.run('check')
+  assert.equal(offer.stage,'available',offer.message);assert.equal(offer.version,stable)
+  assert.ok(!offer.warning)
+  responses.set(latest,Response.redirect(`${releases}/download/v${from}/update.json`,302))
+  const current=await up.run('check')
+  assert.equal(current.stage,'current');assert.ok(!current.warning)
+  await assert.rejects(up.run('download'),/请先检查/)
+})
+
+test('正式版查询失败或较高正式版验签失败时，仅提供已验签的新版 Nightly 并提示原因',async t=>{
+  const {up,responses,m,download}=nightlyFixture(t,{stable:'0.4.1'})
+  await up.run('channel','nightly')
+  async function checkFallback(cause){
+    const offer=await up.run('check')
+    assert.equal(offer.stage,'available',offer.message);assert.match(offer.warning,cause)
+    assert.equal(offer.version,version);assert.equal(offer.commit,m.commit)
+    assert.equal(offer.hasFull,false)
+  }
+  responses.get(`${download}/update-v2.json`).notes='篡改'
+  await checkFallback(/签名/)
+  responses.set(latest,new Response(null,{status:503}))
+  await checkFallback(/503/)
+})
+
+test('夜版验签失败只提供有效正式版，两路失败时撤销先前的更新',async t=>{
+  const stable='0.4.1'
+  const {up,responses,m}=nightlyFixture(t,{stable})
+  await up.run('channel','nightly')
+  m.baseSize++
+  const offer=await up.run('check')
+  assert.equal(offer.stage,'available',offer.message);assert.match(offer.warning,/签名/)
+  assert.equal(offer.version,stable);assert.equal(offer.commit,undefined)
+  responses.set(latest,new Response(null,{status:503}))
+  const failed=await up.run('check')
+  assert.equal(failed.stage,'idle');assert.equal(failed.version,undefined)
+  assert.match(failed.message,/签名/);assert.match(failed.message,/503/)
+  await assert.rejects(up.run('download'),/请先检查/)
+})
+
+test('已安装最新 Nightly 时，正式版检查失败不能报告已是最新',async t=>{
+  const {up,responses}=nightlyFixture(t,{current:version,forgeBase:from})
+  await up.run('channel','nightly')
+  assert.equal((await up.run('check')).stage,'current')
+  responses.set(latest,new Response(null,{status:503}))
+  const failed=await up.run('check')
+  assert.equal(failed.stage,'idle');assert.match(failed.message,/503/)
+  await assert.rejects(up.run('download'),/请先检查/)
+})
+
+test('Stable 订阅只检查正式版，已装 Nightly 可返回同基线，缓存还原失败需手动选择完整包',async t=>{
   const {up,requests,download,zip,installs}=nightlyFixture(t,{current:prior,forgeBase:from})
   const offer=await up.run('check')
   assert.equal(offer.channel,'stable');assert.equal(offer.downgrade,true)
+  assert.ok(!requests.includes(index))
   assert.equal(offer.version,from);assert.equal(offer.restore,true);assert.equal(offer.hasFull,true)
   assert.equal(offer.size,base.length);assert.equal(offer.fullSize,zip.length)
   const failed=await up.run('download')

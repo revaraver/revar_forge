@@ -291,6 +291,7 @@ async function check(channel) {
     }
     const requests = ()=>app.evaluate(({net})=>net.request.requests)
     assert.equal(await selector.inputValue(),'stable')
+    await panel.getByText('Stable 只接收正式版更新',{exact:false}).waitFor()
     assert.equal(await current.isVisible(),false)
     assert.deepEqual(await requests(),[])
     await button(row,'检查更新').click()
@@ -329,7 +330,7 @@ async function check(channel) {
       const checked = (await requests()).length
       await button(row,'检查更新').click()
       const delta = viaBase?'基线还原及增量 896 KiB':'增量 384 KiB'
-      await row.getByRole('status').filter({hasText:`发现 v${nextVersion}，${delta}，完整包 128.5 MiB。`}).waitFor()
+      await row.getByRole('status').filter({hasText:`发现正式版 v${nextVersion}，${delta}，完整包 128.5 MiB。`}).waitFor()
       for(const name of ['下载增量更新','改用完整包']){
         const action = button(row,name)
         await action.waitFor()
@@ -379,11 +380,31 @@ async function check(channel) {
     }
     const before = await requests()
     await selector.selectOption('nightly')
+    await panel.getByText('Nightly 同时接收正式版和实验版更新',{exact:false}).waitFor()
     await panel.getByText('Nightly 是实验版',{exact:false}).waitFor()
     assert.equal(await panel.locator('.pf-update-notes[open]').count(),0)
     assert.deepEqual(await requests(),before)
+    // A final release outranks the previews with the same numeric version.
+    await serveLatest(nextVersion)
     await button(row,'检查更新').click()
-    await panel.getByText(`Nightly v${nightlyVersion} · 正式基线 v${version}`,{exact:true}).waitFor()
+    await row.getByRole('status').filter({hasText:`发现正式版 v${nextVersion}，`}).waitFor()
+    await signedNotes(`v${nextVersion}`).getByText('修复下载问题',{exact:false}).waitFor()
+    assert.equal(await selector.inputValue(),'nightly')
+    assert.equal(await panel.locator('.pf-nightly-meta').count(),0)
+    assert.equal(await button(row,'下载 Nightly').count(),0)
+    assert(await button(row,channel==='release'?'下载增量更新':'下载完整包 128.5 MiB').isEnabled())
+    assert(await select(nextVersion).isEnabled(),'仍可在版本管理中明确选择正式版并切回 Stable')
+    if(channel==='release') await panel.getByText(`${route}v${nextVersion}`,{exact:true}).waitFor()
+    const checked = await requests()
+    const stableRequests = checked.slice(before.length)
+    for(const url of [latest,nightlyURL,`${releases}/download/v${nextVersion}/update-v2.json`]){
+      assert.equal(stableRequests.filter(request=>request===url).length,1,url)
+    }
+    await serveLatest(version)
+    await button(row,'检查更新').click()
+    await row.getByRole('status').filter({hasText:`发现 Nightly v${nightlyVersion}，合计`}).waitFor()
+    assert.equal(await selector.inputValue(),'nightly')
+    await panel.getByText(`正式基线 v${version}`,{exact:true}).waitFor()
     await panel.getByText(`提交 ${nightlyCommit}`,{exact:true}).waitFor()
     await panel.getByText('首次下载需缓存正式基线 512 KiB',{exact:false}).waitFor()
     await checkHistory(nightlyVersion,nightlies.slice(0,2))
@@ -392,10 +413,19 @@ async function check(channel) {
     assert.equal(await row.getByRole('button',{name:/完整包|安装|重启/}).count(),0)
     const baseRequests = version===builtIn ? [] : [catalogURL(version)]
     baseRequests.push(`${releases}/download/v${version}/update-v2.json`)
-    assert.deepEqual((await requests()).slice(before.length),[nightlyURL,...channel==='release'?[]:baseRequests,historyURL(nightlyVersion)])
+    const expected = [latest,nightlyURL,...channel==='release'?[]:baseRequests,historyURL(nightlyVersion)]
+    assert.deepEqual((await requests()).slice(checked.length).sort(),expected.sort())
+    await serveLatest('offline')
+    await button(row,'检查更新').click()
+    const partialWarning = panel.getByRole('status').filter({hasText:/正式版|Stable/}).filter({hasText:'网络'})
+    await partialWarning.waitFor()
+    assert.equal(await selector.inputValue(),'nightly')
+    await row.getByRole('status').filter({hasText:`发现 Nightly v${nightlyVersion}，合计`}).waitFor()
+    assert(await button(row,channel==='release'?'下载 Nightly':'另存独立版').isEnabled())
     await select(nextVersion).click()
     await signedNotes(`v${nextVersion}`).getByText('修复下载问题',{exact:false}).waitFor()
     assert.equal(await selector.inputValue(),'stable')
+    assert.equal(await partialWarning.count(),0)
     assert.equal(await panel.getByText('Nightly 更新说明正文',{exact:true}).count(),0)
     assert.equal(await panel.getByText('Nightly 是实验版',{exact:false}).count(),0)
     assert.equal(await warning.isVisible(),modified)

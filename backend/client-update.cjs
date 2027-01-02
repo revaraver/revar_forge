@@ -2,7 +2,7 @@
 const fs=require('node:fs')
 const path=require('node:path')
 const {randomUUID}=require('node:crypto')
-const {checkRelease,checkDelta,fetchRelease,fetchNightly,fetchNightlyBase,nightlyBase,BASE_FILE,compareVersions}=require('./update-fetch.cjs')
+const {checkRelease,checkDelta,fetchRelease,latestRelease,fetchNightly,fetchNightlyBase,nightlyBase,BASE_FILE,compareVersions}=require('./update-fetch.cjs')
 const {planRoute}=require('./update-routes.cjs')
 const {listReleases}=require('./update-catalog.cjs')
 const {updateNotes}=require('./update-history.cjs')
@@ -68,6 +68,7 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     partial=null
   }
   function clearSelection(){
+    delete info.warning
     noteRequest?.abort()
     noteRequest=noteResult=noteCatalog=nightlyStable=null
     clearPartial()
@@ -146,11 +147,30 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
     steps=[manifest]
     return set('available',{message})
   }
-  async function checkNightly(signal){
-    const nightly=await fetchNightly({fetch,signal,nightlyKey})
-    if(!nightly)return set('current',{message:'暂时没有已发布的 Nightly。'})
-    if(nightly.version===current)return set('current',{base:nightly.from,commit:nightly.commit})
-    if(compareVersions(nightly.version,current)<0)return set('current')
+  async function latestUpdate(signal){
+    if(channel==='stable')return checkRelease({current:stableCurrent,publicKey,fetch,signal})
+    const [preview,stable]=await Promise.allSettled([
+      fetchNightly({fetch,signal,nightlyKey}),latestRelease({fetch,signal})
+    ])
+    signal.throwIfAborted()
+    const failures=[]
+    if(preview.status==='rejected')failures.push(`Nightly 检查失败，${preview.reason.message}`)
+    if(stable.status==='rejected')failures.push(`Stable 检查失败，${stable.reason.message}`)
+    let candidate=preview.value
+    if(candidate&&compareVersions(candidate.version,current)<=0)candidate=null
+    // The redirect is only a version hint. Authenticate a newer Stable before
+    // replacing a verified preview, without fetching irrelevant old manifests.
+    if(stable.value&&compareVersions(stable.value,candidate?.version??current)>0){
+      try{candidate=await fetchRelease({version:stable.value,publicKey,fetch,signal})}
+      catch(error){signal.throwIfAborted();failures.push(`Stable 检查失败，${error.message}`)}
+    }
+    if(failures.length){
+      if(!candidate)throw Error(failures.join('。'))
+      info.warning=failures.join('。')
+    }
+    return candidate
+  }
+  async function planNightly(nightly,signal){
     const local=installedStable&&current===nightly.from||canRestore(nightly.from)
     if(!local){
       const {rows}=await versions(signal,nightly.from)
@@ -221,9 +241,11 @@ module.exports=function createClientUpdate({root,dataDir,fetch,downloads,notify,
         signal.throwIfAborted()
         let catalog=displayed
         if(action==='check'){
-          if(channel==='nightly')return await checkNightly(signal)
-          full=await checkRelease({current:stableCurrent,publicKey,fetch,signal})
-          if(!full)return set('current')
+          const candidate=await latestUpdate(signal)
+          signal.throwIfAborted()
+          if(!candidate)return set('current')
+          if(candidate.commit)return await planNightly(candidate,signal)
+          full=candidate
           version=full.version
           if(canRestore(version))return await restoreBase(version,signal,true)
           try{catalog=(await versions(signal,version)).rows}catch(error){

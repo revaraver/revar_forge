@@ -34,7 +34,7 @@ function VersionList({catalog,current,version,nightly,locked,refresh,select}){
     {!catalog?<span role="status">正在获取版本列表…</span>:message?
       <span role="status">{message} 可点击「刷新列表」重试。</span>:!rows.length&&<span>没有可用的正式版本。</span>}
     {rows?.length>0&&<ul>{rows.map(item=>{
-      const active=item.version===current,selected=item.version===version
+      const active=item.version===current,selected=!nightly&&item.version===version
       const packages=[item.full&&'完整包',item.deltas.length>0&&'增量包'].filter(Boolean).join(' · ')
       return <li key={item.version}>
         <span>v{item.version}<small>{active?'当前版本':item.disabledReason||packages||'暂无安装包'}</small></span>
@@ -62,8 +62,9 @@ export default function ClientUpdate({Row,toast}){
     return ()=>{initial=initialPlan=false;off()}
   },[])
   if(!state)return null
-  const {current,currentBase,channel,stage,release,version,size,received,message,delta,restore,fullSize,hasFull,route,downgrade,diskVersion,root}=state
-  const nightly=channel==='nightly'
+  const {current,currentBase,channel,stage,release,version,size,received,message,warning,delta,restore,fullSize,hasFull,route,downgrade,diskVersion,root}=state
+  const nightly=channel==='nightly',targetNightly=!!state.commit
+  const target=version&&`${targetNightly?'Nightly':'正式版'} v${version}`
   const installing=plan?.action==='update'
   const busy=['checking','downloading','unpacking'].includes(stage)
   const loading=open&&catalog===null
@@ -79,23 +80,25 @@ export default function ClientUpdate({Row,toast}){
   }
   const install=()=>call('requestDesktopAction',{action:'update'}).catch(toast)
   const alternative=delta||restore
-  const kind=restore?'业务基线还原':nightly?'Nightly 合计':state.viaBase?'基线还原及增量':state.baseFull?'完整包及增量':'增量'
+  const kind=restore?'业务基线还原':targetNightly?'合计':state.viaBase?'基线还原及增量':state.baseFull?'完整包及增量':'增量'
   const packages=[alternative&&`${kind} ${amount(size)}`,hasFull&&`完整包 ${amount(fullSize)}`].filter(Boolean)
-  const path=delta&&route?.length&&(state.baseFull||state.viaBase?route:[currentBase&&nightly?state.base:current,...route])
-  const idle=nightly?'按需检查 GitHub 上的 Nightly。':currentBase?'检查更新可返回最新正式版，也可在版本管理中选择正式版。':'按需检查 GitHub 上的正式版本。'
+  const path=delta&&route?.length&&(state.baseFull||state.viaBase?route:[currentBase&&targetNightly?state.base:current,...route])
+  const subscription=nightly?'Nightly 同时接收正式版和实验版更新，自动选择较新的一版。':'Stable 只接收正式版更新。'
+  const idle=!nightly&&currentBase?'检查更新可返回最新正式版，也可在版本管理中选择正式版。':release?'下载后仍需确认安装。':'下载的独立版将另存。'
   const descriptions={idle,checking:'正在检查 GitHub Release…',current:'已是最新版本',
-    available:[`${downgrade?(release?'降级到':'另存'):'发现'} v${version}`,...packages].join('，')+'。',
-    downloading:`正在下载${restore?'正式基线':delta?'增量更新':'完整包'} v${version}，${Math.floor(received*100/size)}%（${amount(received)} / ${amount(size)}）`,
-    unpacking:alternative?'正在重建并校验程序…':'正在校验并解压更新…',ready:`v${version} 已就绪，安装会完整重启。`}
-  const hint=installing?(plan.stage==='waiting'?'等待所有任务、终端和原生会话结束后安装。':'正在准备安装…'):message||descriptions[stage]
+    available:[`${downgrade?(release?'降级到':'另存'):'发现'}${targetNightly?' ':''}${target}`,...packages].join('，')+'。',
+    downloading:`正在下载 ${target} ${restore?'正式基线':delta?'增量更新':'完整包'}，${Math.floor(received*100/size)}%（${amount(received)} / ${amount(size)}）`,
+    unpacking:alternative?`正在重建并校验 ${target}…`:`正在校验并解压 ${target}…`,ready:`${target} 已就绪，安装会完整重启。`}
+  const hint=installing?(plan.stage==='waiting'?`等待所有任务、终端和原生会话结束后安装 ${target}。`:`正在准备安装 ${target}…`):
+    message&&target?`${target} · ${message}`:message||descriptions[stage]
   return <>
-  <Row name="更新通道" desc={stage==='ready'?'切换通道会清除待安装的更新。':release?'切换后请手动检查更新，下载后仍需确认安装。':'切换后请手动检查更新，下载的独立版将另存。'}>
+  <Row name="更新通道" desc={subscription+(stage==='ready'?'切换通道会清除待安装的更新。':'切换后请手动检查更新。')}>
     <select aria-label="更新通道" value={channel} disabled={busy||loading||installing} onChange={e=>run('channel',{version:e.target.value})}>
       <option value="stable">Stable 正式版</option>
       <option value="nightly">Nightly 实验版</option>
     </select>
   </Row>
-  {nightly&&<div className="pf-update-info pf-nightly-warning">Nightly 是实验版，可能出现崩溃或数据不兼容。请先备份重要会话和设置。可通过版本管理切回 Stable。</div>}
+  {nightly&&<div className="pf-update-info pf-nightly-warning">Nightly 是实验版，可能崩溃或出现数据不兼容，请先备份重要会话和设置。通过「检查更新」安装正式版会保留 Nightly 通道，通过「版本管理」选择正式版会切回 Stable。</div>}
   {state.localBuild&&<div className="pf-update-info pf-nightly-warning">当前安装目录包含本地开发改动。安装线上版本会覆盖这些改动，检查和下载不会覆盖。</div>}
   <Row name={`revar_forge v${current} · ${!release?'开发版':currentBase?'Nightly 实验版':'正式版'}`} desc={<span role="status">{hint}</span>}>
     <div className="pf-process-actions">
@@ -105,16 +108,17 @@ export default function ClientUpdate({Row,toast}){
         {release&&<button className="minor" disabled={!!plan} onClick={install}>{downgrade?'降级并重启':'安装并重启'}</button>}
       </>:busy?<button className="minor" onClick={()=>run('cancel')}>取消</button>:<>
         {stage==='saved'&&<button className="minor" onClick={()=>run('reveal')}>查看文件</button>}
-        {stage==='available'&&alternative&&<button className="minor" disabled={loading} onClick={()=>run('download')}><Download size={14}/>{!release?'另存独立版':restore?'准备还原正式版':nightly?'下载 Nightly':'下载增量更新'}</button>}
+        {stage==='available'&&alternative&&<button className="minor" disabled={loading} onClick={()=>run('download')}><Download size={14}/>{!release?'另存独立版':restore?'准备还原正式版':targetNightly?'下载 Nightly':'下载增量更新'}</button>}
         {stage==='available'&&hasFull&&<button className="minor" disabled={loading} onClick={()=>run(alternative?'downloadFull':'download')}>{release&&alternative?'改用完整包':`下载完整包 ${amount(fullSize)}`}</button>}
         <button className="minor" disabled={loading} aria-expanded={open} onClick={toggle}>版本管理</button>
         <button className="minor" disabled={loading} onClick={()=>run('check')}><RefreshCw size={14}/>检查更新</button>
       </>}
     </div>
   </Row>
+  {warning&&<div className="pf-update-info pf-nightly-warning" role="status">{warning}</div>}
   {currentBase&&currentBase!==state.base&&<div className="pf-update-info">当前 Nightly 的正式基线为 v{currentBase}。</div>}
-  {state.commit&&<div className="pf-update-info pf-nightly-meta">
-    <div>Nightly v{version||current} · 正式基线 v{state.base}</div>
+  {targetNightly&&<div className="pf-update-info pf-nightly-meta">
+    <div>正式基线 v{state.base}</div>
     <code>提交 {state.commit}</code>
     {state.baseSize&&(state.baseCached?'已缓存正式基线，同基线更新无需重复下载。':`首次下载需缓存正式基线 ${amount(state.baseSize)}，已计入合计大小。`)}
   </div>}

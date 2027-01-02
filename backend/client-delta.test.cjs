@@ -320,5 +320,6 @@ test('跨多次 Nightly 从正式基线重建，手动安装后可复用缓存�
   assert.equal(restored.stage,'ready',restored.message);assert.equal(installs.length,1)
   await back.apply();back.close()
   assert.equal(installs[1].digest,original);assert.equal(installs[1].downgrade,true)
-  assert.deepEqual(requests,[url+'nightly-v2.json',published+BASE_FILE,url+file,latest,published+'update.json',published+'nightly-base.json'])
+  assert.deepEqual(requests.slice(0,2).sort(),[url+'nightly-v2.json',latest].sort())
+  assert.deepEqual(requests.slice(2),[published+BASE_FILE,url+file,latest,published+'update.json',published+'nightly-base.json'])
 })
